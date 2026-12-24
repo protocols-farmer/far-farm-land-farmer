@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+.pnp.*
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Environment and secrets (commit only the example template)
+.env
+.env.*
+!.env.example
+
+# Local runtime & scratch artifacts
+uploads/
+copied
+
+# Logs and diagnostics
+logs/
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.heapdump
+*.cpuprofile
+*.prof
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# Editors
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Test coverage
+coverage/
+.nyc_output/
+lcov.info

@@ -1,0 +1,12 @@
+{
+  // Typechecks scripts/ (run directly by Node, never compiled into dist/).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "incremental": false,
+    "declaration": false,
+    "declarationMap": false
+  },
+  "include": ["scripts/**/*"]
+}
