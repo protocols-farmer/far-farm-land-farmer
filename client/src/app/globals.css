@@ -1,0 +1,456 @@
+/* //src/app/globals.css */
+@import "tailwindcss";
+@import "tw-animate-css";
+@plugin "@tailwindcss/typography";
+@import "../styles/bookshelf.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-comfortaa), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  /* Square corners everywhere. */
+  --radius-xs: 0;
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-2xl: 0;
+  --radius-3xl: 0;
+  --radius-4xl: 0;
+  --font-mobalys: var(--font-mobalys);
+  /* Home hero tagline only (variable is set on the home page wrapper). */
+  --font-display: var(--font-cormorant), Georgia, "Times New Roman", serif;
+  /* Paper cards (notice, Top 5). Values live in :root below. */
+  --color-paper: var(--paper);
+  --color-paper-foreground: var(--paper-foreground);
+  --color-paper-muted: var(--paper-muted);
+  --color-paper-accent: var(--paper-accent);
+  --color-paper-destructive: var(--paper-destructive);
+}
+
+/* Light Mode: Old White Papers & Aged Parchment */
+:root {
+  --radius: 0;
+  --background: oklch(0.95 0.02 85);
+  --foreground: oklch(0.28 0.03 60);
+  --card: oklch(0.97 0.01 85);
+  --card-foreground: oklch(0.28 0.03 60);
+  --popover: oklch(0.97 0.01 85);
+  --popover-foreground: oklch(0.28 0.03 60);
+  --primary: oklch(0.53 0.1 75);
+  --primary-foreground: oklch(0.95 0.02 85);
+  --secondary: oklch(0.9 0.03 85);
+  --secondary-foreground: oklch(0.3 0.03 60);
+  --muted: oklch(0.9 0.03 85);
+  --muted-foreground: oklch(0.55 0.04 70);
+  --accent: oklch(0.88 0.04 80);
+  --accent-foreground: oklch(0.28 0.03 60);
+  --destructive: oklch(0.55 0.12 25);
+  --border: oklch(0.85 0.03 80);
+  --input: oklch(0.85 0.03 80);
+  --ring: oklch(0.53 0.1 75);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.92 0.03 85);
+  --sidebar-foreground: oklch(0.28 0.03 60);
+  --sidebar-primary: oklch(0.53 0.1 75);
+  --sidebar-primary-foreground: oklch(0.95 0.02 85);
+  --sidebar-accent: oklch(0.88 0.04 80);
+  --sidebar-accent-foreground: oklch(0.28 0.03 60);
+  --sidebar-border: oklch(0.85 0.03 80);
+  --sidebar-ring: oklch(0.53 0.1 75);
+  /* Paper cards: light aged paper in both themes, taken from the light
+     palette. To make them follow dark mode, redefine these under .dark. */
+  --paper: oklch(0.92 0.035 82);
+  --paper-foreground: oklch(0.28 0.03 60);
+  --paper-muted: oklch(0.48 0.04 70);
+  --paper-accent: oklch(0.45 0.1 75);
+  --paper-destructive: oklch(0.5 0.13 25);
+}
+
+/* Dark Mode: Dark Dustish, Dirty Yellowish & Brownish */
+.dark {
+  --background: oklch(0.18 0.01 60);
+  --foreground: oklch(0.82 0.04 80);
+  --card: oklch(0.22 0.015 60);
+  --card-foreground: oklch(0.82 0.04 80);
+  --popover: oklch(0.22 0.015 60);
+  --popover-foreground: oklch(0.82 0.04 80);
+  --primary: oklch(0.65 0.1 75);
+  --primary-foreground: oklch(0.18 0.01 60);
+  --secondary: oklch(0.25 0.02 60);
+  --secondary-foreground: oklch(0.88 0.03 80);
+  --muted: oklch(0.25 0.02 60);
+  --muted-foreground: oklch(0.65 0.03 80);
+  --accent: oklch(0.3 0.03 60);
+  --accent-foreground: oklch(0.88 0.03 80);
+  --destructive: oklch(0.45 0.12 25);
+  --border: oklch(0.32 0.02 60);
+  --input: oklch(0.32 0.02 60);
+  --ring: oklch(0.65 0.1 75);
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: oklch(0.2 0.01 60);
+  --sidebar-foreground: oklch(0.82 0.04 80);
+  --sidebar-primary: oklch(0.65 0.1 75);
+  --sidebar-primary-foreground: oklch(0.18 0.01 60);
+  --sidebar-accent: oklch(0.25 0.02 60);
+  --sidebar-accent-foreground: oklch(0.88 0.03 80);
+  --sidebar-border: oklch(0.32 0.02 60);
+  --sidebar-ring: oklch(0.65 0.1 75);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  /* --- TYPOGRAPHY COLOR FIX (AGGRESSIVE) --- */
+  /* This maps the Typography plugin variables to your actual theme colors */
+  .tiptap,
+  .prose {
+    --tw-prose-body: var(--foreground) !important;
+    --tw-prose-headings: var(--foreground) !important;
+    --tw-prose-lead: var(--foreground) !important;
+    --tw-prose-links: var(--primary) !important;
+    --tw-prose-bold: var(--foreground) !important;
+    --tw-prose-counters: var(--foreground) !important;
+    --tw-prose-bullets: var(--foreground) !important;
+    --tw-prose-hr: var(--border) !important;
+    --tw-prose-quotes: var(--foreground) !important;
+    --tw-prose-captions: var(--muted-foreground) !important;
+    --tw-prose-th-borders: var(--border) !important;
+    --tw-prose-td-borders: var(--border) !important;
+    color: var(--foreground) !important;
+  }
+
+  /* Forced overrides for specific tags to ensure inheritance */
+  .tiptap p,
+  .prose p,
+  .tiptap h1,
+  .prose h1,
+  .tiptap h2,
+  .prose h2,
+  .tiptap h3,
+  .prose h3,
+  .tiptap li,
+  .prose li,
+  .tiptap strong,
+  .prose strong {
+    color: var(--foreground) !important;
+  }
+
+  /* Ensures spans inside the editor (like those from formatting) follow the theme, 
+     but skips the syntax highlighting spans in your code blocks. 
+  */
+  .tiptap span:not([class^="hljs-"]) {
+    color: var(--foreground) !important;
+  }
+
+  /* --- CODE BLOCKS (SYNTAX HIGHLIGHTING) - UNTOUCHED --- */
+  .tiptap pre,
+  .prose pre {
+    background: #241b14 !important;
+    color: #e8e0cc !important; /* A warm, vintage parchment cream */
+    font-family: var(--font-mono);
+    padding: 1.25rem;
+    border-radius: 0;
+    margin: 1.5rem 0;
+    overflow-x: auto;
+    border: 1px solid oklch(1 0 0 / 10%);
+  }
+
+  .hljs-comment,
+  .hljs-quote {
+    color: oklch(0.55 0.02 70);
+  }
+
+  .hljs-keyword,
+  .hljs-selector-tag {
+    color: oklch(0.65 0.1 75);
+    font-weight: bold;
+  }
+
+  .hljs-string,
+  .hljs-doctag {
+    color: oklch(0.7 0.08 95);
+  }
+
+  .hljs-title,
+  .hljs-section,
+  .hljs-name {
+    color: oklch(0.75 0.04 80);
+    font-weight: bold;
+  }
+
+  .hljs-attr,
+  .hljs-number,
+  .hljs-literal {
+    color: oklch(0.7 0.12 60);
+  }
+
+  /* Strip Tailwind's annoying backticks from prose code */
+  .prose code::before,
+  .prose code::after {
+    content: "" !important;
+  }
+
+  .prose :not(pre) > code {
+    @apply bg-muted px-1.5 py-0.5 rounded text-primary text-sm font-semibold border;
+  }
+
+  /* --- TASK LISTS --- */
+  .tiptap ul[data-type="taskList"],
+  .prose ul[data-type="taskList"] {
+    list-style: none;
+    padding: 0;
+    margin: 1.5rem 0;
+  }
+
+  .tiptap ul[data-type="taskList"] li,
+  .prose ul[data-type="taskList"] li {
+    @apply flex items-start gap-3 my-2;
+  }
+
+  .tiptap ul[data-type="taskList"] input[type="checkbox"],
+  .prose ul[data-type="taskList"] input[type="checkbox"] {
+    @apply mt-1.5 cursor-pointer accent-primary h-4 w-4 rounded border-2 border-primary;
+  }
+
+  /* --- TABLES --- */
+  .tiptap table,
+  .prose table {
+    border-collapse: collapse;
+    table-layout: fixed;
+    width: 100%;
+    margin: 1.5rem 0;
+    overflow: hidden;
+    @apply border-2 border-border;
+  }
+  .tiptap table {
+    border-collapse: collapse;
+    margin: 1.5rem 0;
+    overflow-x: auto; /* Allow the table to scroll */
+    display: block; /* Required for overflow-x to work on tables */
+    width: 100%;
+    @apply border-2 border-border;
+  }
+  .tiptap td,
+  .tiptap th,
+  .prose td,
+  .prose th {
+    min-width: 1em;
+    @apply border-2 border-border p-2 relative text-left align-top;
+  }
+
+  .tiptap th,
+  .prose th {
+    @apply bg-muted font-black;
+  }
+
+  /* Selected Table Cells in Editor */
+  .tiptap .selectedCell:after {
+    z-index: 2;
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    background: oklch(var(--primary) / 10%);
+    pointer-events: none;
+  }
+
+  /* Table Column Resizer */
+  .tiptap .column-resize-handle {
+    @apply absolute right-[-2px] top-0 bottom-[-2px] w-1 bg-primary pointer-events-none;
+  }
+
+  /* --- EDITOR SPECIFICS --- */
+  .tiptap:focus {
+    outline: none;
+  }
+
+  /* Horizontal Rule */
+  .tiptap hr,
+  .prose hr {
+    @apply my-8 border-t-2 border-double border-border;
+  }
+
+  /* Floating/Bubble Menus Z-Index */
+  .tiptap-renderer-container {
+    @apply relative w-full;
+  }
+
+  /* Placeholder for Editor */
+  .tiptap p.is-editor-empty:first-child::before {
+    content: attr(data-placeholder);
+    float: left;
+    color: var(--muted-foreground);
+    pointer-events: none;
+    height: 0;
+  }
+
+  .tiptap p,
+  .prose p {
+    overflow-wrap: break-word;
+    word-wrap: break-word;
+    word-break: break-word;
+    hyphens: auto;
+  }
+
+  .tiptap pre,
+  .prose pre {
+    max-width: 100%;
+    white-space: pre-wrap;
+    word-break: break-all;
+    overflow-x: auto !important;
+  }
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in-up {
+  animation: fade-in-up 0.5s ease-out forwards;
+}
+
+/* No rounded corners anywhere, including inline styles from libraries (toasts, etc.). */
+*,
+*::before,
+*::after {
+  border-radius: 0 !important;
+}
+
+/* Quotes read as normal text; only explicit italic marks in post content stay italic. */
+blockquote,
+blockquote p {
+  font-style: normal !important;
+}
+
+/* ---------------------------------------------------------------------------
+   Archive look (home page): parchment case files, ink stamps, spotlight.
+   --------------------------------------------------------------------------- */
+@layer components {
+  /* Aged paper: theme colours only, plus a grain texture (alpha only). */
+  .parchment {
+    position: relative;
+    color: var(--paper-foreground);
+    background-color: var(--paper);
+    background-image:
+      radial-gradient(circle at 82% 22%, transparent 0 7%, color-mix(in oklch, var(--primary) 14%, transparent) 7.5% 8.5%, transparent 9%),
+      radial-gradient(ellipse at 90% 95%, color-mix(in oklch, var(--primary) 18%, transparent), transparent 55%),
+      radial-gradient(ellipse at 5% 100%, color-mix(in oklch, var(--primary) 14%, transparent), transparent 45%),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.14 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    /* Tailwind's shadow combines --tw-inset-shadow (aged edge) with the drop shadow. */
+    @apply shadow-2xl;
+    --tw-inset-shadow: inset 0 0 48px color-mix(in oklch, var(--primary) 35%, transparent);
+  }
+
+  /* A real scan of old paper (public/images/old-paper.webp) instead of the drawn one.
+     Use with .parchment, which keeps the ink colours and the shadow. */
+  .old-paper {
+    background-color: #c98a3c;
+    /* A cream wash over the scan, stronger in the middle where the text is, so the
+       darker blotches don't eat the ink; the edges keep their aged colour. */
+    background-image:
+      radial-gradient(ellipse at 50% 45%, rgb(255 244 222 / 0.55), rgb(255 244 222 / 0.3) 60%, rgb(255 244 222 / 0.05) 100%),
+      url("/images/old-paper.webp");
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    /* The scan is darker than the drawn paper: deeper inks keep the text readable. */
+    --paper-foreground: oklch(0.16 0.02 55);
+    --paper-muted: oklch(0.24 0.03 60);
+    --paper-accent: oklch(0.26 0.05 60);
+    --paper-destructive: oklch(0.42 0.17 28);
+    color: var(--paper-foreground);
+  }
+
+  /* Faint ruled lines, like a ledger page. */
+  .parchment-ruled {
+    background-image:
+      repeating-linear-gradient(to bottom, transparent 0 27px, color-mix(in oklch, var(--paper-accent) 14%, transparent) 27px 28px);
+  }
+
+  /* Rubber stamp in red ink, slightly worn. */
+  .archive-stamp {
+    display: inline-block;
+    padding: 0.2rem 0.6rem;
+    border: 3px double var(--paper-destructive);
+    color: var(--paper-destructive);
+    font-size: 0.8rem;
+    letter-spacing: 0.04em;
+    opacity: 0.85;
+    mix-blend-mode: multiply;
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.4' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -2.4 2.1'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+  }
+
+  /* Turns a photo into something closer to an ink sketch on the paper. */
+  .sketch-image {
+    filter: grayscale(1) sepia(0.55) contrast(1.6) brightness(1.08);
+    mix-blend-mode: multiply;
+  }
+
+  /* Stage in the theme's page colour, with a warm light from above. Uses
+     theme variables so it matches the sidebar and footer in both modes. */
+  .spotlight-stage {
+    background:
+      radial-gradient(ellipse 45% 70% at 30% -5%, color-mix(in oklch, var(--primary) 22%, transparent), transparent 70%),
+      var(--background);
+  }
+  .spotlight-cone {
+    background: linear-gradient(to bottom, color-mix(in oklch, var(--primary) 18%, transparent), transparent 75%);
+    clip-path: polygon(42% 0, 58% 0, 100% 100%, 0 100%);
+    filter: blur(6px);
+  }
+}

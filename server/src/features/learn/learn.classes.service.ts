@@ -1,0 +1,1924 @@
+// src/features/learn/learn.classes.service.ts
+//
+// Learn, phase 3: classes, membership, join links, in-app invites, and join requests.
+// Every class owns one private shelf (learn_shelves.class_id) and one private chat room
+// inside Chat (chat_rooms.learn_class_id). Chat membership is kept in sync inside the
+// same database transaction whenever someone joins, leaves, or is removed, and when a
+// class is created, renamed, or deleted.
+// Expected outcomes are RETURNED; only unexpected failures are THROWN.
+import { randomBytes } from "node:crypto";
+import { inspect } from "node:util";
+import type { PoolClient } from "pg";
+import { pool } from "../../db/psql.ts";
+import { cloudinary, cloudinaryAgent } from "../../db/cloudinary.ts";
+import { readMessageViews, readRosterEntry } from "../chat/chat.rooms.service.ts";
+import { DEFAULT_TEXT_COLOR, ROOM_DESCRIPTION_MAX_LENGTH, ROOM_PERMISSIONS } from "../chat/chat.types.ts";
+import type { ChatMessageView, RosterMember } from "../chat/chat.types.ts";
+import {
+  LEARN_CLASS_JOIN_TOKEN_BYTES,
+  LEARN_CLASS_MAX_MEMBERS,
+  LEARN_CLASSES_MAX_OWNED_PER_USER,
+  LEARN_SHELF_DESCRIPTION_MAX_LENGTH,
+} from "./learn.types.ts";
+import type {
+  LearnClassDetailView,
+  LearnClassInviteKind,
+  LearnClassInviteView,
+  LearnClassJoinPreview,
+  LearnClassMemberView,
+  LearnClassPendingItem,
+  LearnClassRole,
+  LearnClassView,
+  LearnShelfDecoration,
+  LearnShelfWoodTone,
+} from "./learn.types.ts";
+
+// The JSON shape of a class summary (expects learn_classes c, learn_class_members me,
+// users o, learn_shelves s, chat_rooms r). Shared SQL text only; no logic.
+const CLASS_VIEW_JSON = `json_build_object(
+  'id', c.id,
+  'name', c.name,
+  'description', c.description,
+  'role', me.role,
+  'owner', json_build_object(
+    'id', o.id, 'username', o.username, 'displayName', o.display_name, 'profileImage', o.avatar_url
+  ),
+  'shelfId', s.id,
+  'shelfWoodTone', s.wood_tone,
+  'shelfDecoration', s.decoration,
+  'chatRoomId', r.id,
+  'memberCount', (SELECT count(*)::int FROM learn_class_members m WHERE m.class_id = c.id),
+  'documentCount', (SELECT count(*)::int FROM learn_documents d WHERE d.shelf_id = s.id),
+  'joinToken', CASE WHEN me.role = 'owner' THEN c.join_token ELSE NULL END,
+  'joinLinkRequiresApproval', c.join_link_requires_approval,
+  'pendingRequestCount', CASE WHEN me.role = 'owner'
+    THEN (SELECT count(*)::int FROM learn_class_invites i
+           WHERE i.class_id = c.id AND i.kind = 'request' AND i.status = 'pending')
+    ELSE 0 END,
+  'joinedAt', me.joined_at,
+  'createdAt', c.created_at,
+  'updatedAt', c.updated_at)`;
+
+// ===========================================================================
+// GET /learn/classes
+// ===========================================================================
+export const listClasses = async (userId: string): Promise<LearnClassView[]> => {
+  let found;
+  try {
+    found = await pool.query<{ learn_class: LearnClassView }>(
+      `SELECT ${CLASS_VIEW_JSON} AS learn_class
+         FROM learn_class_members me
+         JOIN learn_classes c ON c.id = me.class_id
+         JOIN users o ON o.id = c.owner_id
+         JOIN learn_shelves s ON s.class_id = c.id
+         JOIN chat_rooms r ON r.learn_class_id = c.id
+        WHERE me.user_id = $1
+        ORDER BY c.updated_at DESC, c.id DESC`,
+      [userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASSES_LIST] Listing classes of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const classes: LearnClassView[] = [];
+  for (const row of found.rows) {
+    classes.push(row.learn_class);
+  }
+  return classes;
+};
+
+// ===========================================================================
+// POST /learn/classes
+// ===========================================================================
+export type CreateClassResult =
+  | { outcome: "created"; learnClass: LearnClassView; chatRoomId: string }
+  | { outcome: "too_many" };
+
+export const createClass = async (
+  userId: string,
+  input: {
+    name: string;
+    description: string;
+    joinLinkEnabled: boolean;
+    joinLinkRequiresApproval: boolean;
+  },
+): Promise<CreateClassResult> => {
+  let joinToken: string | null = null;
+  if (input.joinLinkEnabled) {
+    try {
+      joinToken = randomBytes(LEARN_CLASS_JOIN_TOKEN_BYTES).toString("base64url");
+    } catch (err) {
+      process.stderr.write(`[LEARN_CLASS_CREATE] Generating a join token for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+      throw err;
+    }
+  }
+
+  const shelfDescription = input.description.slice(0, LEARN_SHELF_DESCRIPTION_MAX_LENGTH);
+  let chatDescription: string | null = null;
+  if (input.description !== "") {
+    chatDescription = input.description.slice(0, ROOM_DESCRIPTION_MAX_LENGTH);
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_CREATE] Getting a database connection for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let abortTooMany = false;
+  let createdClass: LearnClassView | null = null;
+  let chatRoomId = "";
+  try {
+    await client.query("BEGIN");
+    await client.query(`SELECT id FROM users WHERE id = $1 FOR UPDATE`, [userId]);
+    const count = await client.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM learn_classes WHERE owner_id = $1`,
+      [userId],
+    );
+    if ((count.rows[0]?.count ?? 0) >= LEARN_CLASSES_MAX_OWNED_PER_USER) {
+      abortTooMany = true;
+      await client.query("ROLLBACK");
+    } else {
+      const insertedClass = await client.query<{ id: string }>(
+        `INSERT INTO learn_classes (owner_id, name, description, join_token, join_link_requires_approval)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id`,
+        [userId, input.name, input.description, joinToken, input.joinLinkRequiresApproval],
+      );
+      const classId = insertedClass.rows[0]?.id;
+      if (classId === undefined) {
+        throw new Error("INSERT INTO learn_classes RETURNING gave no row");
+      }
+
+      await client.query(
+        `INSERT INTO learn_class_members (class_id, user_id, role) VALUES ($1, $2, 'owner')`,
+        [classId, userId],
+      );
+      await client.query(
+        `INSERT INTO learn_shelves (owner_id, class_id, name, description) VALUES ($1, $2, $3, $4)`,
+        [userId, classId, input.name, shelfDescription],
+      );
+      const insertedRoom = await client.query<{ id: string }>(
+        `INSERT INTO chat_rooms (name, description, category, is_private, learn_class_id, owner_id)
+         VALUES ($1, $2, 'general', true, $3, $4)
+         RETURNING id`,
+        [input.name, chatDescription, classId, userId],
+      );
+      const roomId = insertedRoom.rows[0]?.id;
+      if (roomId === undefined) {
+        throw new Error("INSERT INTO chat_rooms RETURNING gave no row");
+      }
+      chatRoomId = roomId;
+
+      await client.query(
+        `INSERT INTO chat_members (room_id, user_id, permissions, text_color) VALUES ($1, $2, $3, $4)`,
+        [roomId, userId, [...ROOM_PERMISSIONS], DEFAULT_TEXT_COLOR],
+      );
+
+      const loaded = await client.query<{ learn_class: LearnClassView }>(
+        `SELECT ${CLASS_VIEW_JSON} AS learn_class
+           FROM learn_class_members me
+           JOIN learn_classes c ON c.id = me.class_id
+           JOIN users o ON o.id = c.owner_id
+           JOIN learn_shelves s ON s.class_id = c.id
+           JOIN chat_rooms r ON r.learn_class_id = c.id
+          WHERE me.class_id = $1 AND me.user_id = $2`,
+        [classId, userId],
+      );
+      createdClass = loaded.rows[0]?.learn_class ?? null;
+      await client.query("COMMIT");
+    }
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_CREATE] Creating class ${JSON.stringify(input.name)} for user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      process.stderr.write(`[LEARN_CLASS_CREATE] Rolling back class creation for user ${userId} failed: ${inspect(rollbackErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (abortTooMany) {
+    return { outcome: "too_many" };
+  }
+  if (createdClass === null) {
+    throw new Error("Class creation succeeded with no row");
+  }
+  return { outcome: "created", learnClass: createdClass, chatRoomId: chatRoomId };
+};
+
+// ===========================================================================
+// GET /learn/classes/:classId
+// ===========================================================================
+export const getClassDetail = async (
+  userId: string,
+  classId: string,
+): Promise<{ outcome: "found"; learnClass: LearnClassDetailView } | { outcome: "not_found" }> => {
+  let found;
+  try {
+    found = await pool.query<{ learn_class: LearnClassView }>(
+      `SELECT ${CLASS_VIEW_JSON} AS learn_class
+         FROM learn_class_members me
+         JOIN learn_classes c ON c.id = me.class_id
+         JOIN users o ON o.id = c.owner_id
+         JOIN learn_shelves s ON s.class_id = c.id
+         JOIN chat_rooms r ON r.learn_class_id = c.id
+        WHERE me.class_id = $1 AND me.user_id = $2`,
+      [classId, userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_GET] Reading class ${classId} for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const summary = found.rows[0]?.learn_class;
+  if (summary === undefined) {
+    return { outcome: "not_found" };
+  }
+
+  let membersResult;
+  try {
+    membersResult = await pool.query<{
+      user_id: string;
+      role: LearnClassRole;
+      joined_at: Date;
+      username: string;
+      display_name: string;
+      avatar_url: string | null;
+    }>(
+      `SELECT m.user_id, m.role, m.joined_at, u.username, u.display_name, u.avatar_url
+         FROM learn_class_members m
+         JOIN users u ON u.id = m.user_id
+        WHERE m.class_id = $1
+        ORDER BY (m.role = 'owner') DESC, m.joined_at ASC, m.user_id ASC`,
+      [classId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_GET] Reading members of class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const members: LearnClassMemberView[] = [];
+  for (const row of membersResult.rows) {
+    members.push({
+      userId: row.user_id,
+      role: row.role,
+      joinedAt: row.joined_at.toISOString(),
+      user: {
+        id: row.user_id,
+        username: row.username,
+        displayName: row.display_name,
+        profileImage: row.avatar_url,
+      },
+    });
+  }
+
+  const pendingInvites: LearnClassInviteView[] = [];
+  const pendingRequests: LearnClassInviteView[] = [];
+  if (summary.role === "owner") {
+    let invitesResult;
+    try {
+      invitesResult = await pool.query<{
+        id: string;
+        kind: LearnClassInviteKind;
+        created_at: Date;
+        user_id: string;
+        username: string;
+        display_name: string;
+        avatar_url: string | null;
+      }>(
+        `SELECT i.id, i.kind, i.created_at, u.id AS user_id, u.username, u.display_name, u.avatar_url
+           FROM learn_class_invites i
+           JOIN users u ON u.id = i.user_id
+          WHERE i.class_id = $1 AND i.status = 'pending'
+          ORDER BY i.created_at DESC, i.id DESC`,
+        [classId],
+      );
+    } catch (err) {
+      process.stderr.write(`[LEARN_CLASS_GET] Reading invites of class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+      throw err;
+    }
+    for (const row of invitesResult.rows) {
+      const item: LearnClassInviteView = {
+        id: row.id,
+        classId: classId,
+        kind: row.kind,
+        user: {
+          id: row.user_id,
+          username: row.username,
+          displayName: row.display_name,
+          profileImage: row.avatar_url,
+        },
+        createdAt: row.created_at.toISOString(),
+      };
+      if (row.kind === "invite") {
+        pendingInvites.push(item);
+      } else {
+        pendingRequests.push(item);
+      }
+    }
+  }
+
+  return {
+    outcome: "found",
+    learnClass: {
+      ...summary,
+      members: members,
+      pendingInvites: pendingInvites,
+      pendingRequests: pendingRequests,
+    },
+  };
+};
+
+// ===========================================================================
+// PATCH /learn/classes/:classId
+// ===========================================================================
+export type UpdateClassResult =
+  | { outcome: "updated"; learnClass: LearnClassView; chatRoomId: string; chatChanged: boolean }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" };
+
+export const updateClass = async (
+  userId: string,
+  classId: string,
+  input: {
+    name?: string | undefined;
+    description?: string | undefined;
+    joinLinkRequiresApproval?: boolean | undefined;
+    shelfWoodTone?: LearnShelfWoodTone | undefined;
+    shelfDecoration?: LearnShelfDecoration | undefined;
+  },
+): Promise<UpdateClassResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole; name: string; description: string; chat_room_id: string }>(
+      `SELECT m.role, c.name, c.description, r.id AS chat_room_id
+         FROM learn_class_members m
+         JOIN learn_classes c ON c.id = m.class_id
+         JOIN chat_rooms r ON r.learn_class_id = c.id
+        WHERE m.class_id = $1 AND m.user_id = $2`,
+      [classId, userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_UPDATE] Checking membership of user ${userId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let nextName = memberRow.name;
+  if (input.name !== undefined) {
+    nextName = input.name;
+  }
+  let nextDescription = memberRow.description;
+  if (input.description !== undefined) {
+    nextDescription = input.description;
+  }
+  const chatChanged = nextName !== memberRow.name || nextDescription !== memberRow.description;
+  const shelfDescription = nextDescription.slice(0, LEARN_SHELF_DESCRIPTION_MAX_LENGTH);
+  let chatDescription: string | null = null;
+  if (nextDescription !== "") {
+    chatDescription = nextDescription.slice(0, ROOM_DESCRIPTION_MAX_LENGTH);
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_UPDATE] Getting a database connection for class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let updatedClass: LearnClassView | null = null;
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `UPDATE learn_classes
+          SET name = $2,
+              description = $3,
+              join_link_requires_approval = coalesce($4, join_link_requires_approval)
+        WHERE id = $1 AND owner_id = $5`,
+      [classId, nextName, nextDescription, input.joinLinkRequiresApproval ?? null, userId],
+    );
+    if (chatChanged || input.shelfWoodTone !== undefined || input.shelfDecoration !== undefined) {
+      await client.query(
+        `UPDATE learn_shelves
+            SET name = $2,
+                description = $3,
+                wood_tone = coalesce($4, wood_tone),
+                decoration = coalesce($5, decoration),
+                updated_at = now()
+          WHERE class_id = $1`,
+        [classId, nextName, shelfDescription, input.shelfWoodTone ?? null, input.shelfDecoration ?? null],
+      );
+    }
+    if (chatChanged) {
+      await client.query(
+        `UPDATE chat_rooms SET name = $2, description = $3 WHERE learn_class_id = $1`,
+        [classId, nextName, chatDescription],
+      );
+    }
+    const loaded = await client.query<{ learn_class: LearnClassView }>(
+      `SELECT ${CLASS_VIEW_JSON} AS learn_class
+         FROM learn_class_members me
+         JOIN learn_classes c ON c.id = me.class_id
+         JOIN users o ON o.id = c.owner_id
+         JOIN learn_shelves s ON s.class_id = c.id
+         JOIN chat_rooms r ON r.learn_class_id = c.id
+        WHERE me.class_id = $1 AND me.user_id = $2`,
+      [classId, userId],
+    );
+    updatedClass = loaded.rows[0]?.learn_class ?? null;
+    await client.query("COMMIT");
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_UPDATE] Updating class ${classId} by user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      process.stderr.write(`[LEARN_CLASS_UPDATE] Rolling back update of class ${classId} failed: ${inspect(rollbackErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (updatedClass === null) {
+    return { outcome: "not_found" };
+  }
+  return { outcome: "updated", learnClass: updatedClass, chatRoomId: memberRow.chat_room_id, chatChanged: chatChanged };
+};
+
+// ===========================================================================
+// DELETE /learn/classes/:classId
+// ===========================================================================
+export type DeleteClassResult =
+  | { outcome: "deleted"; chatRoomId: string; chatRoomName: string }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" };
+
+export const deleteClass = async (userId: string, classId: string): Promise<DeleteClassResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_DELETE] Checking membership of user ${userId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_DELETE] Getting a database connection for class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let chatRoomId = "";
+  let chatRoomName = "";
+  let chatFiles: { public_id: string; resource_type: "image" | "video" | "raw" }[] = [];
+  let deleted = false;
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query<{ id: string }>(
+      `SELECT id FROM learn_classes WHERE id = $1 AND owner_id = $2 FOR UPDATE`,
+      [classId, userId],
+    );
+    if (locked.rows.length === 0) {
+      await client.query("ROLLBACK");
+    } else {
+      const roomResult = await client.query<{ id: string; name: string }>(
+        `SELECT id, name FROM chat_rooms WHERE learn_class_id = $1`,
+        [classId],
+      );
+      const roomRow = roomResult.rows[0];
+      if (roomRow !== undefined) {
+        chatRoomId = roomRow.id;
+        chatRoomName = roomRow.name;
+        const filesResult = await client.query<{ public_id: string; resource_type: "image" | "video" | "raw" }>(
+          `SELECT public_id, resource_type FROM chat_attachments WHERE room_id = $1`,
+          [roomRow.id],
+        );
+        chatFiles = filesResult.rows;
+      }
+      // Cascades to learn_class_members, learn_class_invites, learn_shelves (and its
+      // learn_documents, which trigger ref-counted file trash), and chat_rooms.
+      await client.query(`DELETE FROM learn_classes WHERE id = $1`, [classId]);
+      deleted = true;
+      await client.query("COMMIT");
+    }
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_DELETE] Deleting class ${classId} by user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      process.stderr.write(`[LEARN_CLASS_DELETE] Rolling back delete of class ${classId} failed: ${inspect(rollbackErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (!deleted) {
+    return { outcome: "not_found" };
+  }
+
+  for (const file of chatFiles) {
+    const destroyOptions = { resource_type: file.resource_type, invalidate: true, agent: cloudinaryAgent };
+    try {
+      await cloudinary.uploader.destroy(file.public_id, destroyOptions);
+    } catch (err) {
+      process.stderr.write(
+        `[LEARN_CLASS_DELETE] Removing chat file ${file.public_id} of deleted class ${classId} from Cloudinary failed: ${inspect(err, { depth: null })}\n`,
+      );
+    }
+  }
+  return { outcome: "deleted", chatRoomId: chatRoomId, chatRoomName: chatRoomName };
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/join-link
+// ===========================================================================
+export type UpdateJoinLinkResult =
+  | { outcome: "updated"; joinToken: string | null; joinLinkRequiresApproval: boolean }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" };
+
+export const updateClassJoinLink = async (
+  userId: string,
+  classId: string,
+  input: { enabled?: boolean | undefined; regenerate?: boolean | undefined; requiresApproval?: boolean | undefined },
+): Promise<UpdateJoinLinkResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole; join_token: string | null }>(
+      `SELECT m.role, c.join_token
+         FROM learn_class_members m
+         JOIN learn_classes c ON c.id = m.class_id
+        WHERE m.class_id = $1 AND m.user_id = $2`,
+      [classId, userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_LINK] Checking membership of user ${userId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let nextToken: string | null = memberRow.join_token;
+  if (input.enabled === false) {
+    nextToken = null;
+  } else if (input.regenerate === true || (input.enabled === true && nextToken === null)) {
+    try {
+      nextToken = randomBytes(LEARN_CLASS_JOIN_TOKEN_BYTES).toString("base64url");
+    } catch (err) {
+      process.stderr.write(`[LEARN_CLASS_LINK] Generating a join token for class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+      throw err;
+    }
+  }
+
+  let updated;
+  try {
+    updated = await pool.query<{ join_token: string | null; join_link_requires_approval: boolean }>(
+      `UPDATE learn_classes
+          SET join_token = $2,
+              join_link_requires_approval = coalesce($3, join_link_requires_approval)
+        WHERE id = $1 AND owner_id = $4
+        RETURNING join_token, join_link_requires_approval`,
+      [classId, nextToken, input.requiresApproval ?? null, userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_LINK] Updating join link of class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const row = updated.rows[0];
+  if (row === undefined) {
+    return { outcome: "not_found" };
+  }
+  return {
+    outcome: "updated",
+    joinToken: row.join_token,
+    joinLinkRequiresApproval: row.join_link_requires_approval,
+  };
+};
+
+// ===========================================================================
+// GET /learn/classes/join/:token
+// ===========================================================================
+export const previewClassByJoinToken = async (
+  userId: string,
+  token: string,
+): Promise<{ outcome: "found"; preview: LearnClassJoinPreview } | { outcome: "not_found" }> => {
+  let found;
+  try {
+    found = await pool.query<{
+      id: string;
+      name: string;
+      description: string;
+      join_link_requires_approval: boolean;
+      owner_id: string;
+      owner_username: string;
+      owner_display_name: string;
+      owner_avatar_url: string | null;
+      member_count: number;
+      already_member: boolean;
+      pending_kind: LearnClassInviteKind | null;
+    }>(
+      `SELECT c.id, c.name, c.description, c.join_link_requires_approval,
+              o.id AS owner_id, o.username AS owner_username, o.display_name AS owner_display_name,
+              o.avatar_url AS owner_avatar_url,
+              (SELECT count(*)::int FROM learn_class_members m WHERE m.class_id = c.id) AS member_count,
+              EXISTS (SELECT 1 FROM learn_class_members me WHERE me.class_id = c.id AND me.user_id = $2) AS already_member,
+              (SELECT i.kind FROM learn_class_invites i
+                WHERE i.class_id = c.id AND i.user_id = $2 AND i.status = 'pending'
+                LIMIT 1) AS pending_kind
+         FROM learn_classes c
+         JOIN users o ON o.id = c.owner_id
+        WHERE c.join_token = $1
+          AND o.delete_after IS NULL
+          AND NOT (o.status = 'banned' AND (o.banned_until IS NULL OR o.banned_until > now()))`,
+      [token, userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_PREVIEW] Previewing join link for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const row = found.rows[0];
+  if (row === undefined) {
+    return { outcome: "not_found" };
+  }
+  return {
+    outcome: "found",
+    preview: {
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      owner: {
+        id: row.owner_id,
+        username: row.owner_username,
+        displayName: row.owner_display_name,
+        profileImage: row.owner_avatar_url,
+      },
+      memberCount: row.member_count,
+      requiresApproval: row.join_link_requires_approval,
+      alreadyMember: row.already_member,
+      pendingStatus: row.pending_kind,
+    },
+  };
+};
+
+// ===========================================================================
+// POST /learn/classes/join/:token
+// ===========================================================================
+export type JoinClassByTokenResult =
+  | {
+      outcome: "joined";
+      learnClass: LearnClassView;
+      chatRoomId: string;
+      joinMessage: ChatMessageView | null;
+      rosterEntry: RosterMember | null;
+    }
+  | { outcome: "already_member"; learnClass: LearnClassView }
+  | {
+      outcome: "requested";
+      requestId: string;
+      classId: string;
+      className: string;
+      ownerId: string;
+      requesterUsername: string;
+    }
+  | { outcome: "already_requested"; requestId: string; classId: string }
+  | { outcome: "not_found" }
+  | { outcome: "class_full" };
+
+export const joinClassByToken = async (userId: string, token: string): Promise<JoinClassByTokenResult> => {
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_JOIN] Getting a database connection for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let status: "not_found" | "already_member" | "class_full" | "requested" | "already_requested" | "joined" = "not_found";
+  let classId = "";
+  let className = "";
+  let ownerId = "";
+  let requesterUsername = "";
+  let chatRoomId = "";
+  let requestId = "";
+  let joinMessageId: string | null = null;
+  let learnClass: LearnClassView | null = null;
+
+  try {
+    await client.query("BEGIN");
+    const found = await client.query<{
+      id: string;
+      name: string;
+      owner_id: string;
+      join_link_requires_approval: boolean;
+      chat_room_id: string;
+    }>(
+      `SELECT c.id, c.name, c.owner_id, c.join_link_requires_approval, r.id AS chat_room_id
+         FROM learn_classes c
+         JOIN users o ON o.id = c.owner_id
+         JOIN chat_rooms r ON r.learn_class_id = c.id
+        WHERE c.join_token = $1
+          AND o.delete_after IS NULL
+          AND NOT (o.status = 'banned' AND (o.banned_until IS NULL OR o.banned_until > now()))
+        FOR UPDATE OF c`,
+      [token],
+    );
+    const classRow = found.rows[0];
+    if (classRow === undefined) {
+      await client.query("ROLLBACK");
+    } else {
+      classId = classRow.id;
+      className = classRow.name;
+      ownerId = classRow.owner_id;
+      chatRoomId = classRow.chat_room_id;
+
+      const existingMember = await client.query<{ learn_class: LearnClassView }>(
+        `SELECT ${CLASS_VIEW_JSON} AS learn_class
+           FROM learn_class_members me
+           JOIN learn_classes c ON c.id = me.class_id
+           JOIN users o ON o.id = c.owner_id
+           JOIN learn_shelves s ON s.class_id = c.id
+           JOIN chat_rooms r ON r.learn_class_id = c.id
+          WHERE me.class_id = $1 AND me.user_id = $2`,
+        [classId, userId],
+      );
+      const alreadyRow = existingMember.rows[0];
+      if (alreadyRow !== undefined) {
+        status = "already_member";
+        learnClass = alreadyRow.learn_class;
+        await client.query("ROLLBACK");
+      } else {
+        const pending = await client.query<{ id: string; kind: LearnClassInviteKind }>(
+          `SELECT id, kind FROM learn_class_invites
+            WHERE class_id = $1 AND user_id = $2 AND status = 'pending'
+            LIMIT 1`,
+          [classId, userId],
+        );
+        const pendingRow = pending.rows[0];
+        // An existing invite from the owner bypasses the approval gate.
+        const mustRequest = classRow.join_link_requires_approval && pendingRow?.kind !== "invite";
+
+        if (mustRequest) {
+          if (pendingRow !== undefined && pendingRow.kind === "request") {
+            status = "already_requested";
+            requestId = pendingRow.id;
+            await client.query("ROLLBACK");
+          } else {
+            const insertedReq = await client.query<{ id: string }>(
+              `INSERT INTO learn_class_invites (class_id, user_id, invited_by, kind, status)
+               VALUES ($1, $2, NULL, 'request', 'pending')
+               RETURNING id`,
+              [classId, userId],
+            );
+            const newReqId = insertedReq.rows[0]?.id;
+            if (newReqId === undefined) {
+              throw new Error("INSERT INTO learn_class_invites RETURNING gave no row");
+            }
+            const userRes = await client.query<{ username: string }>(`SELECT username FROM users WHERE id = $1`, [userId]);
+            requesterUsername = userRes.rows[0]?.username ?? "";
+            requestId = newReqId;
+            status = "requested";
+            await client.query("COMMIT");
+          }
+        } else {
+          const memberCountRes = await client.query<{ count: number }>(
+            `SELECT count(*)::int AS count FROM learn_class_members WHERE class_id = $1`,
+            [classId],
+          );
+          if ((memberCountRes.rows[0]?.count ?? 0) >= LEARN_CLASS_MAX_MEMBERS) {
+            status = "class_full";
+            await client.query("ROLLBACK");
+          } else {
+            await client.query(
+              `INSERT INTO learn_class_members (class_id, user_id, role) VALUES ($1, $2, 'participant')`,
+              [classId, userId],
+            );
+            await client.query(
+              `UPDATE learn_class_invites
+                  SET status = 'accepted', responded_at = now()
+                WHERE class_id = $1 AND user_id = $2 AND status = 'pending'`,
+              [classId, userId],
+            );
+            const joinedChat = await client.query<{ user_id: string }>(
+              `INSERT INTO chat_members (room_id, user_id, permissions, text_color)
+               VALUES ($1, $2, '{}', $3)
+               ON CONFLICT (room_id, user_id) DO NOTHING
+               RETURNING user_id`,
+              [chatRoomId, userId, DEFAULT_TEXT_COLOR],
+            );
+            if (joinedChat.rows.length > 0) {
+              const msgRes = await client.query<{ id: string }>(
+                `INSERT INTO chat_messages (room_id, sender_id, type, content) VALUES ($1, $2, 'JOIN', '') RETURNING id`,
+                [chatRoomId, userId],
+              );
+              joinMessageId = msgRes.rows[0]?.id ?? null;
+              await client.query(
+                `INSERT INTO chat_activity (room_id, kind, target_id) VALUES ($1, 'JOIN', $2)`,
+                [chatRoomId, userId],
+              );
+            }
+            const loaded = await client.query<{ learn_class: LearnClassView }>(
+              `SELECT ${CLASS_VIEW_JSON} AS learn_class
+                 FROM learn_class_members me
+                 JOIN learn_classes c ON c.id = me.class_id
+                 JOIN users o ON o.id = c.owner_id
+                 JOIN learn_shelves s ON s.class_id = c.id
+                 JOIN chat_rooms r ON r.learn_class_id = c.id
+                WHERE me.class_id = $1 AND me.user_id = $2`,
+              [classId, userId],
+            );
+            learnClass = loaded.rows[0]?.learn_class ?? null;
+            status = "joined";
+            await client.query("COMMIT");
+          }
+        }
+      }
+    }
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_JOIN] User ${userId} joining via link failed: ${inspect(err, { depth: null })}\n`);
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      process.stderr.write(`[LEARN_CLASS_JOIN] Rolling back join for user ${userId} failed: ${inspect(rollbackErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (status === "not_found") {
+    return { outcome: "not_found" };
+  }
+  if (status === "class_full") {
+    return { outcome: "class_full" };
+  }
+  if (status === "already_member") {
+    if (learnClass === null) {
+      return { outcome: "not_found" };
+    }
+    return { outcome: "already_member", learnClass: learnClass };
+  }
+  if (status === "already_requested") {
+    return { outcome: "already_requested", requestId: requestId, classId: classId };
+  }
+  if (status === "requested") {
+    return {
+      outcome: "requested",
+      requestId: requestId,
+      classId: classId,
+      className: className,
+      ownerId: ownerId,
+      requesterUsername: requesterUsername,
+    };
+  }
+  if (learnClass === null) {
+    throw new Error("Joining class succeeded with no class row");
+  }
+
+  let joinMessage: ChatMessageView | null = null;
+  if (joinMessageId !== null) {
+    try {
+      const views = await readMessageViews([joinMessageId]);
+      joinMessage = views.get(joinMessageId) ?? null;
+    } catch (err) {
+      process.stderr.write(`[LEARN_CLASS_JOIN] Reading join message ${joinMessageId} failed: ${inspect(err, { depth: null })}\n`);
+    }
+  }
+  let rosterEntry: RosterMember | null = null;
+  try {
+    rosterEntry = await readRosterEntry(chatRoomId, userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_JOIN] Reading roster entry for ${userId} in room ${chatRoomId} failed: ${inspect(err, { depth: null })}\n`);
+  }
+  return {
+    outcome: "joined",
+    learnClass: learnClass,
+    chatRoomId: chatRoomId,
+    joinMessage: joinMessage,
+    rosterEntry: rosterEntry,
+  };
+};
+
+// ===========================================================================
+// GET /learn/classes/invites
+// ===========================================================================
+export const listUserClassInvites = async (
+  userId: string,
+): Promise<{ invites: LearnClassPendingItem[]; requests: LearnClassPendingItem[] }> => {
+  let found;
+  try {
+    found = await pool.query<{
+      id: string;
+      class_id: string;
+      class_name: string;
+      class_description: string;
+      kind: LearnClassInviteKind;
+      owner_id: string;
+      owner_username: string;
+      owner_display_name: string;
+      owner_avatar_url: string | null;
+      member_count: number;
+      created_at: Date;
+    }>(
+      `SELECT i.id, i.class_id, c.name AS class_name, c.description AS class_description, i.kind,
+              o.id AS owner_id, o.username AS owner_username, o.display_name AS owner_display_name,
+              o.avatar_url AS owner_avatar_url,
+              (SELECT count(*)::int FROM learn_class_members m WHERE m.class_id = c.id) AS member_count,
+              i.created_at
+         FROM learn_class_invites i
+         JOIN learn_classes c ON c.id = i.class_id
+         JOIN users o ON o.id = c.owner_id
+        WHERE i.user_id = $1 AND i.status = 'pending'
+          AND o.delete_after IS NULL
+          AND NOT (o.status = 'banned' AND (o.banned_until IS NULL OR o.banned_until > now()))
+        ORDER BY i.created_at DESC, i.id DESC`,
+      [userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITES] Listing pending invites for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const invites: LearnClassPendingItem[] = [];
+  const requests: LearnClassPendingItem[] = [];
+  for (const row of found.rows) {
+    const item: LearnClassPendingItem = {
+      id: row.id,
+      classId: row.class_id,
+      className: row.class_name,
+      classDescription: row.class_description,
+      kind: row.kind,
+      owner: {
+        id: row.owner_id,
+        username: row.owner_username,
+        displayName: row.owner_display_name,
+        profileImage: row.owner_avatar_url,
+      },
+      memberCount: row.member_count,
+      createdAt: row.created_at.toISOString(),
+    };
+    if (row.kind === "invite") {
+      invites.push(item);
+    } else {
+      requests.push(item);
+    }
+  }
+  return { invites: invites, requests: requests };
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/invites
+// ===========================================================================
+export type InviteToClassResult =
+  | {
+      outcome: "invited";
+      invite: LearnClassInviteView;
+      className: string;
+      ownerUsername: string;
+    }
+  | {
+      // The target had already requested to join, so inviting them approves them immediately.
+      outcome: "joined";
+      member: LearnClassMemberView;
+      className: string;
+      chatRoomId: string;
+      joinMessage: ChatMessageView | null;
+      rosterEntry: RosterMember | null;
+    }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "user_not_found" }
+  | { outcome: "cannot_invite" }
+  | { outcome: "already_member" }
+  | { outcome: "already_invited" }
+  | { outcome: "class_full" };
+
+export const inviteToClass = async (
+  ownerId: string,
+  classId: string,
+  username: string,
+): Promise<InviteToClassResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole; class_name: string; owner_username: string; chat_room_id: string }>(
+      `SELECT m.role, c.name AS class_name, u.username AS owner_username, r.id AS chat_room_id
+         FROM learn_class_members m
+         JOIN learn_classes c ON c.id = m.class_id
+         JOIN users u ON u.id = m.user_id
+         JOIN chat_rooms r ON r.learn_class_id = c.id
+        WHERE m.class_id = $1 AND m.user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE] Checking ownership of user ${ownerId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let targetResult;
+  try {
+    targetResult = await pool.query<{ id: string; username: string; display_name: string; avatar_url: string | null }>(
+      `SELECT id, username, display_name, avatar_url
+         FROM users
+        WHERE lower(username) = $1
+          AND delete_after IS NULL
+          AND NOT (status = 'banned' AND (banned_until IS NULL OR banned_until > now()))`,
+      [username.toLowerCase()],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE] Looking up user ${JSON.stringify(username)} for class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const target = targetResult.rows[0];
+  if (target === undefined) {
+    return { outcome: "user_not_found" };
+  }
+  if (target.id === ownerId) {
+    return { outcome: "already_member" };
+  }
+
+  let blockCheck;
+  try {
+    blockCheck = await pool.query(
+      `SELECT 1 FROM user_blocks
+        WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1)
+        LIMIT 1`,
+      [ownerId, target.id],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE] Checking blocks between ${ownerId} and ${target.id} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  if (blockCheck.rows.length > 0) {
+    return { outcome: "cannot_invite" };
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE] Getting a database connection for class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let status: "not_found" | "already_member" | "already_invited" | "class_full" | "joined" | "invited" = "not_found";
+  let createdInvite: LearnClassInviteView | null = null;
+  let joinedMember: LearnClassMemberView | null = null;
+  let joinMessageId: string | null = null;
+
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query(`SELECT 1 FROM learn_classes WHERE id = $1 AND owner_id = $2 FOR UPDATE`, [
+      classId,
+      ownerId,
+    ]);
+    if (locked.rows.length === 0) {
+      await client.query("ROLLBACK");
+    } else {
+      const existingMember = await client.query(
+        `SELECT 1 FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+        [classId, target.id],
+      );
+      if (existingMember.rows.length > 0) {
+        status = "already_member";
+        await client.query("ROLLBACK");
+      } else {
+        const pending = await client.query<{ id: string; kind: LearnClassInviteKind }>(
+          `SELECT id, kind FROM learn_class_invites
+            WHERE class_id = $1 AND user_id = $2 AND status = 'pending'
+            LIMIT 1`,
+          [classId, target.id],
+        );
+        const pendingRow = pending.rows[0];
+        if (pendingRow !== undefined && pendingRow.kind === "invite") {
+          status = "already_invited";
+          await client.query("ROLLBACK");
+        } else if (pendingRow !== undefined && pendingRow.kind === "request") {
+          const memberCountRes = await client.query<{ count: number }>(
+            `SELECT count(*)::int AS count FROM learn_class_members WHERE class_id = $1`,
+            [classId],
+          );
+          if ((memberCountRes.rows[0]?.count ?? 0) >= LEARN_CLASS_MAX_MEMBERS) {
+            status = "class_full";
+            await client.query("ROLLBACK");
+          } else {
+            const addedMember = await client.query<{ joined_at: Date }>(
+              `INSERT INTO learn_class_members (class_id, user_id, role)
+               VALUES ($1, $2, 'participant')
+               RETURNING joined_at`,
+              [classId, target.id],
+            );
+            await client.query(
+              `UPDATE learn_class_invites SET status = 'accepted', responded_at = now() WHERE id = $1`,
+              [pendingRow.id],
+            );
+            const joinedChat = await client.query<{ user_id: string }>(
+              `INSERT INTO chat_members (room_id, user_id, permissions, text_color)
+               VALUES ($1, $2, '{}', $3)
+               ON CONFLICT (room_id, user_id) DO NOTHING
+               RETURNING user_id`,
+              [memberRow.chat_room_id, target.id, DEFAULT_TEXT_COLOR],
+            );
+            if (joinedChat.rows.length > 0) {
+              const msgRes = await client.query<{ id: string }>(
+                `INSERT INTO chat_messages (room_id, sender_id, type, content) VALUES ($1, $2, 'JOIN', '') RETURNING id`,
+                [memberRow.chat_room_id, target.id],
+              );
+              joinMessageId = msgRes.rows[0]?.id ?? null;
+              await client.query(
+                `INSERT INTO chat_activity (room_id, kind, target_id) VALUES ($1, 'JOIN', $2)`,
+                [memberRow.chat_room_id, target.id],
+              );
+            }
+            const joinedAt = addedMember.rows[0]?.joined_at ?? new Date();
+            joinedMember = {
+              userId: target.id,
+              role: "participant",
+              joinedAt: joinedAt.toISOString(),
+              user: {
+                id: target.id,
+                username: target.username,
+                displayName: target.display_name,
+                profileImage: target.avatar_url,
+              },
+            };
+            status = "joined";
+            await client.query("COMMIT");
+          }
+        } else {
+          const inserted = await client.query<{ id: string; created_at: Date }>(
+            `INSERT INTO learn_class_invites (class_id, user_id, invited_by, kind, status)
+             VALUES ($1, $2, $3, 'invite', 'pending')
+             RETURNING id, created_at`,
+            [classId, target.id, ownerId],
+          );
+          const row = inserted.rows[0];
+          if (row === undefined) {
+            throw new Error("INSERT INTO learn_class_invites RETURNING gave no row");
+          }
+          createdInvite = {
+            id: row.id,
+            classId: classId,
+            kind: "invite",
+            user: {
+              id: target.id,
+              username: target.username,
+              displayName: target.display_name,
+              profileImage: target.avatar_url,
+            },
+            createdAt: row.created_at.toISOString(),
+          };
+          status = "invited";
+          await client.query("COMMIT");
+        }
+      }
+    }
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_INVITE] Inviting user ${target.id} to class ${classId} by ${ownerId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      process.stderr.write(`[LEARN_CLASS_INVITE] Rolling back invite for class ${classId} failed: ${inspect(rollbackErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (status === "not_found") {
+    return { outcome: "not_found" };
+  }
+  if (status === "already_member") {
+    return { outcome: "already_member" };
+  }
+  if (status === "already_invited") {
+    return { outcome: "already_invited" };
+  }
+  if (status === "class_full") {
+    return { outcome: "class_full" };
+  }
+  if (status === "invited") {
+    if (createdInvite === null) {
+      throw new Error("Invite creation succeeded with no row");
+    }
+    return {
+      outcome: "invited",
+      invite: createdInvite,
+      className: memberRow.class_name,
+      ownerUsername: memberRow.owner_username,
+    };
+  }
+  if (joinedMember === null) {
+    throw new Error("Auto-approving join request succeeded with no member");
+  }
+
+  let joinMessage: ChatMessageView | null = null;
+  if (joinMessageId !== null) {
+    try {
+      const views = await readMessageViews([joinMessageId]);
+      joinMessage = views.get(joinMessageId) ?? null;
+    } catch (err) {
+      process.stderr.write(`[LEARN_CLASS_INVITE] Reading join message ${joinMessageId} failed: ${inspect(err, { depth: null })}\n`);
+    }
+  }
+  let rosterEntry: RosterMember | null = null;
+  try {
+    rosterEntry = await readRosterEntry(memberRow.chat_room_id, target.id);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_INVITE] Reading roster entry for ${target.id} in room ${memberRow.chat_room_id} failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  return {
+    outcome: "joined",
+    member: joinedMember,
+    className: memberRow.class_name,
+    chatRoomId: memberRow.chat_room_id,
+    joinMessage: joinMessage,
+    rosterEntry: rosterEntry,
+  };
+};
+
+// ===========================================================================
+// DELETE /learn/classes/:classId/invites/:inviteId
+// ===========================================================================
+export const cancelClassInvite = async (
+  ownerId: string,
+  classId: string,
+  inviteId: string,
+): Promise<{ outcome: "cancelled" } | { outcome: "not_found" } | { outcome: "not_owner" } | { outcome: "invite_not_found" }> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE_CANCEL] Checking ownership of ${ownerId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let deleted;
+  try {
+    deleted = await pool.query(
+      `DELETE FROM learn_class_invites
+        WHERE id = $1 AND class_id = $2 AND kind = 'invite' AND status = 'pending'`,
+      [inviteId, classId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE_CANCEL] Cancelling invite ${inviteId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  if ((deleted.rowCount ?? 0) === 0) {
+    return { outcome: "invite_not_found" };
+  }
+  return { outcome: "cancelled" };
+};
+
+// ===========================================================================
+// POST /learn/classes/invites/:inviteId/accept
+// ===========================================================================
+export type AcceptClassInviteResult =
+  | {
+      outcome: "accepted";
+      learnClass: LearnClassView;
+      chatRoomId: string;
+      joinMessage: ChatMessageView | null;
+      rosterEntry: RosterMember | null;
+    }
+  | { outcome: "not_found" }
+  | { outcome: "class_full" };
+
+export const acceptClassInvite = async (userId: string, inviteId: string): Promise<AcceptClassInviteResult> => {
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE_ACCEPT] Getting a database connection for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let status: "not_found" | "class_full" | "accepted" = "not_found";
+  let chatRoomId = "";
+  let joinMessageId: string | null = null;
+  let learnClass: LearnClassView | null = null;
+
+  try {
+    await client.query("BEGIN");
+    const found = await client.query<{ class_id: string; chat_room_id: string }>(
+      `SELECT i.class_id, r.id AS chat_room_id
+         FROM learn_class_invites i
+         JOIN learn_classes c ON c.id = i.class_id
+         JOIN users o ON o.id = c.owner_id
+         JOIN chat_rooms r ON r.learn_class_id = c.id
+        WHERE i.id = $1 AND i.user_id = $2 AND i.kind = 'invite' AND i.status = 'pending'
+          AND o.delete_after IS NULL
+          AND NOT (o.status = 'banned' AND (o.banned_until IS NULL OR o.banned_until > now()))
+        FOR UPDATE OF c`,
+      [inviteId, userId],
+    );
+    const row = found.rows[0];
+    if (row === undefined) {
+      await client.query("ROLLBACK");
+    } else {
+      chatRoomId = row.chat_room_id;
+      const memberCountRes = await client.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM learn_class_members WHERE class_id = $1`,
+        [row.class_id],
+      );
+      const alreadyIn = await client.query(
+        `SELECT 1 FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+        [row.class_id, userId],
+      );
+      if (alreadyIn.rows.length === 0 && (memberCountRes.rows[0]?.count ?? 0) >= LEARN_CLASS_MAX_MEMBERS) {
+        status = "class_full";
+        await client.query("ROLLBACK");
+      } else {
+        await client.query(
+          `INSERT INTO learn_class_members (class_id, user_id, role)
+           VALUES ($1, $2, 'participant')
+           ON CONFLICT (class_id, user_id) DO NOTHING`,
+          [row.class_id, userId],
+        );
+        await client.query(
+          `UPDATE learn_class_invites SET status = 'accepted', responded_at = now() WHERE id = $1`,
+          [inviteId],
+        );
+        const joinedChat = await client.query<{ user_id: string }>(
+          `INSERT INTO chat_members (room_id, user_id, permissions, text_color)
+           VALUES ($1, $2, '{}', $3)
+           ON CONFLICT (room_id, user_id) DO NOTHING
+           RETURNING user_id`,
+          [chatRoomId, userId, DEFAULT_TEXT_COLOR],
+        );
+        if (joinedChat.rows.length > 0) {
+          const msgRes = await client.query<{ id: string }>(
+            `INSERT INTO chat_messages (room_id, sender_id, type, content) VALUES ($1, $2, 'JOIN', '') RETURNING id`,
+            [chatRoomId, userId],
+          );
+          joinMessageId = msgRes.rows[0]?.id ?? null;
+          await client.query(
+            `INSERT INTO chat_activity (room_id, kind, target_id) VALUES ($1, 'JOIN', $2)`,
+            [chatRoomId, userId],
+          );
+        }
+        const loaded = await client.query<{ learn_class: LearnClassView }>(
+          `SELECT ${CLASS_VIEW_JSON} AS learn_class
+             FROM learn_class_members me
+             JOIN learn_classes c ON c.id = me.class_id
+             JOIN users o ON o.id = c.owner_id
+             JOIN learn_shelves s ON s.class_id = c.id
+             JOIN chat_rooms r ON r.learn_class_id = c.id
+            WHERE me.class_id = $1 AND me.user_id = $2`,
+          [row.class_id, userId],
+        );
+        learnClass = loaded.rows[0]?.learn_class ?? null;
+        status = "accepted";
+        await client.query("COMMIT");
+      }
+    }
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE_ACCEPT] Accepting invite ${inviteId} for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      process.stderr.write(`[LEARN_CLASS_INVITE_ACCEPT] Rolling back invite accept ${inviteId} failed: ${inspect(rollbackErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (status === "not_found") {
+    return { outcome: "not_found" };
+  }
+  if (status === "class_full") {
+    return { outcome: "class_full" };
+  }
+  if (learnClass === null) {
+    throw new Error("Accepting class invite succeeded with no class row");
+  }
+
+  let joinMessage: ChatMessageView | null = null;
+  if (joinMessageId !== null) {
+    try {
+      const views = await readMessageViews([joinMessageId]);
+      joinMessage = views.get(joinMessageId) ?? null;
+    } catch (err) {
+      process.stderr.write(`[LEARN_CLASS_INVITE_ACCEPT] Reading join message ${joinMessageId} failed: ${inspect(err, { depth: null })}\n`);
+    }
+  }
+  let rosterEntry: RosterMember | null = null;
+  try {
+    rosterEntry = await readRosterEntry(chatRoomId, userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE_ACCEPT] Reading roster entry for ${userId} in room ${chatRoomId} failed: ${inspect(err, { depth: null })}\n`);
+  }
+  return {
+    outcome: "accepted",
+    learnClass: learnClass,
+    chatRoomId: chatRoomId,
+    joinMessage: joinMessage,
+    rosterEntry: rosterEntry,
+  };
+};
+
+// ===========================================================================
+// POST /learn/classes/invites/:inviteId/decline
+// ===========================================================================
+export const declineClassInvite = async (
+  userId: string,
+  inviteId: string,
+): Promise<{ outcome: "declined" } | { outcome: "not_found" }> => {
+  let updated;
+  try {
+    updated = await pool.query(
+      `UPDATE learn_class_invites
+          SET status = 'declined', responded_at = now()
+        WHERE id = $1 AND user_id = $2 AND kind = 'invite' AND status = 'pending'`,
+      [inviteId, userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_INVITE_DECLINE] Declining invite ${inviteId} for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  if ((updated.rowCount ?? 0) === 0) {
+    return { outcome: "not_found" };
+  }
+  return { outcome: "declined" };
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/requests/:requestId/approve
+// ===========================================================================
+export type ApproveJoinRequestResult =
+  | {
+      outcome: "approved";
+      member: LearnClassMemberView;
+      className: string;
+      chatRoomId: string;
+      joinMessage: ChatMessageView | null;
+      rosterEntry: RosterMember | null;
+    }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "request_not_found" }
+  | { outcome: "class_full" };
+
+export const approveClassJoinRequest = async (
+  ownerId: string,
+  classId: string,
+  requestId: string,
+): Promise<ApproveJoinRequestResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole; class_name: string; chat_room_id: string }>(
+      `SELECT m.role, c.name AS class_name, r.id AS chat_room_id
+         FROM learn_class_members m
+         JOIN learn_classes c ON c.id = m.class_id
+         JOIN chat_rooms r ON r.learn_class_id = c.id
+        WHERE m.class_id = $1 AND m.user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_REQ_APPROVE] Checking ownership of ${ownerId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_REQ_APPROVE] Getting a database connection for class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let status: "request_not_found" | "class_full" | "approved" = "request_not_found";
+  let approvedMember: LearnClassMemberView | null = null;
+  let joinMessageId: string | null = null;
+  let targetUserId = "";
+
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query(`SELECT 1 FROM learn_classes WHERE id = $1 AND owner_id = $2 FOR UPDATE`, [
+      classId,
+      ownerId,
+    ]);
+    if (locked.rows.length === 0) {
+      await client.query("ROLLBACK");
+    } else {
+      const reqRes = await client.query<{
+        user_id: string;
+        username: string;
+        display_name: string;
+        avatar_url: string | null;
+      }>(
+        `SELECT u.id AS user_id, u.username, u.display_name, u.avatar_url
+           FROM learn_class_invites i
+           JOIN users u ON u.id = i.user_id
+          WHERE i.id = $1 AND i.class_id = $2 AND i.kind = 'request' AND i.status = 'pending'
+            AND u.delete_after IS NULL
+            AND NOT (u.status = 'banned' AND (u.banned_until IS NULL OR u.banned_until > now()))`,
+        [requestId, classId],
+      );
+      const reqRow = reqRes.rows[0];
+      if (reqRow === undefined) {
+        await client.query("ROLLBACK");
+      } else {
+        targetUserId = reqRow.user_id;
+        const memberCountRes = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM learn_class_members WHERE class_id = $1`,
+          [classId],
+        );
+        const alreadyIn = await client.query(
+          `SELECT 1 FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+          [classId, reqRow.user_id],
+        );
+        if (alreadyIn.rows.length === 0 && (memberCountRes.rows[0]?.count ?? 0) >= LEARN_CLASS_MAX_MEMBERS) {
+          status = "class_full";
+          await client.query("ROLLBACK");
+        } else {
+          const insertedMember = await client.query<{ joined_at: Date }>(
+            `INSERT INTO learn_class_members (class_id, user_id, role)
+             VALUES ($1, $2, 'participant')
+             ON CONFLICT (class_id, user_id) DO UPDATE SET role = learn_class_members.role
+             RETURNING joined_at`,
+            [classId, reqRow.user_id],
+          );
+          await client.query(
+            `UPDATE learn_class_invites SET status = 'accepted', responded_at = now() WHERE id = $1`,
+            [requestId],
+          );
+          const joinedChat = await client.query<{ user_id: string }>(
+            `INSERT INTO chat_members (room_id, user_id, permissions, text_color)
+             VALUES ($1, $2, '{}', $3)
+             ON CONFLICT (room_id, user_id) DO NOTHING
+             RETURNING user_id`,
+            [memberRow.chat_room_id, reqRow.user_id, DEFAULT_TEXT_COLOR],
+          );
+          if (joinedChat.rows.length > 0) {
+            const msgRes = await client.query<{ id: string }>(
+              `INSERT INTO chat_messages (room_id, sender_id, type, content) VALUES ($1, $2, 'JOIN', '') RETURNING id`,
+              [memberRow.chat_room_id, reqRow.user_id],
+            );
+            joinMessageId = msgRes.rows[0]?.id ?? null;
+            await client.query(
+              `INSERT INTO chat_activity (room_id, kind, target_id) VALUES ($1, 'JOIN', $2)`,
+              [memberRow.chat_room_id, reqRow.user_id],
+            );
+          }
+          const joinedAt = insertedMember.rows[0]?.joined_at ?? new Date();
+          approvedMember = {
+            userId: reqRow.user_id,
+            role: "participant",
+            joinedAt: joinedAt.toISOString(),
+            user: {
+              id: reqRow.user_id,
+              username: reqRow.username,
+              displayName: reqRow.display_name,
+              profileImage: reqRow.avatar_url,
+            },
+          };
+          status = "approved";
+          await client.query("COMMIT");
+        }
+      }
+    }
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_REQ_APPROVE] Approving request ${requestId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      process.stderr.write(`[LEARN_CLASS_REQ_APPROVE] Rolling back approve ${requestId} failed: ${inspect(rollbackErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (status === "request_not_found") {
+    return { outcome: "request_not_found" };
+  }
+  if (status === "class_full") {
+    return { outcome: "class_full" };
+  }
+  if (approvedMember === null) {
+    throw new Error("Approving join request succeeded with no member");
+  }
+
+  let joinMessage: ChatMessageView | null = null;
+  if (joinMessageId !== null) {
+    try {
+      const views = await readMessageViews([joinMessageId]);
+      joinMessage = views.get(joinMessageId) ?? null;
+    } catch (err) {
+      process.stderr.write(`[LEARN_CLASS_REQ_APPROVE] Reading join message ${joinMessageId} failed: ${inspect(err, { depth: null })}\n`);
+    }
+  }
+  let rosterEntry: RosterMember | null = null;
+  try {
+    rosterEntry = await readRosterEntry(memberRow.chat_room_id, targetUserId);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_REQ_APPROVE] Reading roster entry for ${targetUserId} in room ${memberRow.chat_room_id} failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  return {
+    outcome: "approved",
+    member: approvedMember,
+    className: memberRow.class_name,
+    chatRoomId: memberRow.chat_room_id,
+    joinMessage: joinMessage,
+    rosterEntry: rosterEntry,
+  };
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/requests/:requestId/decline
+// ===========================================================================
+export const declineClassJoinRequest = async (
+  ownerId: string,
+  classId: string,
+  requestId: string,
+): Promise<
+  | { outcome: "declined"; requesterId: string; className: string }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "request_not_found" }
+> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole; class_name: string }>(
+      `SELECT m.role, c.name AS class_name
+         FROM learn_class_members m
+         JOIN learn_classes c ON c.id = m.class_id
+        WHERE m.class_id = $1 AND m.user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_REQ_DECLINE] Checking ownership of ${ownerId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let updated;
+  try {
+    updated = await pool.query<{ user_id: string }>(
+      `UPDATE learn_class_invites
+          SET status = 'declined', responded_at = now()
+        WHERE id = $1 AND class_id = $2 AND kind = 'request' AND status = 'pending'
+        RETURNING user_id`,
+      [requestId, classId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_REQ_DECLINE] Declining request ${requestId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const row = updated.rows[0];
+  if (row === undefined) {
+    return { outcome: "request_not_found" };
+  }
+  return { outcome: "declined", requesterId: row.user_id, className: memberRow.class_name };
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/leave
+// ===========================================================================
+export const leaveClass = async (
+  userId: string,
+  classId: string,
+): Promise<{ outcome: "left"; chatRoomId: string } | { outcome: "not_found" } | { outcome: "is_owner" }> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole; chat_room_id: string }>(
+      `SELECT m.role, r.id AS chat_room_id
+         FROM learn_class_members m
+         JOIN chat_rooms r ON r.learn_class_id = m.class_id
+        WHERE m.class_id = $1 AND m.user_id = $2`,
+      [classId, userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_LEAVE] Checking membership of user ${userId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role === "owner") {
+    return { outcome: "is_owner" };
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_LEAVE] Getting a database connection for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let removed = false;
+  try {
+    await client.query("BEGIN");
+    const deleted = await client.query(
+      `DELETE FROM learn_class_members WHERE class_id = $1 AND user_id = $2 AND role = 'participant'`,
+      [classId, userId],
+    );
+    if ((deleted.rowCount ?? 0) === 0) {
+      await client.query("ROLLBACK");
+    } else {
+      await client.query(`DELETE FROM chat_members WHERE room_id = $1 AND user_id = $2`, [memberRow.chat_room_id, userId]);
+      await client.query(
+        `UPDATE chat_sanctions SET ended_at = now()
+          WHERE room_id = $1 AND target_id = $2 AND type = 'TIMEOUT' AND ended_at IS NULL`,
+        [memberRow.chat_room_id, userId],
+      );
+      await client.query(
+        `INSERT INTO chat_activity (room_id, kind, target_id) VALUES ($1, 'LEAVE', $2)`,
+        [memberRow.chat_room_id, userId],
+      );
+      // Drop any context-document links from this user's AI chats to documents in this class.
+      await client.query(
+        `DELETE FROM learn_ai_chat_documents x
+          USING learn_ai_chats ch, learn_documents d, learn_shelves s
+          WHERE x.chat_id = ch.id AND x.document_id = d.id AND d.shelf_id = s.id
+            AND ch.owner_id = $1 AND s.class_id = $2`,
+        [userId, classId],
+      );
+      removed = true;
+      await client.query("COMMIT");
+    }
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_LEAVE] User ${userId} leaving class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      process.stderr.write(`[LEARN_CLASS_LEAVE] Rolling back leave of class ${classId} failed: ${inspect(rollbackErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (!removed) {
+    return { outcome: "not_found" };
+  }
+  return { outcome: "left", chatRoomId: memberRow.chat_room_id };
+};
+
+// ===========================================================================
+// DELETE /learn/classes/:classId/members/:userId
+// ===========================================================================
+export const removeClassMember = async (
+  ownerId: string,
+  classId: string,
+  targetUserId: string,
+): Promise<
+  | { outcome: "removed"; chatRoomId: string }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "cannot_remove_owner" }
+  | { outcome: "member_not_found" }
+> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole; chat_room_id: string }>(
+      `SELECT m.role, r.id AS chat_room_id
+         FROM learn_class_members m
+         JOIN chat_rooms r ON r.learn_class_id = m.class_id
+        WHERE m.class_id = $1 AND m.user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_REMOVE] Checking ownership of ${ownerId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+  if (targetUserId === ownerId) {
+    return { outcome: "cannot_remove_owner" };
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_REMOVE] Getting a database connection for class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let removed = false;
+  try {
+    await client.query("BEGIN");
+    const deleted = await client.query(
+      `DELETE FROM learn_class_members WHERE class_id = $1 AND user_id = $2 AND role = 'participant'`,
+      [classId, targetUserId],
+    );
+    if ((deleted.rowCount ?? 0) === 0) {
+      await client.query("ROLLBACK");
+    } else {
+      await client.query(`DELETE FROM chat_members WHERE room_id = $1 AND user_id = $2`, [
+        memberRow.chat_room_id,
+        targetUserId,
+      ]);
+      await client.query(
+        `UPDATE chat_sanctions SET ended_at = now()
+          WHERE room_id = $1 AND target_id = $2 AND type = 'TIMEOUT' AND ended_at IS NULL`,
+        [memberRow.chat_room_id, targetUserId],
+      );
+      await client.query(
+        `INSERT INTO chat_activity (room_id, kind, actor_id, target_id, detail)
+         VALUES ($1, 'KICK', $2, $3, 'Removed from class')`,
+        [memberRow.chat_room_id, ownerId, targetUserId],
+      );
+      await client.query(
+        `DELETE FROM learn_ai_chat_documents x
+          USING learn_ai_chats ch, learn_documents d, learn_shelves s
+          WHERE x.chat_id = ch.id AND x.document_id = d.id AND d.shelf_id = s.id
+            AND ch.owner_id = $1 AND s.class_id = $2`,
+        [targetUserId, classId],
+      );
+      removed = true;
+      await client.query("COMMIT");
+    }
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_REMOVE] Removing user ${targetUserId} from class ${classId} by ${ownerId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackErr) {
+      process.stderr.write(`[LEARN_CLASS_REMOVE] Rolling back member removal from class ${classId} failed: ${inspect(rollbackErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (!removed) {
+    return { outcome: "member_not_found" };
+  }
+  return { outcome: "removed", chatRoomId: memberRow.chat_room_id };
+};
+

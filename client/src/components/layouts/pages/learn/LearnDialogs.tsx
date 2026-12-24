@@ -1,0 +1,670 @@
+// src/components/layouts/pages/learn/LearnDialogs.tsx
+//
+// The library's dialogs: a shelf (new / edit), adding files, a new note, sharing,
+// moving, renaming and deleting. Each one owns its form and calls its mutation.
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { useDropzone, type FileRejection } from "react-dropzone";
+import toast from "react-hot-toast";
+import { Check, Copy, FileUp, Loader2, X } from "lucide-react";
+
+import { getErrorMessage } from "@/lib/api/client";
+import {
+  useCreateNote,
+  useCreateShelf,
+  useShareDocument,
+  useShareShelf,
+  useUpdateDocument,
+  useUpdateShelf,
+  useUploadDocument,
+} from "@/lib/features/learn/learnQueries";
+import {
+  formatBytes,
+  LEARN_DOCUMENT_TITLE_MAX_LENGTH,
+  LEARN_FILE_MAX_BYTES,
+  LEARN_SHELF_DESCRIPTION_MAX_LENGTH,
+  LEARN_SHELF_NAME_MAX_LENGTH,
+  LEARN_UPLOAD_ACCEPT,
+  type LearnShelf,
+  type LearnShelfDecoration,
+  type LearnShelfWoodTone,
+} from "@/lib/features/learn/learnTypes";
+import { ShelfDecorationPicker, ShelfWoodPicker } from "./BookshelfView";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
+
+// ================================================================ shelf
+
+const shelfSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "Please name the shelf.")
+    .max(LEARN_SHELF_NAME_MAX_LENGTH, `A shelf name can be at most ${LEARN_SHELF_NAME_MAX_LENGTH} characters.`),
+  description: z
+    .string()
+    .trim()
+    .max(LEARN_SHELF_DESCRIPTION_MAX_LENGTH, `The description can be at most ${LEARN_SHELF_DESCRIPTION_MAX_LENGTH} characters.`),
+});
+type ShelfFormValues = z.infer<typeof shelfSchema>;
+
+/** New shelf (shelf = null) or edit one. Calls onSaved with the saved shelf. */
+export function ShelfDialog({
+  open,
+  onOpenChange,
+  shelf,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  shelf: LearnShelf | null;
+  onSaved?: (shelf: LearnShelf) => void;
+}) {
+  const createShelf = useCreateShelf();
+  const updateShelf = useUpdateShelf();
+  const [woodTone, setWoodTone] = useState<LearnShelfWoodTone>(shelf?.woodTone ?? "walnut");
+  const [decoration, setDecoration] = useState<LearnShelfDecoration>(shelf?.decoration ?? "none");
+  const form = useForm<ShelfFormValues>({
+    resolver: zodResolver(shelfSchema) as Resolver<ShelfFormValues>,
+    values: { name: shelf?.name ?? "", description: shelf?.description ?? "" },
+  });
+  const saving = createShelf.isPending || updateShelf.isPending;
+
+  const onSubmit = async (values: ShelfFormValues) => {
+    try {
+      const result = shelf
+        ? await updateShelf.mutateAsync({
+            shelfId: shelf.id,
+            name: values.name,
+            description: values.description,
+            woodTone,
+            decoration,
+          })
+        : await createShelf.mutateAsync({
+            name: values.name,
+            description: values.description,
+            woodTone,
+            decoration,
+          });
+      toast.success(shelf ? "Shelf saved." : "Shelf created.");
+      onOpenChange(false);
+      form.reset();
+      onSaved?.(result.data.shelf);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't save the shelf."));
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{shelf ? "Edit shelf" : "New shelf"}</DialogTitle>
+          <DialogDescription>
+            A shelf groups your files, for a course, a crop or anything you&apos;re studying.
+          </DialogDescription>
+        </DialogHeader>
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <FormField
+              control={form.control}
+              name="name"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Name</FormLabel>
+                  <FormControl>
+                    <Input {...field} placeholder="e.g. Soil science course" maxLength={LEARN_SHELF_NAME_MAX_LENGTH} autoFocus />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="description"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Description (optional)</FormLabel>
+                  <FormControl>
+                    <Textarea {...field} rows={3} maxLength={LEARN_SHELF_DESCRIPTION_MAX_LENGTH} placeholder="What's on this shelf?" />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <ShelfWoodPicker value={woodTone} onChange={setWoodTone} disabled={saving} />
+            <ShelfDecorationPicker value={decoration} onChange={setDecoration} disabled={saving} />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={saving} className="font-bold">
+                {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {shelf ? "Save" : "Create shelf"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </Form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ upload
+
+type QueuedFile = { file: File; status: "waiting" | "uploading" | "done" | "failed"; error?: string };
+
+/** Add files to a shelf: dropped or picked, uploaded one after the other. */
+export function UploadDialog({
+  open,
+  onOpenChange,
+  shelves,
+  defaultShelfId,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  shelves: LearnShelf[];
+  defaultShelfId: string | null;
+}) {
+  const uploadDocument = useUploadDocument();
+  const [shelfId, setShelfId] = useState<string>(defaultShelfId ?? shelves[0]?.id ?? "");
+  const [queue, setQueue] = useState<QueuedFile[]>([]);
+  const [running, setRunning] = useState(false);
+
+  const onDrop = (accepted: File[], rejected: FileRejection[]) => {
+    for (const rejection of rejected) {
+      const tooBig = rejection.errors.some((error) => error.code === "file-too-large");
+      toast.error(
+        tooBig
+          ? `${rejection.file.name} is larger than 25 MB.`
+          : `${rejection.file.name}: you can add PDF, Word (.docx), text and Markdown files.`,
+      );
+    }
+    setQueue((current) => [...current, ...accepted.map((file) => ({ file, status: "waiting" as const }))]);
+  };
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop,
+    accept: LEARN_UPLOAD_ACCEPT,
+    maxSize: LEARN_FILE_MAX_BYTES,
+    disabled: running,
+  });
+
+  const close = (next: boolean) => {
+    if (running) return;
+    if (!next) setQueue([]);
+    onOpenChange(next);
+  };
+
+  const start = async () => {
+    if (!shelfId) return;
+    setRunning(true);
+    let added = 0;
+    for (let index = 0; index < queue.length; index++) {
+      if (queue[index].status === "done") continue;
+      setQueue((current) => current.map((item, i) => (i === index ? { ...item, status: "uploading" } : item)));
+      try {
+        await uploadDocument.mutateAsync({ shelfId, file: queue[index].file });
+        added++;
+        setQueue((current) => current.map((item, i) => (i === index ? { ...item, status: "done" } : item)));
+      } catch (error) {
+        const message = getErrorMessage(error, "We couldn't add this file.");
+        setQueue((current) => current.map((item, i) => (i === index ? { ...item, status: "failed", error: message } : item)));
+      }
+    }
+    setRunning(false);
+    if (added > 0) toast.success(added === 1 ? "File added." : `${added} files added.`);
+  };
+
+  const waiting = queue.filter((item) => item.status === "waiting" || item.status === "failed").length;
+  const allDone = queue.length > 0 && queue.every((item) => item.status === "done");
+
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Add files</DialogTitle>
+          <DialogDescription>PDF, Word (.docx), text and Markdown files, up to 25 MB each.</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-2">
+          <Label htmlFor="upload-shelf">Shelf</Label>
+          <Select value={shelfId} onValueChange={setShelfId} disabled={running}>
+            <SelectTrigger id="upload-shelf" aria-label="Shelf">
+              <SelectValue placeholder="Choose a shelf" />
+            </SelectTrigger>
+            <SelectContent>
+              {shelves.map((shelf) => (
+                <SelectItem key={shelf.id} value={shelf.id}>
+                  {shelf.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div
+          {...getRootProps()}
+          className={cn(
+            "flex cursor-pointer flex-col items-center justify-center gap-2 border-2 border-dashed p-8 text-center transition-colors",
+            isDragActive ? "border-primary bg-primary/5" : "border-border hover:border-primary/60",
+            running && "cursor-not-allowed opacity-60",
+          )}
+        >
+          <input {...getInputProps()} aria-label="Choose files" />
+          <FileUp className="h-8 w-8 text-muted-foreground" />
+          <p className="text-sm font-medium">{isDragActive ? "Drop the files here" : "Drop files here, or click to choose"}</p>
+        </div>
+
+        {queue.length > 0 && (
+          <ul className="max-h-56 space-y-1 overflow-y-auto" aria-label="Files to add">
+            {queue.map((item, index) => (
+              <li key={`${item.file.name}-${index}`} className="flex items-center gap-2 border bg-muted/30 px-3 py-2 text-sm">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{item.file.name}</span>
+                  <span className={cn("block text-xs", item.status === "failed" ? "text-destructive" : "text-muted-foreground")}>
+                    {item.status === "failed" ? item.error : formatBytes(item.file.size)}
+                  </span>
+                </span>
+                {item.status === "uploading" && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" aria-label="Adding" />}
+                {item.status === "done" && <Check className="h-4 w-4 shrink-0 text-primary" aria-label="Added" />}
+                {(item.status === "waiting" || item.status === "failed") && !running && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 shrink-0"
+                    onClick={() => setQueue((current) => current.filter((_, i) => i !== index))}
+                    aria-label={`Remove ${item.file.name}`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => close(false)} disabled={running}>
+            {allDone ? "Done" : "Cancel"}
+          </Button>
+          {!allDone && (
+            <Button type="button" onClick={start} disabled={running || waiting === 0 || !shelfId} className="font-bold">
+              {running && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {waiting > 1 ? `Add ${waiting} files` : "Add file"}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ new note
+
+/** A new note: its title and shelf, then the editor opens. */
+export function NewNoteDialog({
+  open,
+  onOpenChange,
+  shelves,
+  defaultShelfId,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  shelves: LearnShelf[];
+  defaultShelfId: string | null;
+}) {
+  const router = useRouter();
+  const createNote = useCreateNote();
+  const [title, setTitle] = useState("");
+  const [shelfId, setShelfId] = useState<string>(defaultShelfId ?? shelves[0]?.id ?? "");
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!title.trim() || !shelfId) return;
+    try {
+      const result = await createNote.mutateAsync({ shelfId, title: title.trim(), html: "" });
+      onOpenChange(false);
+      setTitle("");
+      router.push(`/learn/doc/${result.data.document.id}?edit=1`);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't create the note."));
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>New note</DialogTitle>
+          <DialogDescription>Write your own notes, summaries or lessons. You can edit them any time.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="note-title">Title</Label>
+            <Input
+              id="note-title"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              maxLength={LEARN_DOCUMENT_TITLE_MAX_LENGTH}
+              placeholder="e.g. Week 1 notes"
+              autoFocus
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="note-shelf">Shelf</Label>
+            <Select value={shelfId} onValueChange={setShelfId}>
+              <SelectTrigger id="note-shelf" aria-label="Shelf">
+                <SelectValue placeholder="Choose a shelf" />
+              </SelectTrigger>
+              <SelectContent>
+                {shelves.map((shelf) => (
+                  <SelectItem key={shelf.id} value={shelf.id}>
+                    {shelf.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={createNote.isPending || !title.trim() || !shelfId} className="font-bold">
+              {createNote.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Create note
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ share
+
+/** Turn a shelf's or a document's secret link on or off, and copy it. */
+export function ShareDialog({
+  open,
+  onOpenChange,
+  target,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  target: { kind: "shelf" | "document"; id: string; name: string; shareToken: string | null } | null;
+}) {
+  const shareShelf = useShareShelf();
+  const shareDocument = useShareDocument();
+  // The latest token, while the lists catch up.
+  const [token, setToken] = useState<string | null>(target?.shareToken ?? null);
+  const [shownFor, setShownFor] = useState<string | null>(target?.id ?? null);
+  if ((target?.id ?? null) !== shownFor) {
+    setShownFor(target?.id ?? null);
+    setToken(target?.shareToken ?? null);
+  }
+  const pending = shareShelf.isPending || shareDocument.isPending;
+  const link = token && typeof window !== "undefined" ? `${window.location.origin}/learn/shared/${token}` : "";
+
+  const toggle = async (enabled: boolean) => {
+    if (!target) return;
+    try {
+      if (target.kind === "shelf") {
+        const result = await shareShelf.mutateAsync({ shelfId: target.id, enabled });
+        setToken(result.data.shelf.shareToken);
+      } else {
+        const result = await shareDocument.mutateAsync({ documentId: target.id, enabled });
+        setToken(result.data.document.shareToken);
+      }
+      toast.success(enabled ? "Link turned on." : "Link turned off. It doesn't work anymore.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't change the sharing."));
+    }
+  };
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      toast.success("Link copied.");
+    } catch {
+      toast.error("We couldn't copy the link. Select it and copy it yourself.");
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Share {target?.kind === "shelf" ? "shelf" : "document"}</DialogTitle>
+          <DialogDescription className="break-words">
+            Anyone with the link who has a Far Farm Land account can read &ldquo;{target?.name}&rdquo;. They
+            can&apos;t change anything. Turn the link off to stop it working.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex items-center justify-between gap-3 border bg-muted/30 px-3 py-3">
+          <Label htmlFor="share-switch" className="text-sm font-medium">
+            Share with a link
+          </Label>
+          <Switch id="share-switch" checked={token !== null} disabled={pending} onCheckedChange={toggle} />
+        </div>
+        {token && (
+          <div className="flex gap-2">
+            <Input readOnly value={link} aria-label="Share link" onFocus={(event) => event.currentTarget.select()} />
+            <Button type="button" variant="outline" onClick={copy} className="shrink-0 font-bold">
+              <Copy className="mr-2 h-4 w-4" />
+              Copy
+            </Button>
+          </div>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            Done
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ move / rename
+
+export function MoveDialog({
+  open,
+  onOpenChange,
+  document,
+  shelves,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  document: { id: string; title: string; shelfId: string } | null;
+  shelves: LearnShelf[];
+}) {
+  const updateDocument = useUpdateDocument();
+  const [shelfId, setShelfId] = useState(document?.shelfId ?? "");
+  const [shownFor, setShownFor] = useState<string | null>(document?.id ?? null);
+  if ((document?.id ?? null) !== shownFor) {
+    setShownFor(document?.id ?? null);
+    setShelfId(document?.shelfId ?? "");
+  }
+
+  const submit = async () => {
+    if (!document) return;
+    try {
+      await updateDocument.mutateAsync({ documentId: document.id, shelfId });
+      toast.success(`Moved to ${shelves.find((shelf) => shelf.id === shelfId)?.name ?? "the shelf"}.`);
+      onOpenChange(false);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't move it."));
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Move to another shelf</DialogTitle>
+          <DialogDescription className="break-words">&ldquo;{document?.title}&rdquo;</DialogDescription>
+        </DialogHeader>
+        <Select value={shelfId} onValueChange={setShelfId}>
+          <SelectTrigger aria-label="Shelf">
+            <SelectValue placeholder="Choose a shelf" />
+          </SelectTrigger>
+          <SelectContent>
+            {shelves.map((shelf) => (
+              <SelectItem key={shelf.id} value={shelf.id}>
+                {shelf.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={submit}
+            disabled={updateDocument.isPending || !shelfId || shelfId === document?.shelfId}
+            className="font-bold"
+          >
+            {updateDocument.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Move
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function RenameDialog({
+  open,
+  onOpenChange,
+  document,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  document: { id: string; title: string } | null;
+}) {
+  const updateDocument = useUpdateDocument();
+  const [title, setTitle] = useState(document?.title ?? "");
+  const [shownFor, setShownFor] = useState<string | null>(document?.id ?? null);
+  if ((document?.id ?? null) !== shownFor) {
+    setShownFor(document?.id ?? null);
+    setTitle(document?.title ?? "");
+  }
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!document || !title.trim()) return;
+    try {
+      await updateDocument.mutateAsync({ documentId: document.id, title: title.trim() });
+      toast.success("Renamed.");
+      onOpenChange(false);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't rename it."));
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Rename</DialogTitle>
+          <DialogDescription>Give the document a title you&apos;ll recognise.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          <Input
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            maxLength={LEARN_DOCUMENT_TITLE_MAX_LENGTH}
+            aria-label="Title"
+            autoFocus
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={updateDocument.isPending || !title.trim()} className="font-bold">
+              {updateDocument.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Save
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ delete
+
+export function ConfirmDeleteDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  confirmLabel,
+  pending,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  pending: boolean;
+  onConfirm: () => void;
+}) {
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogDescription className="break-words">{description}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={(event) => {
+              event.preventDefault();
+              onConfirm();
+            }}
+            disabled={pending}
+            className="bg-destructive text-white hover:bg-destructive/90"
+          >
+            {pending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            {confirmLabel}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

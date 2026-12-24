@@ -1,0 +1,5 @@
+allowBuilds:
+  argon2: true
+  protobufjs: false
+minimumReleaseAgeExclude:
+  - playwright-core@1.66.1

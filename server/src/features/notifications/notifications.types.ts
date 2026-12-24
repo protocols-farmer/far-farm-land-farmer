@@ -1,0 +1,74 @@
+// src/features/notifications/notifications.types.ts
+//
+// The bell: what happened to your posts, comments and account. Chat has its own unread
+// counts and never uses the bell.
+
+/** Activity: someone did something. People can turn each one off (in-app). */
+export const ACTIVITY_NOTIFICATION_TYPES = [
+  "NEW_FOLLOWER",
+  "POST_LIKE",
+  "POST_SAVE",
+  "POST_COMMENT",
+  "COMMENT_REPLY",
+  "COMMENT_MENTION",
+  "COMMENT_LIKE",
+] as const;
+export type ActivityNotificationType = (typeof ACTIVITY_NOTIFICATION_TYPES)[number];
+
+/** Moderation, staff decisions and Learn class notices: always shown. */
+export const NOTICE_NOTIFICATION_TYPES = [
+  "CONTENT_REMOVED",
+  "CONTENT_RESTORED",
+  "OPPORTUNITY_APPROVED",
+  "OPPORTUNITY_REJECTED",
+  "ISSUE_REPORT_HANDLED",
+  "LEARN_CLASS_INVITE",
+  "LEARN_CLASS_JOIN_REQUEST",
+  "LEARN_CLASS_REQUEST_APPROVED",
+  "LEARN_CLASS_REQUEST_DECLINED",
+  "LEARN_HOMEWORK_PUBLISHED",
+  "LEARN_HOMEWORK_GRADED",
+  "LEARN_HOMEWORK_APPEALED",
+  "LEARN_HOMEWORK_APPEAL_RESOLVED",
+] as const;
+export type NoticeNotificationType = (typeof NOTICE_NOTIFICATION_TYPES)[number];
+
+export type NotificationType = ActivityNotificationType | NoticeNotificationType;
+
+export const NOTIFICATIONS_DEFAULT_PAGE_SIZE = 20;
+export const NOTIFICATIONS_MAX_PAGE_SIZE = 50;
+/** The people shown on a grouped notification ("Jonas, Mei and 3 others"). */
+export const NOTIFICATION_ACTORS_SHOWN = 3;
+/** Older ones are removed by the hourly cleanup. */
+export const NOTIFICATION_RETENTION_DAYS = 90;
+export const NOTICE_TITLE_MAX_LENGTH = 200;
+export const NOTICE_BODY_MAX_LENGTH = 1000;
+
+export type NotificationActorView = {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+};
+
+export type NotificationView = {
+  id: string;
+  type: NotificationType;
+  read: boolean;
+  createdAt: string;
+  /** The latest activity in the group. */
+  updatedAt: string;
+  /** Newest first, at most NOTIFICATION_ACTORS_SHOWN. */
+  actors: NotificationActorView[];
+  /** Everyone in the group (for "and 4 others"). */
+  actorCount: number;
+  post: { id: string; title: string } | null;
+  comment: { id: string; excerpt: string } | null;
+  opportunity: { id: string; title: string } | null;
+  /** Moderation notices. */
+  title: string | null;
+  body: string | null;
+  link: string | null;
+};
+
+export type NotificationPreferences = Record<ActivityNotificationType, boolean>;

@@ -1,0 +1,398 @@
+// src/features/learn/gemini/gemini.client.ts
+//
+// Everything Learn does with Google's Gemini, on the member's own key:
+//   checkGeminiKey      is this key usable? (lists the models: free, and proves the key)
+//   streamGeminiAnswer  asks a question and passes the answer on piece by piece
+//   explainGeminiError  what went wrong, in words a member understands
+// Nothing here is shared with Claude's code (learn/claude): each follows its own API.
+import { inspect } from "node:util";
+import { ApiError, GoogleGenAI } from "@google/genai";
+import type { Content, Part } from "@google/genai";
+import { GEMINI_MAX_OUTPUT_TOKENS } from "./gemini.models.ts";
+
+export type GeminiProblem = {
+  code: "AI_WRONG_KEY" | "AI_NO_ACCESS" | "AI_MODEL_UNAVAILABLE" | "AI_LIMIT_REACHED" | "AI_BUSY" | "AI_UNREACHABLE" | "AI_FAILED";
+  message: string;
+};
+
+export type GeminiAnswerInput = {
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  history: { role: "user" | "assistant"; content: string }[];
+  prompt: string;
+  image: { mimeType: string; base64: string } | null;
+  signal: AbortSignal;
+  onText: (text: string) => void;
+};
+
+export type GeminiAnswerResult = {
+  ending: "complete" | "cut_short" | "refused";
+  model: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+};
+
+const GEMINI_KEY_CHECK_TIMEOUT_MS = 20000;
+
+export const explainGeminiError = (err: unknown): GeminiProblem => {
+  if (err instanceof ApiError) {
+    const text = err.message;
+    if (err.status === 400 && /API[_ ]key|API_KEY_INVALID/i.test(text)) {
+      return { code: "AI_WRONG_KEY", message: "Google says this Gemini key isn't valid. Check it in Learn settings." };
+    }
+    if (err.status === 401 || err.status === 403) {
+      return {
+        code: "AI_NO_ACCESS",
+        message: "Google refused this Gemini key (it may be restricted or turned off). Check it in Google AI Studio.",
+      };
+    }
+    if (err.status === 404) {
+      return {
+        code: "AI_MODEL_UNAVAILABLE",
+        message: "Google doesn't offer this Gemini model to your account. Pick another model.",
+      };
+    }
+    if (err.status === 429) {
+      return {
+        code: "AI_LIMIT_REACHED",
+        message: "Your Gemini plan's limit for this model is reached (or it isn't in your plan). Wait a little, or pick another model.",
+      };
+    }
+    if (err.status >= 500) {
+      return { code: "AI_BUSY", message: "Gemini is busy right now. Try again in a moment, or pick another model." };
+    }
+    return { code: "AI_FAILED", message: "Gemini couldn't answer this question. Try again." };
+  }
+  if (err instanceof TypeError) {
+    // fetch failed: no connection to Google.
+    return { code: "AI_UNREACHABLE", message: "We couldn't reach Gemini. Try again in a moment." };
+  }
+  return { code: "AI_FAILED", message: "Gemini couldn't answer this question. Try again." };
+};
+
+export const checkGeminiKey = async (apiKey: string): Promise<{ ok: true } | { ok: false; problem: GeminiProblem }> => {
+  const gemini = new GoogleGenAI({ apiKey: apiKey });
+  try {
+    const pager = await gemini.models.list({
+      config: { pageSize: 1, abortSignal: AbortSignal.timeout(GEMINI_KEY_CHECK_TIMEOUT_MS) },
+    });
+    // Reading the first page is enough: a wrong key fails here.
+    void pager.page;
+  } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_GEMINI] Checking a Gemini key failed: ${detail}\n`);
+    return { ok: false, problem: explainGeminiError(err) };
+  }
+  return { ok: true };
+};
+
+export const streamGeminiAnswer = async (input: GeminiAnswerInput): Promise<GeminiAnswerResult> => {
+  const gemini = new GoogleGenAI({ apiKey: input.apiKey });
+  const contents: Content[] = input.history.map((message) => ({
+    role: message.role === "assistant" ? "model" : "user",
+    parts: [{ text: message.content }],
+  }));
+  const questionParts: Part[] = [];
+  if (input.image !== null) {
+    questionParts.push({ inlineData: { mimeType: input.image.mimeType, data: input.image.base64 } });
+  }
+  questionParts.push({ text: input.prompt });
+  contents.push({ role: "user", parts: questionParts });
+
+  let gotText = false;
+  let finishReason: string | undefined;
+  let inputTokens: number | null = null;
+  let outputTokens: number | null = null;
+  let answeredBy = input.model;
+  try {
+    const response = await gemini.models.generateContentStream({
+      model: input.model,
+      contents: contents,
+      config: {
+        systemInstruction: input.systemPrompt,
+        maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
+        abortSignal: input.signal,
+      },
+    });
+    for await (const chunk of response) {
+      // Only the answer's text (not the model's thinking).
+      const parts = chunk.candidates?.[0]?.content?.parts ?? [];
+      for (const part of parts) {
+        if (typeof part.text === "string" && part.text !== "" && part.thought !== true) {
+          gotText = true;
+          input.onText(part.text);
+        }
+      }
+      const reason = chunk.candidates?.[0]?.finishReason;
+      if (reason !== undefined) {
+        finishReason = reason;
+      }
+      if (chunk.usageMetadata !== undefined) {
+        inputTokens = chunk.usageMetadata.promptTokenCount ?? inputTokens;
+        outputTokens = chunk.usageMetadata.candidatesTokenCount ?? outputTokens;
+      }
+      if (typeof chunk.modelVersion === "string" && chunk.modelVersion !== "") {
+        answeredBy = chunk.modelVersion;
+      }
+    }
+  } catch (err) {
+    if (!input.signal.aborted) {
+      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+      process.stderr.write(`[LEARN_GEMINI] Asking Gemini (${input.model}) failed: ${detail}\n`);
+    }
+    throw err;
+  }
+
+  let ending: GeminiAnswerResult["ending"] = "complete";
+  if (finishReason === "MAX_TOKENS") {
+    ending = "cut_short";
+  }
+  if (!gotText && finishReason !== undefined && finishReason !== "STOP" && finishReason !== "MAX_TOKENS") {
+    ending = "refused";
+  }
+  return { ending: ending, model: answeredBy, inputTokens: inputTokens, outputTokens: outputTokens };
+};
+
+export type GeminiJsonInput = {
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  prompt: string;
+  images: { mimeType: string; base64: string }[];
+  signal: AbortSignal;
+};
+
+export type GeminiJsonResult = {
+  ending: "complete" | "cut_short" | "refused";
+  text: string;
+  model: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+};
+
+export const generateGeminiJson = async (input: GeminiJsonInput): Promise<GeminiJsonResult> => {
+  const gemini = new GoogleGenAI({ apiKey: input.apiKey });
+  const parts: Part[] = [];
+  for (const image of input.images) {
+    parts.push({ inlineData: { mimeType: image.mimeType, data: image.base64 } });
+  }
+  parts.push({ text: input.prompt });
+
+  let response;
+  try {
+    response = await gemini.models.generateContent({
+      model: input.model,
+      contents: [{ role: "user", parts: parts }],
+      config: {
+        systemInstruction: input.systemPrompt,
+        responseMimeType: "application/json",
+        maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
+        abortSignal: input.signal,
+      },
+    });
+  } catch (err) {
+    if (!input.signal.aborted) {
+      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+      process.stderr.write(`[LEARN_GEMINI] Generating JSON with Gemini (${input.model}) failed: ${detail}\n`);
+    }
+    throw err;
+  }
+
+  let text = "";
+  const candidate = response.candidates?.[0];
+  const candidateParts = candidate?.content?.parts ?? [];
+  for (const part of candidateParts) {
+    if (typeof part.text === "string" && part.text !== "" && part.thought !== true) {
+      text = text + part.text;
+    }
+  }
+  const finishReason = candidate?.finishReason;
+  let ending: GeminiJsonResult["ending"] = "complete";
+  if (finishReason === "MAX_TOKENS") {
+    ending = "cut_short";
+  }
+  if (text === "" && finishReason !== undefined && finishReason !== "STOP" && finishReason !== "MAX_TOKENS") {
+    ending = "refused";
+  }
+  const answeredBy =
+    typeof response.modelVersion === "string" && response.modelVersion !== "" ? response.modelVersion : input.model;
+  return {
+    ending: ending,
+    text: text,
+    model: answeredBy,
+    inputTokens: response.usageMetadata?.promptTokenCount ?? null,
+    outputTokens: response.usageMetadata?.candidatesTokenCount ?? null,
+  };
+};
+
+// ===========================================================================
+// Phase 6: Text-to-Speech and Speech-to-Text (v1beta API)
+// ===========================================================================
+export type GeminiTtsInput = {
+  apiKey: string;
+  model: string;
+  voice: string;
+  text: string;
+  signal: AbortSignal;
+};
+
+export type GeminiTtsResult =
+  | { outcome: "audio"; wavBuffer: Buffer; model: string }
+  | { outcome: "empty" };
+
+export const synthesizeGeminiSpeech = async (input: GeminiTtsInput): Promise<GeminiTtsResult> => {
+  // Gemini TTS speechConfig requires the v1beta endpoint.
+  const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
+  let response;
+  try {
+    response = await gemini.models.generateContent({
+      model: input.model,
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: `Read the following text aloud naturally and clearly, without adding extra commentary:\n\n${input.text}` }],
+        },
+      ],
+      config: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: input.voice },
+          },
+        },
+        abortSignal: input.signal,
+      },
+    });
+  } catch (err) {
+    if (!input.signal.aborted) {
+      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+      process.stderr.write(`[LEARN_GEMINI_TTS] Synthesizing speech with ${input.model} failed: ${detail}\n`);
+    }
+    throw err;
+  }
+
+  const parts = response.candidates?.[0]?.content?.parts ?? [];
+  let audioData: string | null = null;
+  let audioMime = "";
+  for (const part of parts) {
+    if (
+      part.inlineData !== undefined &&
+      typeof part.inlineData.data === "string" &&
+      part.inlineData.data !== ""
+    ) {
+      audioData = part.inlineData.data;
+      audioMime = (part.inlineData.mimeType ?? "").toLowerCase();
+      break;
+    }
+  }
+  if (audioData === null) {
+    return { outcome: "empty" };
+  }
+
+  const raw = Buffer.from(audioData, "base64");
+  const answeredBy =
+    typeof response.modelVersion === "string" && response.modelVersion !== "" ? response.modelVersion : input.model;
+
+  // Some Gemini TTS models return ready-to-play audio/wav, while preview models return
+  // raw 16-bit PCM (audio/l16; rate=24000; channels=1). Wrap raw PCM in a 44-byte WAV header.
+  if (audioMime.includes("wav") || raw.subarray(0, 4).toString("ascii") === "RIFF") {
+    return { outcome: "audio", wavBuffer: raw, model: answeredBy };
+  }
+
+  let sampleRate = 24000;
+  let channels = 1;
+  const rateMatch = /rate=(\d+)/i.exec(audioMime);
+  if (rateMatch?.[1] !== undefined) {
+    const parsedRate = Number(rateMatch[1]);
+    if (Number.isFinite(parsedRate) && parsedRate >= 8000 && parsedRate <= 96000) {
+      sampleRate = parsedRate;
+    }
+  }
+  const chMatch = /channels=(\d+)/i.exec(audioMime);
+  if (chMatch?.[1] !== undefined) {
+    const parsedCh = Number(chMatch[1]);
+    if (parsedCh === 1 || parsedCh === 2) {
+      channels = parsedCh;
+    }
+  }
+
+  const bitsPerSample = 16;
+  const byteRate = sampleRate * channels * (bitsPerSample / 8);
+  const blockAlign = channels * (bitsPerSample / 8);
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(36 + raw.length, 4);
+  header.write("WAVE", 8, "ascii");
+  header.write("fmt ", 12, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36, "ascii");
+  header.writeUInt32LE(raw.length, 40);
+
+  return { outcome: "audio", wavBuffer: Buffer.concat([header, raw]), model: answeredBy };
+};
+
+export type GeminiSttInput = {
+  apiKey: string;
+  model: string;
+  mimeType: string;
+  base64: string;
+  languageHint?: string | undefined;
+  signal: AbortSignal;
+};
+
+export type GeminiSttResult = {
+  text: string;
+  model: string;
+};
+
+export const transcribeGeminiAudio = async (input: GeminiSttInput): Promise<GeminiSttResult> => {
+  const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
+  let prompt = "Transcribe this audio accurately with clear punctuation and paragraph breaks where appropriate. Output only the transcript text.";
+  if (input.languageHint !== undefined && input.languageHint.trim() !== "") {
+    prompt = `Transcribe this audio (spoken language hint: ${input.languageHint.trim()}) accurately with clear punctuation and paragraph breaks. Output only the transcript text.`;
+  }
+
+  let response;
+  try {
+    response = await gemini.models.generateContent({
+      model: input.model,
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { inlineData: { mimeType: input.mimeType, data: input.base64 } },
+            { text: prompt },
+          ],
+        },
+      ],
+      config: {
+        abortSignal: input.signal,
+      },
+    });
+  } catch (err) {
+    if (!input.signal.aborted) {
+      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+      process.stderr.write(`[LEARN_GEMINI_STT] Transcribing audio with ${input.model} failed: ${detail}\n`);
+    }
+    throw err;
+  }
+
+  // Read text parts directly so dedicated transcription models don't log SDK non-text part warnings.
+  let text = "";
+  const parts = response.candidates?.[0]?.content?.parts ?? [];
+  for (const part of parts) {
+    if (typeof part.text === "string" && part.text !== "" && part.thought !== true) {
+      text = text + part.text;
+    }
+  }
+  const answeredBy =
+    typeof response.modelVersion === "string" && response.modelVersion !== "" ? response.modelVersion : input.model;
+  return { text: text.trim(), model: answeredBy };
+};

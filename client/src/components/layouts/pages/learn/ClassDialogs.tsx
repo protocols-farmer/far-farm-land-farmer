@@ -1,0 +1,772 @@
+// src/components/layouts/pages/learn/ClassDialogs.tsx
+//
+// Dialogs for Learn Classes: create / edit a class, manage its join link, upload
+// files, write a note, copy a document from your personal library, and rename a
+// class document. Matches LearnDialogs.tsx in layout and style.
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { useDropzone, type FileRejection } from "react-dropzone";
+import toast from "react-hot-toast";
+import { Check, Copy, FileUp, Library, Loader2, RefreshCw, Search, X } from "lucide-react";
+
+import { getErrorMessage } from "@/lib/api/client";
+import { useDebounce } from "@/hooks/useDebounce";
+import { useDocuments } from "@/lib/features/learn/learnQueries";
+import {
+  useCopyDocumentToClass,
+  useCreateClass,
+  useCreateClassNote,
+  useUpdateClass,
+  useUpdateClassDocument,
+  useUpdateClassJoinLink,
+  useUploadClassDocument,
+} from "@/lib/features/learn/learnClassesQueries";
+import {
+  formatBytes,
+  LEARN_CLASS_DESCRIPTION_MAX_LENGTH,
+  LEARN_CLASS_NAME_MAX_LENGTH,
+  LEARN_DOCUMENT_TITLE_MAX_LENGTH,
+  LEARN_FILE_MAX_BYTES,
+  LEARN_KIND_LABELS,
+  LEARN_UPLOAD_ACCEPT,
+  type LearnClass,
+  type LearnDocumentSummary,
+  type LearnShelfDecoration,
+  type LearnShelfWoodTone,
+} from "@/lib/features/learn/learnTypes";
+import { ShelfDecorationPicker, ShelfWoodPicker } from "./BookshelfView";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { cn } from "@/lib/utils";
+import { KIND_ICONS } from "./LearnLibrary";
+
+// ================================================================ create / edit class
+
+const classSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, "Please name the class.")
+    .max(LEARN_CLASS_NAME_MAX_LENGTH, `A class name can be at most ${LEARN_CLASS_NAME_MAX_LENGTH} characters.`),
+  description: z
+    .string()
+    .trim()
+    .max(
+      LEARN_CLASS_DESCRIPTION_MAX_LENGTH,
+      `The description can be at most ${LEARN_CLASS_DESCRIPTION_MAX_LENGTH} characters.`,
+    ),
+});
+type ClassFormValues = z.infer<typeof classSchema>;
+
+export function ClassFormDialog({
+  open,
+  onOpenChange,
+  learnClass,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  learnClass: LearnClass | null;
+  onSaved?: (saved: LearnClass) => void;
+}) {
+  const createClass = useCreateClass();
+  const updateClass = useUpdateClass();
+  const [requiresApproval, setRequiresApproval] = useState(learnClass?.joinLinkRequiresApproval ?? false);
+  const [shelfWoodTone, setShelfWoodTone] = useState<LearnShelfWoodTone>(learnClass?.shelfWoodTone ?? "walnut");
+  const [shelfDecoration, setShelfDecoration] = useState<LearnShelfDecoration>(learnClass?.shelfDecoration ?? "none");
+  const form = useForm<ClassFormValues>({
+    resolver: zodResolver(classSchema) as Resolver<ClassFormValues>,
+    values: { name: learnClass?.name ?? "", description: learnClass?.description ?? "" },
+  });
+  const saving = createClass.isPending || updateClass.isPending;
+
+  const onSubmit = async (values: ClassFormValues) => {
+    try {
+      const result = learnClass
+        ? await updateClass.mutateAsync({
+            classId: learnClass.id,
+            name: values.name,
+            description: values.description,
+            shelfWoodTone,
+            shelfDecoration,
+          })
+        : await createClass.mutateAsync({
+            name: values.name,
+            description: values.description,
+            joinLinkEnabled: true,
+            joinLinkRequiresApproval: requiresApproval,
+          });
+      toast.success(learnClass ? "Class saved." : "Class created.");
+      onOpenChange(false);
+      form.reset();
+      onSaved?.(result.data.class);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't save the class."));
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{learnClass ? "Edit class" : "New class"}</DialogTitle>
+          <DialogDescription>
+            {learnClass
+              ? "Changing the name or description updates the class shelf and class chat too."
+              : "Every class gets its own shelf for materials and a private chat room for its members."}
+          </DialogDescription>
+        </DialogHeader>
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <FormField
+              control={form.control}
+              name="name"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Name</FormLabel>
+                  <FormControl>
+                    <Input
+                      {...field}
+                      placeholder="e.g. Organic Composting Group"
+                      maxLength={LEARN_CLASS_NAME_MAX_LENGTH}
+                      autoFocus
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="description"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Description (optional)</FormLabel>
+                  <FormControl>
+                    <Textarea
+                      {...field}
+                      rows={3}
+                      maxLength={LEARN_CLASS_DESCRIPTION_MAX_LENGTH}
+                      placeholder="What is this class about?"
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            {learnClass ? (
+              <>
+                <ShelfWoodPicker value={shelfWoodTone} onChange={setShelfWoodTone} disabled={saving} />
+                <ShelfDecorationPicker value={shelfDecoration} onChange={setShelfDecoration} disabled={saving} />
+              </>
+            ) : (
+              <div className="flex items-center justify-between gap-4 border p-3">
+                <div className="space-y-0.5">
+                  <Label htmlFor="create-class-approval" className="text-sm font-semibold">
+                    Require my approval for join link
+                  </Label>
+                  <p className="text-xs text-muted-foreground">
+                    When on, people opening the link send a request you approve first.
+                  </p>
+                </div>
+                <Switch
+                  id="create-class-approval"
+                  checked={requiresApproval}
+                  onCheckedChange={setRequiresApproval}
+                />
+              </div>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={saving} className="font-bold">
+                {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {learnClass ? "Save" : "Create class"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </Form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ join link settings
+
+export function ClassJoinLinkDialog({
+  open,
+  onOpenChange,
+  learnClass,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  learnClass: LearnClass;
+}) {
+  const updateLink = useUpdateClassJoinLink();
+  const [copied, setCopied] = useState(false);
+
+  const linkUrl =
+    learnClass.joinToken && typeof window !== "undefined"
+      ? `${window.location.origin}/learn/classes/join/${learnClass.joinToken}`
+      : "";
+
+  const toggleEnabled = async (enabled: boolean) => {
+    try {
+      await updateLink.mutateAsync({ classId: learnClass.id, enabled });
+      toast.success(enabled ? "Join link turned on." : "Join link turned off.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't update the join link."));
+    }
+  };
+
+  const toggleApproval = async (requiresApproval: boolean) => {
+    try {
+      await updateLink.mutateAsync({ classId: learnClass.id, requiresApproval });
+      toast.success(requiresApproval ? "Join requests will need your approval." : "People with the link can join right away.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't update the join link."));
+    }
+  };
+
+  const regenerate = async () => {
+    try {
+      await updateLink.mutateAsync({ classId: learnClass.id, regenerate: true });
+      toast.success("New join link created. The old one stopped working.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't replace the join link."));
+    }
+  };
+
+  const copyLink = async () => {
+    if (!linkUrl) return;
+    try {
+      await navigator.clipboard.writeText(linkUrl);
+      setCopied(true);
+      toast.success("Join link copied.");
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error("Couldn't copy the link. Select it and copy it by hand.");
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Join link</DialogTitle>
+          <DialogDescription>
+            Share this link so members can join {learnClass.name}. You can turn it off or replace it at any time.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-4 border p-3">
+            <div className="space-y-0.5">
+              <Label htmlFor="join-link-enabled" className="text-sm font-semibold">
+                Allow joining by link
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                Turning this off stops the current link from working.
+              </p>
+            </div>
+            <Switch
+              id="join-link-enabled"
+              checked={learnClass.joinToken !== null}
+              disabled={updateLink.isPending}
+              onCheckedChange={(checked) => void toggleEnabled(checked)}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border p-3">
+            <div className="space-y-0.5">
+              <Label htmlFor="join-link-approval" className="text-sm font-semibold">
+                Require my approval
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                Review each request under Members before they enter the class or its chat.
+              </p>
+            </div>
+            <Switch
+              id="join-link-approval"
+              checked={learnClass.joinLinkRequiresApproval}
+              disabled={updateLink.isPending}
+              onCheckedChange={(checked) => void toggleApproval(checked)}
+            />
+          </div>
+
+          {learnClass.joinToken && (
+            <div className="space-y-2">
+              <Label htmlFor="class-join-url" className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                Invite link
+              </Label>
+              <div className="flex gap-2">
+                <Input id="class-join-url" value={linkUrl} readOnly className="font-mono text-xs" />
+                <Button type="button" variant="outline" onClick={() => void copyLink()} className="shrink-0 font-bold">
+                  {copied ? <Check className="mr-1.5 h-4 w-4 text-primary" /> : <Copy className="mr-1.5 h-4 w-4" />}
+                  {copied ? "Copied" : "Copy"}
+                </Button>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => void regenerate()}
+                disabled={updateLink.isPending}
+                className="h-8 px-2 text-xs text-muted-foreground"
+              >
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                Replace link (stops the old one)
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            Done
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ upload to class shelf
+
+type QueuedFile = { file: File; status: "waiting" | "uploading" | "done" | "failed"; error?: string };
+
+export function ClassUploadDialog({
+  open,
+  onOpenChange,
+  classId,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  classId: string;
+}) {
+  const uploadDocument = useUploadClassDocument();
+  const [queue, setQueue] = useState<QueuedFile[]>([]);
+  const [uploading, setUploading] = useState(false);
+
+  const onDrop = (accepted: File[], rejected: FileRejection[]) => {
+    for (const bad of rejected) {
+      const tooLarge = bad.errors.some((e) => e.code === "file-too-large");
+      toast.error(
+        tooLarge
+          ? `${bad.file.name} is over 25 MB.`
+          : `${bad.file.name} isn't a supported type (PDF, Word .docx, .txt or .md).`,
+      );
+    }
+    if (accepted.length > 0) {
+      setQueue((previous) => [...previous, ...accepted.map((file) => ({ file, status: "waiting" as const }))]);
+    }
+  };
+
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop,
+    accept: LEARN_UPLOAD_ACCEPT,
+    maxSize: LEARN_FILE_MAX_BYTES,
+    disabled: uploading,
+  });
+
+  const removeQueued = (index: number) => setQueue((previous) => previous.filter((_, i) => i !== index));
+
+  const startUpload = async () => {
+    if (queue.length === 0) return;
+    setUploading(true);
+    let succeeded = 0;
+    const next = [...queue];
+    for (let index = 0; index < next.length; index++) {
+      const item = next[index];
+      if (!item || item.status === "done") continue;
+      next[index] = { ...item, status: "uploading", error: undefined };
+      setQueue([...next]);
+      try {
+        await uploadDocument.mutateAsync({ classId, file: item.file });
+        next[index] = { ...item, status: "done" };
+        succeeded++;
+      } catch (error) {
+        next[index] = { ...item, status: "failed", error: getErrorMessage(error, "Upload failed.") };
+      }
+      setQueue([...next]);
+    }
+    setUploading(false);
+    if (succeeded > 0) {
+      toast.success(succeeded === 1 ? "File added to class." : `${succeeded} files added to class.`);
+    }
+    if (next.every((item) => item.status === "done")) {
+      setQueue([]);
+      onOpenChange(false);
+    }
+  };
+
+  const handleClose = (nextOpen: boolean) => {
+    if (!nextOpen && !uploading) setQueue([]);
+    onOpenChange(nextOpen);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={handleClose}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Add files to class</DialogTitle>
+          <DialogDescription>
+            PDF, Word (.docx), text (.txt) and Markdown (.md) files, up to 25 MB each. All class members can read them.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div
+          {...getRootProps()}
+          className={cn(
+            "flex cursor-pointer flex-col items-center justify-center gap-2 border border-dashed p-8 text-center transition-colors",
+            isDragActive ? "border-primary bg-primary/5" : "border-border hover:border-primary/60",
+            uploading && "pointer-events-none opacity-60",
+          )}
+        >
+          <input {...getInputProps()} />
+          <FileUp className="h-6 w-6 text-primary" />
+          <p className="text-sm font-semibold">Drop files here, or click to pick</p>
+          <p className="text-xs text-muted-foreground">PDF, DOCX, TXT, MD · up to 25 MB</p>
+        </div>
+
+        {queue.length > 0 && (
+          <ul className="max-h-48 space-y-2 overflow-y-auto">
+            {queue.map((item, index) => (
+              <li key={`${item.file.name}-${index}`} className="flex items-center gap-2 border px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold">{item.file.name}</p>
+                  <p className="text-muted-foreground">
+                    {formatBytes(item.file.size)}
+                    {item.status === "uploading" && " · Uploading..."}
+                    {item.status === "done" && " · Added"}
+                    {item.status === "failed" && (
+                      <span className="text-destructive"> · {item.error}</span>
+                    )}
+                  </p>
+                </div>
+                {item.status === "uploading" && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />}
+                {item.status === "done" && <Check className="h-4 w-4 shrink-0 text-primary" />}
+                {!uploading && item.status !== "done" && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 shrink-0"
+                    onClick={() => removeQueued(index)}
+                    aria-label={`Remove ${item.file.name}`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => handleClose(false)} disabled={uploading}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={() => void startUpload()}
+            disabled={uploading || queue.every((q) => q.status === "done")}
+            className="font-bold"
+          >
+            {uploading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Upload
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ new class note
+
+const noteSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(1, "Please give the note a title.")
+    .max(LEARN_DOCUMENT_TITLE_MAX_LENGTH, `A title can be at most ${LEARN_DOCUMENT_TITLE_MAX_LENGTH} characters.`),
+});
+type NoteFormValues = z.infer<typeof noteSchema>;
+
+export function ClassNewNoteDialog({
+  open,
+  onOpenChange,
+  classId,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  classId: string;
+}) {
+  const router = useRouter();
+  const createNote = useCreateClassNote();
+  const form = useForm<NoteFormValues>({
+    resolver: zodResolver(noteSchema) as Resolver<NoteFormValues>,
+    defaultValues: { title: "" },
+  });
+
+  const onSubmit = async (values: NoteFormValues) => {
+    try {
+      const result = await createNote.mutateAsync({ classId, title: values.title, html: "" });
+      toast.success("Note created.");
+      onOpenChange(false);
+      form.reset();
+      router.push(`/learn/doc/${result.data.document.id}?edit=1`);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't create the note."));
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>New class note</DialogTitle>
+          <DialogDescription>
+            Write a note for everyone in this class. You&apos;ll edit it right after creating it.
+          </DialogDescription>
+        </DialogHeader>
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <FormField
+              control={form.control}
+              name="title"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Title</FormLabel>
+                  <FormControl>
+                    <Input
+                      {...field}
+                      placeholder="e.g. Week 1 syllabus"
+                      maxLength={LEARN_DOCUMENT_TITLE_MAX_LENGTH}
+                      autoFocus
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={createNote.isPending} className="font-bold">
+                {createNote.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Create & write
+              </Button>
+            </DialogFooter>
+          </form>
+        </Form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ copy from personal library
+
+export function CopyFromLibraryDialog({
+  open,
+  onOpenChange,
+  classId,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  classId: string;
+}) {
+  const [searchTerm, setSearchTerm] = useState("");
+  const q = useDebounce(searchTerm, 300).trim();
+  const { data, isLoading } = useDocuments(null, q);
+  const documents = data?.data.documents ?? [];
+  const copyDoc = useCopyDocumentToClass();
+  const [copiedIds, setCopiedIds] = useState<string[]>([]);
+  const [copyingId, setCopyingId] = useState<string | null>(null);
+
+  const handleCopy = async (documentId: string, title: string) => {
+    setCopyingId(documentId);
+    try {
+      await copyDoc.mutateAsync({ classId, documentId });
+      setCopiedIds((previous) => [...previous, documentId]);
+      toast.success(`Added "${title}" to the class.`);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't copy that document."));
+    } finally {
+      setCopyingId(null);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Add from my library</DialogTitle>
+          <DialogDescription>
+            Copy a document or note from your personal library into this class. Deleting it later won&apos;t affect your personal copy.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Search your personal library..."
+            className="pl-9"
+          />
+        </div>
+
+        <div className="max-h-72 space-y-2 overflow-y-auto">
+          {isLoading && Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}
+          {!isLoading && documents.length === 0 && (
+            <div className="flex flex-col items-center gap-2 border border-dashed p-8 text-center">
+              <Library className="h-5 w-5 text-muted-foreground" />
+              <p className="text-xs text-muted-foreground">
+                {q ? "No documents match your search." : "Your personal library is empty."}
+              </p>
+            </div>
+          )}
+          {documents.map((doc) => {
+            const Icon = KIND_ICONS[doc.kind];
+            const isCopying = copyingId === doc.id;
+            const isCopied = copiedIds.includes(doc.id);
+            return (
+              <div key={doc.id} className="flex items-center gap-3 border bg-card p-3">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center bg-primary/15 text-primary">
+                  <Icon className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold" title={doc.title}>
+                    {doc.title}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {LEARN_KIND_LABELS[doc.kind]}
+                    {doc.pageCount > 0 && ` · ${doc.pageCount} ${doc.pageCount === 1 ? "page" : "pages"}`}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={isCopied ? "secondary" : "outline"}
+                  disabled={copyingId !== null}
+                  onClick={() => void handleCopy(doc.id, doc.title)}
+                  className="shrink-0 font-bold"
+                >
+                  {isCopying ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : isCopied ? (
+                    <Check className="mr-1.5 h-3.5 w-3.5 text-primary" />
+                  ) : null}
+                  {isCopied ? "Added" : "Add"}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            Done
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ================================================================ rename class document
+
+const renameSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(1, "Please give it a title.")
+    .max(LEARN_DOCUMENT_TITLE_MAX_LENGTH, `A title can be at most ${LEARN_DOCUMENT_TITLE_MAX_LENGTH} characters.`),
+});
+type RenameFormValues = z.infer<typeof renameSchema>;
+
+export function ClassRenameDocumentDialog({
+  open,
+  onOpenChange,
+  classId,
+  document,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  classId: string;
+  document: LearnDocumentSummary;
+}) {
+  const updateDoc = useUpdateClassDocument();
+  const form = useForm<RenameFormValues>({
+    resolver: zodResolver(renameSchema) as Resolver<RenameFormValues>,
+    values: { title: document.title },
+  });
+
+  const onSubmit = async (values: RenameFormValues) => {
+    try {
+      await updateDoc.mutateAsync({ classId, documentId: document.id, title: values.title });
+      toast.success("Renamed.");
+      onOpenChange(false);
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't rename that document."));
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Rename document</DialogTitle>
+        </DialogHeader>
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <FormField
+              control={form.control}
+              name="title"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Title</FormLabel>
+                  <FormControl>
+                    <Input {...field} maxLength={LEARN_DOCUMENT_TITLE_MAX_LENGTH} autoFocus />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={updateDoc.isPending} className="font-bold">
+                {updateDoc.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Save
+              </Button>
+            </DialogFooter>
+          </form>
+        </Form>
+      </DialogContent>
+    </Dialog>
+  );
+}

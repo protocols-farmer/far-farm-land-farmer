@@ -1,0 +1,342 @@
+// src/components/layouts/pages/learn/AiChatControls.tsx
+//
+// The AI tutor's controls: a chat's model (from the AIs the member has a key for), the
+// "add your key" prompt, a chat's options (rename, the documents it reads, delete), and
+// the dialog that picks those documents (at most 5).
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import toast from "react-hot-toast";
+import { BookPlus, KeyRound, Loader2, MoreVertical, Pencil, Search, Trash2 } from "lucide-react";
+
+import { getErrorMessage } from "@/lib/api/client";
+import { useDocuments } from "@/lib/features/learn/learnQueries";
+import { useAiSettings, useDeleteAiChat, useUpdateAiChat } from "@/lib/features/learn/learnAiQueries";
+import {
+  LEARN_AI_CONTEXT_DOCUMENTS_MAX,
+  LEARN_AI_PROVIDER_LABELS,
+  type LearnAiChat,
+  type LearnAiProvider,
+} from "@/lib/features/learn/learnTypes";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
+import { KIND_ICONS } from "./LearnLibrary";
+import { ConfirmDeleteDialog } from "./LearnDialogs";
+
+// ---------------------------------------------------------------- a chat's model
+
+const PROVIDERS: LearnAiProvider[] = ["gemini", "claude"];
+
+/** The model a chat answers with; changing it changes only this chat. */
+export function AiModelPicker({ chat, className }: { chat: LearnAiChat; className?: string }) {
+  const { data } = useAiSettings();
+  const settings = data?.data.settings;
+  const update = useUpdateAiChat();
+  if (!settings) return null;
+  const withKeys = PROVIDERS.filter((provider) => settings.providers[provider].hasKey);
+  if (withKeys.length === 0) return null;
+
+  // What the chat uses now: its own AI, else the member's default (as the server does).
+  const provider = chat.provider ?? settings.provider;
+  let value: string | undefined;
+  if (provider !== null && settings.providers[provider].hasKey) {
+    const info = settings.providers[provider];
+    const model =
+      chat.provider === provider && chat.model && info.models.some((option) => option.id === chat.model)
+        ? chat.model
+        : info.model;
+    value = `${provider}:${model}`;
+  }
+
+  const pick = async (next: string) => {
+    if (next === value) return;
+    const [nextProvider, ...rest] = next.split(":");
+    try {
+      await update.mutateAsync({ chatId: chat.id, provider: nextProvider as LearnAiProvider, model: rest.join(":") });
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't switch the model."));
+    }
+  };
+
+  return (
+    <Select value={value} onValueChange={(next) => void pick(next)} disabled={update.isPending}>
+      <SelectTrigger className={cn("h-8 w-auto max-w-[11rem] gap-1 text-xs font-semibold", className)} aria-label="Model">
+        <SelectValue placeholder="Pick a model" />
+      </SelectTrigger>
+      <SelectContent align="end">
+        {withKeys.map((item) => (
+          <SelectGroup key={item}>
+            <SelectLabel className="text-[11px] font-bold uppercase tracking-wider text-primary">
+              {LEARN_AI_PROVIDER_LABELS[item]}
+            </SelectLabel>
+            {settings.providers[item].models.map((option) => (
+              <SelectItem key={option.id} value={`${item}:${option.id}`} className="text-xs">
+                {option.label}
+                {option.isDefault && (
+                  <span className="ml-1.5 bg-primary/15 px-1 py-px text-[10px] font-bold uppercase text-primary">Default</span>
+                )}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** Shown when the member has no AI key: Learn's AI runs on their own key. */
+export function AiNeedsKey({ compact = false }: { compact?: boolean }) {
+  if (compact) {
+    return (
+      <div className="flex items-center gap-2 border-b bg-primary/5 px-3 py-2 text-xs" data-testid="ai-needs-key">
+        <KeyRound className="h-4 w-4 shrink-0 text-primary" />
+        <p className="min-w-0 flex-1 text-muted-foreground">Add your Gemini or Claude key to ask questions.</p>
+        <Button asChild size="sm" variant="outline" className="h-7 shrink-0 text-xs font-bold">
+          <Link href="/learn/settings">Add a key</Link>
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center" data-testid="ai-needs-key">
+      <KeyRound className="h-8 w-8 text-primary" />
+      <div className="max-w-sm space-y-1">
+        <p className="text-sm font-bold">Add your AI key</p>
+        <p className="text-xs text-muted-foreground">
+          Learn&apos;s AI runs on your own Gemini or Claude key, so you choose the model and your AI company bills you
+          directly. Gemini has a free plan.
+        </p>
+      </div>
+      <Button asChild size="sm" className="font-bold">
+        <Link href="/learn/settings">Add a key</Link>
+      </Button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- a chat's options
+
+export function AiChatMenu({ chat, onDeleted }: { chat: LearnAiChat; onDeleted: () => void }) {
+  const [dialog, setDialog] = useState<"rename" | "documents" | "delete" | null>(null);
+  const deleteChat = useDeleteAiChat();
+
+  const remove = async () => {
+    try {
+      await deleteChat.mutateAsync(chat.id);
+      toast.success("Chat deleted.");
+      setDialog(null);
+      onDeleted();
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't delete the chat."));
+    }
+  };
+
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="h-8 shrink-0 gap-1.5 px-2 text-xs font-bold"
+        onClick={() => setDialog("documents")}
+        title="Other documents this chat reads"
+      >
+        <BookPlus className="h-3.5 w-3.5" />
+        <span>
+          {chat.contextDocuments.length}/{LEARN_AI_CONTEXT_DOCUMENTS_MAX}
+        </span>
+        <span className="sr-only">documents</span>
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" aria-label="Chat options">
+            <MoreVertical className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => setDialog("rename")}>
+            <Pencil className="mr-2 h-4 w-4" /> Rename chat
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => setDialog("documents")}>
+            <BookPlus className="mr-2 h-4 w-4" /> Documents it reads
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => setDialog("delete")} className="text-destructive focus:text-destructive">
+            <Trash2 className="mr-2 h-4 w-4" /> Delete chat
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {dialog === "rename" && <RenameChatDialog chat={chat} onClose={() => setDialog(null)} />}
+      {dialog === "documents" && <ContextDocumentsDialog chat={chat} onClose={() => setDialog(null)} />}
+      <ConfirmDeleteDialog
+        open={dialog === "delete"}
+        onOpenChange={(open) => !open && setDialog(null)}
+        title="Delete this chat?"
+        description={`"${chat.title}" and all its messages will be deleted for good.`}
+        confirmLabel="Delete chat"
+        pending={deleteChat.isPending}
+        onConfirm={() => void remove()}
+      />
+    </>
+  );
+}
+
+function RenameChatDialog({ chat, onClose }: { chat: LearnAiChat; onClose: () => void }) {
+  const update = useUpdateAiChat();
+  const [title, setTitle] = useState(chat.title);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!title.trim()) return;
+    try {
+      await update.mutateAsync({ chatId: chat.id, title: title.trim() });
+      toast.success("Chat renamed.");
+      onClose();
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't rename the chat."));
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Rename chat</DialogTitle>
+          <DialogDescription>A name helps you find this chat again.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          <Input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={100} aria-label="Chat name" autoFocus />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={update.isPending || !title.trim()} className="font-bold">
+              {update.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Save
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ContextDocumentsDialog({ chat, onClose }: { chat: LearnAiChat; onClose: () => void }) {
+  const update = useUpdateAiChat();
+  const [search, setSearch] = useState("");
+  const [chosen, setChosen] = useState<string[]>(chat.contextDocuments.map((document) => document.id));
+  const { data, isLoading } = useDocuments(null, "");
+  const all = (data?.data.documents ?? []).filter((document) => document.id !== chat.documentId);
+  const term = search.trim().toLowerCase();
+  const shown = term ? all.filter((document) => document.title.toLowerCase().includes(term)) : all;
+  const full = chosen.length >= LEARN_AI_CONTEXT_DOCUMENTS_MAX;
+
+  const toggle = (documentId: string) => {
+    setChosen((current) =>
+      current.includes(documentId) ? current.filter((value) => value !== documentId) : [...current, documentId],
+    );
+  };
+
+  const save = async () => {
+    try {
+      await update.mutateAsync({ chatId: chat.id, contextDocumentIds: chosen });
+      toast.success(chosen.length === 0 ? "The chat reads no other documents." : "Documents saved.");
+      onClose();
+    } catch (error) {
+      toast.error(getErrorMessage(error, "We couldn't save the documents."));
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Documents this chat reads</DialogTitle>
+          <DialogDescription>
+            {chat.documentTitle
+              ? `Besides "${chat.documentTitle}", pick up to ${LEARN_AI_CONTEXT_DOCUMENTS_MAX} more. The AI reads the pages that match each question.`
+              : `Pick up to ${LEARN_AI_CONTEXT_DOCUMENTS_MAX} documents. The AI reads the pages that match each question.`}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Find a document..."
+            className="pl-9"
+            aria-label="Find a document"
+          />
+        </div>
+        <ul className="max-h-72 space-y-0.5 overflow-y-auto border p-1" aria-label="Your documents">
+          {isLoading && (
+            <li className="flex justify-center py-6">
+              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+            </li>
+          )}
+          {!isLoading && shown.length === 0 && (
+            <li className="px-3 py-6 text-center text-sm text-muted-foreground">No documents found.</li>
+          )}
+          {shown.map((document) => {
+            const Icon = KIND_ICONS[document.kind];
+            const checked = chosen.includes(document.id);
+            const disabled = !checked && full;
+            return (
+              <li key={document.id}>
+                <label
+                  className={cn(
+                    "flex cursor-pointer items-center gap-3 px-2 py-2 text-sm hover:bg-accent",
+                    disabled && "cursor-not-allowed opacity-50",
+                  )}
+                >
+                  <Checkbox checked={checked} disabled={disabled} onCheckedChange={() => toggle(document.id)} />
+                  <Icon className="h-4 w-4 shrink-0 text-primary" />
+                  <span className="min-w-0 flex-1 truncate">{document.title}</span>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+        <p className="text-xs text-muted-foreground">
+          {chosen.length} of {LEARN_AI_CONTEXT_DOCUMENTS_MAX} chosen
+        </p>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="button" onClick={() => void save()} disabled={update.isPending} className="font-bold">
+            {update.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Save
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
