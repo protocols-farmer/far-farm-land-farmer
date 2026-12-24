@@ -1,63 +1,62 @@
-# Far Farm Land — Client
+# Far Farm Land (Client)
 
-Web frontend for Far Farm Land. Built with **Next.js 16** (App Router), **React 19**, **TanStack Query 5**, **Tailwind CSS 4**, **shadcn/ui**, **Tiptap 3**, **react-pdf**, and **Zustand**.
+Frontend for Far Farm Land, built with Next.js 16 (App Router), React 19, TanStack Query 5, Tailwind CSS 4, shadcn/ui, Tiptap 3, react-pdf, and Zustand.
 
-For full architecture notes and backend details, see [`../PROJECT_SUMMARY.md`](../PROJECT_SUMMARY.md).
+More details on the full project are in [`../PROJECT_SUMMARY.md`](../PROJECT_SUMMARY.md).
 
-## Quick Start
+## Running locally
 
 ```bash
-cp .env.example .env.local   # set NEXT_PUBLIC_API_URL and NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME
+cp .env.example .env.local
 pnpm install
-pnpm dev                     # http://localhost:3000
+pnpm dev
 ```
 
-> If Turbopack hits a slow PostCSS timeout on external drives, run `pnpm exec next dev --webpack`.
+The app runs on `http://localhost:3000`. Make sure `NEXT_PUBLIC_API_URL` in `.env.local` points to the running server (`http://localhost:5000/api/v1` by default).
+
+If Turbopack times out on PostCSS on an external drive, start it with webpack instead:
+
+```bash
+pnpm exec next dev --webpack
+```
 
 ## Scripts
 
-| Command | What it does |
-| --- | --- |
-| `pnpm dev` | Start Next.js dev server (`http://localhost:3000`) |
-| `pnpm build` | Build production bundle |
-| `pnpm start` | Serve production build |
-| `pnpm lint` | Run ESLint (including React Compiler checks) |
-| `pnpm exec tsc --noEmit` | Run TypeScript typecheck |
+- `pnpm dev`: start dev server
+- `pnpm build`: build for production
+- `pnpm start`: run the production build
+- `pnpm lint`: run ESLint
+- `pnpm exec tsc --noEmit`: run TypeScript check
 
-## Route Groups
+## Routes
 
-| Group | Routes | Purpose |
-| --- | --- | --- |
-| `app/(auth)/` | `/login`, `/register`, `/verify-email`, `/forgot-password`, `/reset-password`, `/restore-account` | Authentication and account recovery |
-| `app/(main)/` | `/`, `/posts`, `/opportunities`, `/updates`, `/profile`, `/settings`, `/liked`, `/saved`, `/notifications`, `/appeals`, `/report-issue`, `/unsubscribe`, `/admin/*`, legal pages | Main community platform & staff admin area |
-| `app/(chat)/` | `/chat`, `/chat/pub/[roomId]`, `/chat/dm/[roomId]` | Full-screen Chat & 1-to-1 WebRTC calls |
-| `app/(learn)/` | `/learn`, `/learn/doc/[documentId]`, `/learn/ai`, `/learn/classes/*`, `/learn/settings`, `/learn/shared/[token]` | Full-screen Learn mini-app (library, wooden bookshelf, BYOK AI tutor, classes, homework, AI grading, audio) |
+- `app/(auth)/`: login, register, verify email, forgot/reset password, restore account
+- `app/(main)/`: home, posts, opportunities, updates, profile, settings, liked, saved, notifications, appeals, issue reports, unsubscribe, admin panel, legal pages
+- `app/(chat)/`: full-screen chat rooms (`/chat/pub/[roomId]`), direct messages (`/chat/dm/[roomId]`), and 1-to-1 calls
+- `app/(learn)/`: full-screen Learn area (`/learn`, document reader, Ask AI, classes, homework, Learn settings, shared links)
 
-## Folder Layout
+## Folder layout
 
 ```text
 client/src/
-├─ app/                        # Next.js App Router pages, layouts, globals.css, metadata routes
-├─ styles/
-│  └─ bookshelf.css            # Dedicated CSS variables & textures for Learn wooden shelves & book covers
-├─ components/
-│  ├─ layouts/
-│  │  ├─ header/ sidebar/ footer/ chat/ learn/ providers/
-│  │  └─ pages/<feature>/      # Feature screen components
-│  ├─ shared/                  # Shared UI pieces (Page, PageHeader, MaintenanceGuard, flourishes…)
-│  └─ ui/                      # shadcn/ui primitives (--radius: 0)
-├─ hooks/                      # Shared React hooks (useChatWebSocket, useDebounce, etc.)
-├─ lib/
-│  ├─ api/client.ts            # apiRequest / apiUpload / ApiError / getErrorMessage (auto-refreshes cookies on 401)
-│  ├─ features/<feature>/      # TanStack Query hooks (*Queries.ts), feature types, and Zod schemas
-│  ├─ stores/                  # Small client-only Zustand stores (uiStore.ts, chatStore.ts)
-│  └─ utils/                   # Formatting, URL builders, permissions, cn() in lib/utils.ts
-└─ types/                      # Shared domain types
+  app/                        Next.js App Router pages, layouts, globals.css
+  styles/bookshelf.css        CSS variables and textures for Learn wooden shelves and book covers
+  components/
+    layouts/                  header, sidebar, footer, chat, learn, providers, pages/<feature>/
+    shared/                   reusable pieces (Page, PageHeader, MaintenanceGuard, flourishes)
+    ui/                       shadcn/ui primitives
+  hooks/                      shared hooks (useChatWebSocket, useDebounce, etc.)
+  lib/
+    api/client.ts             apiRequest, apiUpload, ApiError, getErrorMessage
+    features/<feature>/       TanStack Query hooks (*Queries.ts), types, Zod schemas
+    stores/                   Zustand stores for small client-only UI state (uiStore, chatStore)
+    utils/                    formatting, URL helpers, permissions, cn() in lib/utils.ts
+  types/                      shared types
 ```
 
-## How It Works
+## Notes
 
-- **Server data:** All API data lives in **TanStack Query** (`lib/features/<feature>/*Queries.ts`) using `apiRequest` / `apiUpload` with `credentials: "include"`. Expired access tokens refresh automatically once on `401`. There is no Redux and no mock API server.
-- **Realtime:** One WebSocket connection per browser tab (`chatSocket.ts` + `useChatWebSocket`) drives live chat messages, typing indicators, unread counts, WebRTC call signaling, and the notification bell by updating TanStack Query caches directly.
-- **Client state:** Zustand holds only ephemeral UI state (open auth modal, active chat room presence/reply state).
-- **UI & styling:** Global parchment/sepia light and dark themes live in `src/app/globals.css` (`--radius: 0` across UI chrome). Learn's decorative wooden shelves and 3 book cover styles are isolated in `src/styles/bookshelf.css` via CSS variables.
+- Server data is managed with TanStack Query (`lib/features/<feature>/*Queries.ts`). Requests go through `apiRequest` or `apiUpload` with `credentials: "include"`, and expired access cookies refresh once automatically on a `401`.
+- Chat, calls, and the notification bell share one WebSocket connection per tab (`chatSocket.ts` and `useChatWebSocket`), which updates the TanStack Query caches directly.
+- Zustand is only used for client-only UI state (auth popup, open chat room presence/reply state).
+- Global light and dark themes live in `src/app/globals.css`. Custom shelf wood tones and book covers live separately in `src/styles/bookshelf.css`.
