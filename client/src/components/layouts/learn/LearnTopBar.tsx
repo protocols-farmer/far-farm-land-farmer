@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, GraduationCap, Settings, Sparkles } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 
 import { useMe } from "@/lib/features/auth/authQueries";
 import { useClassInvites } from "@/lib/features/learn/learnClassesQueries";
@@ -15,9 +15,6 @@ import ThemeToggler from "@/components/layouts/header/ThemeToggler";
 import { UserNav } from "@/components/layouts/header/UserNav";
 import NotificationBell from "@/components/layouts/pages/notifications/NotificationBell";
 
-// Learn's own slim bar, the same as chat's: back to the page people came from, the
-// library, the AI chats, Learn's settings (AI keys and models), and the account
-// controls.
 const noSubscription = () => () => {};
 
 export default function LearnTopBar() {
@@ -58,11 +55,10 @@ export default function LearnTopBar() {
         <Link
           href="/learn/classes"
           className={cn(
-            "relative inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap px-1.5 text-xs font-semibold transition-colors hover:text-primary sm:gap-1.5 sm:px-2 sm:text-sm",
+            "relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 text-xs font-semibold transition-colors hover:text-primary sm:px-2 sm:text-sm",
             isClasses ? "text-primary" : "text-muted-foreground",
           )}
         >
-          <GraduationCap className="h-3.5 w-3.5 shrink-0" />
           Classes
           {pendingInviteCount > 0 && (
             <span
@@ -76,24 +72,22 @@ export default function LearnTopBar() {
         <Link
           href="/learn/ai"
           className={cn(
-            "inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap px-1.5 text-xs font-semibold transition-colors hover:text-primary sm:gap-1.5 sm:px-2 sm:text-sm",
+            "inline-flex h-9 shrink-0 items-center whitespace-nowrap px-1.5 text-xs font-semibold transition-colors hover:text-primary sm:px-2 sm:text-sm",
             isAi ? "text-primary" : "text-muted-foreground",
           )}
         >
-          <Sparkles className="h-3.5 w-3.5 shrink-0" />
           Ask AI
         </Link>
         <Link
           href="/learn/settings"
           className={cn(
-            "inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 text-xs font-semibold transition-colors hover:text-primary sm:px-2 sm:text-sm",
+            "inline-flex h-9 shrink-0 items-center whitespace-nowrap px-1.5 text-xs font-semibold transition-colors hover:text-primary sm:px-2 sm:text-sm",
             isSettings ? "text-primary" : "text-muted-foreground",
           )}
           aria-label="Learn settings"
           title="Learn settings"
         >
-          <Settings className="h-3.5 w-3.5 shrink-0" />
-          <span className="hidden sm:inline">Settings</span>
+          Settings
         </Link>
       </div>
 

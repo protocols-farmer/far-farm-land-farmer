@@ -37,6 +37,7 @@ import { getErrorMessage, isApiError } from "@/lib/api/client";
 import { fieldErrorMessage, formErrorMessages } from "@/lib/utils/formErrors";
 import { formatLabel } from "@/lib/utils";
 import FieldCounter from "@/components/shared/FieldCounter";
+import { DatePicker } from "@/components/shared/DatePicker";
 import RichTextEditor from "../posts/RichTextEditor";
 import ReactHashTags from "../posts/ReactHashTags";
 import OpportunityView, { CompanyLogo } from "./OpportunityView";
@@ -405,13 +406,6 @@ export default function OpportunityForm({ existing }: { existing?: Opportunity }
         </Tabs>
 
         <form onSubmit={handleSubmit(onSubmit, onInvalid)} className="space-y-8" noValidate>
-          {formError && (
-            <Alert variant="destructive">
-              <AlertTitle>Couldn&apos;t save</AlertTitle>
-              <AlertDescription>{formError}</AlertDescription>
-            </Alert>
-          )}
-
           {mode === "preview" && (
             <div className="pt-2">
               <OpportunityView
@@ -744,12 +738,20 @@ export default function OpportunityForm({ existing }: { existing?: Opportunity }
               </div>
               <div className="space-y-2 md:max-w-xs">
                 <Label htmlFor="closesAt">Closing date</Label>
-                <Input
-                  id="closesAt"
-                  type="date"
-                  min={utcDateInDays(1)}
-                  max={utcDateInDays(L.closesInMaxDays)}
-                  {...register("closesAt")}
+                <Controller
+                  name="closesAt"
+                  control={control}
+                  render={({ field }) => (
+                    <DatePicker
+                      id="closesAt"
+                      value={field.value ?? ""}
+                      onChange={field.onChange}
+                      minDate={utcDateInDays(1)}
+                      maxDate={utcDateInDays(L.closesInMaxDays)}
+                      placeholder="Pick a closing date"
+                      aria-invalid={Boolean(errors.closesAt)}
+                    />
+                  )}
                 />
                 <p className="text-xs text-muted-foreground">
                   It leaves the list after this day. At most {L.closesInMaxDays} days from today.
@@ -771,6 +773,13 @@ export default function OpportunityForm({ existing }: { existing?: Opportunity }
                   ))}
                 </ul>
               </AlertDescription>
+            </Alert>
+          )}
+
+          {formError && (
+            <Alert variant="destructive">
+              <AlertTitle>Couldn&apos;t save</AlertTitle>
+              <AlertDescription>{formError}</AlertDescription>
             </Alert>
           )}
 

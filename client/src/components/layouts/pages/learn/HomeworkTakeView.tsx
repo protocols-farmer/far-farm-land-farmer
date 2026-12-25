@@ -26,6 +26,7 @@ import {
 import { getErrorMessage, isApiError } from "@/lib/api/client";
 import {
   homeworkAnswerFileUrl,
+  homeworkQuestionFileUrl,
   useAppealHomework,
   useSaveHomeworkAnswer,
   useStartHomework,
@@ -35,10 +36,14 @@ import {
 import {
   formatBytes,
   formatLateDuration,
+  LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH,
+  LEARN_HOMEWORK_APPEAL_MAX_LENGTH,
   LEARN_HOMEWORK_KIND_LABELS,
   LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS,
   type LearnHomeworkDetail,
 } from "@/lib/features/learn/learnTypes";
+import { homeworkAppealFormSchema } from "@/lib/features/learn/learnSchema";
+import FieldCounter from "@/components/shared/FieldCounter";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -218,13 +223,13 @@ export default function HomeworkTakeView({
 
   const handleAppeal = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = appealMessage.trim();
-    if (cleaned.length < 5) {
-      toast.error("Please write at least 5 characters explaining what you want reviewed.");
+    const parsed = homeworkAppealFormSchema.safeParse({ message: appealMessage });
+    if (!parsed.success) {
+      toast.error(parsed.error.issues[0]?.message ?? "Please write at least 5 characters explaining what you want reviewed.");
       return;
     }
     try {
-      await appealHw.mutateAsync({ classId, homeworkId: homework.id, message: cleaned });
+      await appealHw.mutateAsync({ classId, homeworkId: homework.id, message: parsed.data.message });
       toast.success("Appeal submitted. The class owner will review it.");
       setAppealOpen(false);
       setAppealMessage("");
@@ -239,8 +244,27 @@ export default function HomeworkTakeView({
       <Card className="space-y-5 border bg-card p-6">
         {homework.instructions && (
           <div className="space-y-1">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Instructions</h2>
+            <h2 className="text-xs font-bold text-muted-foreground">Instructions</h2>
             <p className="whitespace-pre-wrap text-sm">{homework.instructions}</p>
+          </div>
+        )}
+
+        {homework.questionFile && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 border bg-muted/20 p-3.5"
+            data-testid="hw-student-question-sheet"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-bold text-muted-foreground">Question sheet</p>
+              <p className="truncate text-sm font-semibold">{homework.questionFile.fileName}</p>
+              <p className="text-xs text-muted-foreground">{formatBytes(homework.questionFile.fileSizeBytes)}</p>
+            </div>
+            <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
+              <a href={homeworkQuestionFileUrl(classId, homework.id)} target="_blank" rel="noreferrer">
+                <Download className="mr-1.5 h-3.5 w-3.5" />
+                Open question sheet
+              </a>
+            </Button>
           </div>
         )}
 
@@ -348,21 +372,40 @@ export default function HomeworkTakeView({
         </div>
       </Card>
 
+      {homework.questionFile && (
+        <Card
+          className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4"
+          data-testid="hw-student-question-sheet"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-muted-foreground">Question sheet</p>
+            <p className="truncate text-sm font-semibold">{homework.questionFile.fileName}</p>
+            <p className="text-xs text-muted-foreground">{formatBytes(homework.questionFile.fileSizeBytes)}</p>
+          </div>
+          <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
+            <a href={homeworkQuestionFileUrl(classId, homework.id)} target="_blank" rel="noreferrer">
+              <Download className="mr-1.5 h-3.5 w-3.5" />
+              Open question sheet
+            </a>
+          </Button>
+        </Card>
+      )}
+
       {/* Overall feedback / appeal status */}
       {showGrade && sub.overallFeedback && (
         <Card className="space-y-1 border border-primary/30 bg-primary/5 p-4">
-          <p className="text-xs font-bold uppercase tracking-wider text-primary">Teacher feedback</p>
+          <p className="text-xs font-bold text-primary">Teacher feedback</p>
           <p className="whitespace-pre-wrap text-sm">{sub.overallFeedback}</p>
         </Card>
       )}
 
       {sub.appealMessage && (
         <Card className="space-y-2 border p-4">
-          <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Your appeal</p>
+          <p className="text-xs font-bold text-muted-foreground">Your appeal</p>
           <p className="whitespace-pre-wrap text-sm">{sub.appealMessage}</p>
           {sub.resolutionNote && (
             <div className="border-t pt-2">
-              <p className="text-xs font-bold uppercase tracking-wider text-primary">Resolution</p>
+              <p className="text-xs font-bold text-primary">Resolution</p>
               <p className="mt-0.5 whitespace-pre-wrap text-sm">{sub.resolutionNote}</p>
             </div>
           )}
@@ -371,7 +414,10 @@ export default function HomeworkTakeView({
 
       {appealOpen && sub.status === "corrected" && (
         <Card className="space-y-3 border border-primary/40 bg-card p-4">
-          <h3 className="text-sm font-bold">Appeal your grade</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold">Appeal your grade</h3>
+            <FieldCounter count={appealMessage.length} max={LEARN_HOMEWORK_APPEAL_MAX_LENGTH} />
+          </div>
           <p className="text-xs text-muted-foreground">
             Explain which question(s) you&apos;d like the owner to review. You can submit one appeal per homework.
           </p>
@@ -381,7 +427,7 @@ export default function HomeworkTakeView({
               value={appealMessage}
               onChange={(e) => setAppealMessage(e.target.value)}
               placeholder="Explain why you think a question deserves another look..."
-              maxLength={2000}
+              maxLength={LEARN_HOMEWORK_APPEAL_MAX_LENGTH}
             />
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setAppealOpen(false)}>
@@ -475,12 +521,18 @@ export default function HomeworkTakeView({
               {/* Short answer */}
               {q.kind === "short" &&
                 (isTaking ? (
-                  <Input
-                    value={textValue}
-                    onChange={(e) => setTextDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                    onBlur={() => void handleSaveText(q.id, textValue)}
-                    placeholder="Type your answer..."
-                  />
+                  <div className="space-y-1">
+                    <Input
+                      value={textValue}
+                      maxLength={LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH}
+                      onChange={(e) => setTextDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      onBlur={() => void handleSaveText(q.id, textValue)}
+                      placeholder="Type your answer..."
+                    />
+                    <div className="flex justify-end">
+                      <FieldCounter count={textValue.length} max={LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH} />
+                    </div>
+                  </div>
                 ) : (
                   <p className="border bg-muted/30 p-3 text-sm">
                     {ans?.answerText ? ans.answerText : <span className="italic text-muted-foreground">No answer</span>}
@@ -490,13 +542,19 @@ export default function HomeworkTakeView({
               {/* Long answer */}
               {q.kind === "long" &&
                 (isTaking ? (
-                  <Textarea
-                    rows={4}
-                    value={textValue}
-                    onChange={(e) => setTextDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                    onBlur={() => void handleSaveText(q.id, textValue)}
-                    placeholder="Write your response..."
-                  />
+                  <div className="space-y-1">
+                    <Textarea
+                      rows={4}
+                      value={textValue}
+                      maxLength={LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH}
+                      onChange={(e) => setTextDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      onBlur={() => void handleSaveText(q.id, textValue)}
+                      placeholder="Write your response..."
+                    />
+                    <div className="flex justify-end">
+                      <FieldCounter count={textValue.length} max={LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH} />
+                    </div>
+                  </div>
                 ) : (
                   <p className="whitespace-pre-wrap border bg-muted/30 p-3 text-sm">
                     {ans?.answerText ? ans.answerText : <span className="italic text-muted-foreground">No answer</span>}

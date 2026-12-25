@@ -7,9 +7,18 @@
 // Expected outcomes are RETURNED; only unexpected failures are THROWN.
 import { inspect } from "node:util";
 import type { PoolClient } from "pg";
+import type { UploadApiResponse } from "cloudinary";
+import mammoth from "mammoth";
+import { extractText, getDocumentProxy } from "unpdf";
 import { pool } from "../../db/psql.ts";
+import { cloudinary, cloudinaryAgent } from "../../db/cloudinary.ts";
+import { CLOUDINARY_ENABLED, CLOUDINARY_FOLDER } from "../../config/env.ts";
 import type { HomeworkQuestionInput } from "./learn.schema.ts";
-import { LEARN_HOMEWORK_MAX_PER_CLASS } from "./learn.types.ts";
+import {
+  LEARN_FILE_NAME_MAX_LENGTH,
+  LEARN_HOMEWORK_FILE_SUBFOLDER,
+  LEARN_HOMEWORK_MAX_PER_CLASS,
+} from "./learn.types.ts";
 import type {
   LearnAiProvider,
   LearnClassRole,
@@ -19,6 +28,7 @@ import type {
   LearnHomeworkAnswerView,
   LearnHomeworkContextDocumentView,
   LearnHomeworkDetailView,
+  LearnHomeworkQuestionFileView,
   LearnHomeworkQuestionKind,
   LearnHomeworkQuestionView,
   LearnHomeworkReferenceFileView,
@@ -28,6 +38,13 @@ import type {
   LearnHomeworkSubmissionSummaryView,
   LearnHomeworkSummaryView,
 } from "./learn.types.ts";
+
+const QFILE_DESTROY_OPTIONS = {
+  resource_type: "raw" as const,
+  type: "private",
+  invalidate: true,
+  agent: cloudinaryAgent,
+};
 
 // Distinct advisory lock key (727270-727273 and 727280 are taken).
 const HOMEWORK_SWEEP_ADVISORY_LOCK_KEY = 727281;
@@ -498,12 +515,19 @@ export const getHomeworkDetail = async (
       time_limit_minutes: number | null;
       show_model_answers_after_grading: boolean;
       grading_notes: string;
+      question_file_public_id: string | null;
+      question_file_name: string | null;
+      question_file_size_bytes: string;
+      question_file_mime_type: string | null;
+      question_file_extracted_text: string;
       published_at: Date | null;
       created_at: Date;
       updated_at: Date;
     }>(
       `SELECT id, class_id, title, instructions, status, due_at, closes_at,
               time_limit_minutes, show_model_answers_after_grading, grading_notes,
+              question_file_public_id, question_file_name, question_file_size_bytes,
+              question_file_mime_type, question_file_extracted_text,
               published_at, created_at, updated_at
          FROM learn_homeworks
         WHERE id = $1 AND class_id = $2`,
@@ -856,6 +880,20 @@ export const getHomeworkDetail = async (
     });
   }
 
+  let questionFile: LearnHomeworkQuestionFileView | null = null;
+  if (
+    hwRow.question_file_public_id !== null &&
+    hwRow.question_file_name !== null &&
+    hwRow.question_file_mime_type !== null
+  ) {
+    questionFile = {
+      fileName: hwRow.question_file_name,
+      fileSizeBytes: Number(hwRow.question_file_size_bytes),
+      fileMimeType: hwRow.question_file_mime_type,
+      hasText: hwRow.question_file_extracted_text.trim().length > 0,
+    };
+  }
+
   return {
     outcome: "found",
     homework: {
@@ -868,6 +906,7 @@ export const getHomeworkDetail = async (
       closesAt: hwRow.closes_at === null ? null : hwRow.closes_at.toISOString(),
       timeLimitMinutes: hwRow.time_limit_minutes,
       showModelAnswersAfterGrading: hwRow.show_model_answers_after_grading,
+      questionFile: questionFile,
       gradingNotes: isOwner ? hwRow.grading_notes : "",
       contextDocuments: contextDocuments,
       referenceFiles: referenceFiles,
@@ -1179,4 +1218,336 @@ export const deleteHomework = async (
     return { outcome: "homework_not_found" };
   }
   return { outcome: "deleted" };
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/homeworks/:homeworkId/question-file
+// ===========================================================================
+export type UploadHomeworkQuestionFileResult =
+  | { outcome: "uploaded"; questionFile: LearnHomeworkQuestionFileView }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "homework_not_found" }
+  | { outcome: "questions_locked" }
+  | { outcome: "unsupported_file" }
+  | { outcome: "storage_unavailable" }
+  | { outcome: "upload_failed" };
+
+export const uploadHomeworkQuestionFile = async (
+  ownerId: string,
+  classId: string,
+  homeworkId: string,
+  file: { buffer: Buffer; originalName: string },
+): Promise<UploadHomeworkQuestionFileResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_UPLOAD] Checking ownership in class ${classId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let hwCheck;
+  try {
+    hwCheck = await pool.query<{ status: LearnHomeworkStatus }>(
+      `SELECT status FROM learn_homeworks WHERE id = $1 AND class_id = $2`,
+      [homeworkId, classId],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_UPLOAD] Checking homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  const hwRow = hwCheck.rows[0];
+  if (hwRow === undefined) {
+    return { outcome: "homework_not_found" };
+  }
+  if (hwRow.status !== "draft") {
+    return { outcome: "questions_locked" };
+  }
+
+  let displayName = file.originalName.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (displayName === "") {
+    displayName = "question-sheet";
+  }
+  displayName = displayName.slice(0, LEARN_FILE_NAME_MAX_LENGTH);
+  const lower = displayName.toLowerCase();
+
+  let mimeType: string | null = null;
+  const isPdf = file.buffer.subarray(0, 5).toString("latin1") === "%PDF-";
+  const isZip =
+    file.buffer.length > 4 &&
+    file.buffer[0] === 0x50 &&
+    file.buffer[1] === 0x4b &&
+    file.buffer[2] === 0x03 &&
+    file.buffer[3] === 0x04;
+
+  if (isPdf) {
+    mimeType = "application/pdf";
+  } else if (isZip && lower.endsWith(".docx")) {
+    mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  } else if (lower.endsWith(".txt")) {
+    mimeType = "text/plain";
+  } else if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+    mimeType = "text/markdown";
+  }
+  if (mimeType === null) {
+    return { outcome: "unsupported_file" };
+  }
+  if (!CLOUDINARY_ENABLED) {
+    return { outcome: "storage_unavailable" };
+  }
+
+  let extractedText = "";
+  if (mimeType === "application/pdf") {
+    try {
+      const pdf = await getDocumentProxy(new Uint8Array(file.buffer));
+      const extracted = await extractText(pdf, { mergePages: true });
+      if (typeof extracted.text === "string") {
+        extractedText = extracted.text.replace(/\u0000/g, "").trim().slice(0, 60000);
+      }
+    } catch (extractErr) {
+      process.stderr.write(
+        `[LEARN_HW_QFILE_UPLOAD] Extracting PDF text from ${JSON.stringify(displayName)} failed: ${inspect(extractErr, { depth: null })}\n`,
+      );
+    }
+  } else if (mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+    try {
+      const raw = await mammoth.extractRawText({ buffer: file.buffer });
+      extractedText = raw.value.replace(/\u0000/g, "").trim().slice(0, 60000);
+    } catch (extractErr) {
+      process.stderr.write(
+        `[LEARN_HW_QFILE_UPLOAD] Extracting DOCX text from ${JSON.stringify(displayName)} failed: ${inspect(extractErr, { depth: null })}\n`,
+      );
+    }
+  } else {
+    try {
+      extractedText = new TextDecoder("utf-8", { fatal: true })
+        .decode(file.buffer)
+        .replace(/\u0000/g, "")
+        .trim()
+        .slice(0, 60000);
+    } catch (extractErr) {
+      process.stderr.write(
+        `[LEARN_HW_QFILE_UPLOAD] Decoding UTF-8 text from ${JSON.stringify(displayName)} failed: ${inspect(extractErr, { depth: null })}\n`,
+      );
+    }
+  }
+
+  const addressName = displayName.replace(/[^A-Za-z0-9._-]/g, "_").slice(-80);
+  let uploaded: UploadApiResponse;
+  try {
+    uploaded = await cloudinary.uploader.upload(`data:${mimeType};base64,${file.buffer.toString("base64")}`, {
+      agent: cloudinaryAgent,
+      folder: `${CLOUDINARY_FOLDER}/${LEARN_HOMEWORK_FILE_SUBFOLDER}`,
+      resource_type: "raw",
+      type: "private",
+      use_filename: true,
+      unique_filename: true,
+      filename_override: addressName,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_UPLOAD] Cloudinary upload of ${JSON.stringify(displayName)} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    return { outcome: "upload_failed" };
+  }
+
+  let updated;
+  try {
+    updated = await pool.query<{ status: LearnHomeworkStatus }>(
+      `UPDATE learn_homeworks
+          SET question_file_public_id = $3,
+              question_file_name = $4,
+              question_file_size_bytes = $5,
+              question_file_mime_type = $6,
+              question_file_extracted_text = $7
+        WHERE id = $1 AND class_id = $2 AND status = 'draft'
+        RETURNING status`,
+      [homeworkId, classId, uploaded.public_id, displayName, file.buffer.length, mimeType, extractedText],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_UPLOAD] Saving question sheet on homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    try {
+      await cloudinary.uploader.destroy(uploaded.public_id, QFILE_DESTROY_OPTIONS);
+    } catch (destroyErr) {
+      process.stderr.write(
+        `[LEARN_HW_QFILE_UPLOAD] Cleaning up ${uploaded.public_id} failed: ${inspect(destroyErr, { depth: null })}\n`,
+      );
+    }
+    throw err;
+  }
+
+  if (updated.rows[0] === undefined) {
+    try {
+      await cloudinary.uploader.destroy(uploaded.public_id, QFILE_DESTROY_OPTIONS);
+    } catch (destroyErr) {
+      process.stderr.write(
+        `[LEARN_HW_QFILE_UPLOAD] Cleaning up ${uploaded.public_id} after lock failed: ${inspect(destroyErr, { depth: null })}\n`,
+      );
+    }
+    return { outcome: "questions_locked" };
+  }
+
+  return {
+    outcome: "uploaded",
+    questionFile: {
+      fileName: displayName,
+      fileSizeBytes: file.buffer.length,
+      fileMimeType: mimeType,
+      hasText: extractedText.length > 0,
+    },
+  };
+};
+
+// ===========================================================================
+// DELETE /learn/classes/:classId/homeworks/:homeworkId/question-file
+// ===========================================================================
+export const deleteHomeworkQuestionFile = async (
+  ownerId: string,
+  classId: string,
+  homeworkId: string,
+): Promise<
+  | { outcome: "deleted" }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "homework_not_found" }
+  | { outcome: "questions_locked" }
+> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_DEL] Checking ownership in class ${classId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let hwCheck;
+  try {
+    hwCheck = await pool.query<{ status: LearnHomeworkStatus }>(
+      `SELECT status FROM learn_homeworks WHERE id = $1 AND class_id = $2`,
+      [homeworkId, classId],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_DEL] Checking homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  const hwRow = hwCheck.rows[0];
+  if (hwRow === undefined) {
+    return { outcome: "homework_not_found" };
+  }
+  if (hwRow.status !== "draft") {
+    return { outcome: "questions_locked" };
+  }
+
+  try {
+    await pool.query(
+      `UPDATE learn_homeworks
+          SET question_file_public_id = NULL,
+              question_file_name = NULL,
+              question_file_size_bytes = 0,
+              question_file_mime_type = NULL,
+              question_file_extracted_text = ''
+        WHERE id = $1 AND class_id = $2 AND status = 'draft'`,
+      [homeworkId, classId],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_DEL] Clearing question sheet on homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  return { outcome: "deleted" };
+};
+
+// ===========================================================================
+// GET /learn/classes/:classId/homeworks/:homeworkId/question-file/file
+// ===========================================================================
+export const readHomeworkQuestionFile = async (
+  userId: string,
+  classId: string,
+  homeworkId: string,
+): Promise<{ outcome: "found"; publicId: string; fileName: string; mimeType: string } | { outcome: "not_found" }> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, userId],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_GET] Checking membership in class ${classId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  const isOwner = memberRow.role === "owner";
+
+  let found;
+  try {
+    found = await pool.query<{
+      status: LearnHomeworkStatus;
+      question_file_public_id: string | null;
+      question_file_name: string | null;
+      question_file_mime_type: string | null;
+    }>(
+      `SELECT status, question_file_public_id, question_file_name, question_file_mime_type
+         FROM learn_homeworks
+        WHERE id = $1 AND class_id = $2`,
+      [homeworkId, classId],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_GET] Reading question sheet of homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  const row = found.rows[0];
+  if (row === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (!isOwner && row.status !== "published") {
+    return { outcome: "not_found" };
+  }
+  if (row.question_file_public_id === null || row.question_file_name === null || row.question_file_mime_type === null) {
+    return { outcome: "not_found" };
+  }
+  return {
+    outcome: "found",
+    publicId: row.question_file_public_id,
+    fileName: row.question_file_name,
+    mimeType: row.question_file_mime_type,
+  };
 };

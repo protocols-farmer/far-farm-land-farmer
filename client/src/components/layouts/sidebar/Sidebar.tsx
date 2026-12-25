@@ -200,8 +200,12 @@ export default function Sidebar() {
 
   return (
     <aside
+      style={{
+        top: "var(--maintenance-banner-h, 0px)",
+        height: "calc(100vh - var(--maintenance-banner-h, 0px))",
+      }}
       className={cn(
-        "group sticky top-0 hidden lg:flex flex-col border-r border-border/80 bg-background h-screen transition-all duration-300 ease-in-out z-40 overflow-visible",
+        "group sticky hidden lg:flex flex-col border-r border-border/80 bg-background transition-all duration-300 ease-in-out z-40 overflow-visible",
         isCollapsed ? "w-20" : "w-64",
       )}
     >

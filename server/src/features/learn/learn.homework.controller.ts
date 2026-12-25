@@ -27,10 +27,13 @@ import {
 import {
   createHomework,
   deleteHomework,
+  deleteHomeworkQuestionFile,
   getHomeworkDetail,
   listClassHomeworks,
   publishHomework,
+  readHomeworkQuestionFile,
   updateHomework,
+  uploadHomeworkQuestionFile,
 } from "./learn.homework.service.ts";
 import {
   appealHomeworkSubmission,
@@ -434,6 +437,8 @@ export const startHomeworkController = async (req: Request, res: Response): Prom
   res.status(200).json({ data: { submission: result.submission } });
 };
 
+
+
 // ===========================================================================
 // PUT /learn/classes/:classId/homeworks/:homeworkId/answers/:questionId
 // ===========================================================================
@@ -661,6 +666,8 @@ export const submitHomeworkController = async (req: Request, res: Response): Pro
   res.status(200).json({ data: { submission: result.submission } });
 };
 
+
+
 // ===========================================================================
 // GET /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId
 // ===========================================================================
@@ -865,6 +872,8 @@ export const gradeHomeworkController = async (req: Request, res: Response): Prom
   res.status(200).json({ data: { submission: result.submission } });
 };
 
+
+
 // ===========================================================================
 // POST /learn/classes/:classId/homeworks/:homeworkId/appeal
 // ===========================================================================
@@ -929,6 +938,8 @@ export const appealHomeworkController = async (req: Request, res: Response): Pro
   }
   res.status(200).json({ data: { submission: result.submission } });
 };
+
+
 
 // ===========================================================================
 // POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/resolve-appeal
@@ -1006,4 +1017,253 @@ export const resolveHomeworkAppealController = async (req: Request, res: Respons
     );
   }
   res.status(200).json({ data: { submission: result.submission } });
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/homeworks/:homeworkId/question-file
+// ===========================================================================
+export const uploadHomeworkQuestionFileController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
+  if (!classId.success || !homeworkId.success) {
+    homeworkNotFound(res);
+    return;
+  }
+
+  let limit;
+  try {
+    limit = await redis.incrementInFixedWindow(
+      `${REDIS_KEY_PREFIX}rl:learn-upload:account:${authUser.userId}`,
+      LEARN_UPLOAD_LIMIT_WINDOW_SECONDS,
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_UPLOAD] Rate limit unavailable for ${authUser.userId} (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    res.status(503).json({
+      error: { code: "SERVICE_UNAVAILABLE", message: "This is temporarily unavailable. Please try again in a minute." },
+    });
+    return;
+  }
+  if (limit.count > LEARN_UPLOAD_LIMIT_PER_ACCOUNT) {
+    res.setHeader("Retry-After", String(limit.ttlSeconds));
+    res.status(429).json({
+      error: {
+        code: "RATE_LIMITED",
+        message: "You've uploaded a lot of files in a short time. Please try again later.",
+        retryAfterSeconds: limit.ttlSeconds,
+      },
+    });
+    return;
+  }
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      homeworkFileUpload(req, res, (err) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve();
+      });
+    });
+  } catch (err) {
+    if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
+      res.status(413).json({
+        error: {
+          code: "FILE_TOO_LARGE",
+          message: `Files can be at most ${Math.round(LEARN_HOMEWORK_FILE_MAX_BYTES / (1024 * 1024))} MB.`,
+        },
+      });
+      return;
+    }
+    res.status(400).json({ error: { code: "INVALID_UPLOAD", message: "We couldn't read that upload. Please try again." } });
+    return;
+  }
+
+  const file = req.file;
+  if (file === undefined) {
+    res.status(400).json({ error: { code: "NO_FILE", message: "Choose a question sheet file to upload." } });
+    return;
+  }
+  const originalName = Buffer.from(file.originalname, "latin1").toString("utf8");
+
+  let result;
+  try {
+    result = await uploadHomeworkQuestionFile(authUser.userId, classId.data, homeworkId.data, {
+      buffer: file.buffer,
+      originalName: originalName,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_UPLOAD] Uploading question sheet failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't save that question sheet. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found" || result.outcome === "homework_not_found") {
+    homeworkNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+  if (result.outcome === "questions_locked") {
+    res.status(409).json({
+      error: {
+        code: "QUESTIONS_LOCKED",
+        message: "Published homework questions and question sheets can't be changed.",
+      },
+    });
+    return;
+  }
+  if (result.outcome === "unsupported_file") {
+    res.status(415).json({
+      error: { code: "UNSUPPORTED_FILE", message: "Upload a PDF, Word (.docx), text, or Markdown file." },
+    });
+    return;
+  }
+  if (result.outcome === "storage_unavailable") {
+    res.status(503).json({ error: { code: "UPLOADS_DISABLED", message: "File uploads are unavailable right now." } });
+    return;
+  }
+  if (result.outcome === "upload_failed") {
+    res.status(502).json({ error: { code: "UPLOAD_FAILED", message: "We couldn't store that file. Please try again." } });
+    return;
+  }
+  res.status(200).json({ data: { questionFile: result.questionFile } });
+};
+
+// ===========================================================================
+// DELETE /learn/classes/:classId/homeworks/:homeworkId/question-file
+// ===========================================================================
+export const deleteHomeworkQuestionFileController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
+  if (!classId.success || !homeworkId.success) {
+    homeworkNotFound(res);
+    return;
+  }
+
+  let result;
+  try {
+    result = await deleteHomeworkQuestionFile(authUser.userId, classId.data, homeworkId.data);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_DEL] Deleting question sheet failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't remove that question sheet. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found" || result.outcome === "homework_not_found") {
+    homeworkNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+  if (result.outcome === "questions_locked") {
+    res.status(409).json({
+      error: {
+        code: "QUESTIONS_LOCKED",
+        message: "Published homework questions and question sheets can't be changed.",
+      },
+    });
+    return;
+  }
+  res.status(200).json({ data: { deleted: true } });
+};
+
+// ===========================================================================
+// GET /learn/classes/:classId/homeworks/:homeworkId/question-file/file
+// ===========================================================================
+export const homeworkQuestionFileController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
+  if (!classId.success || !homeworkId.success) {
+    homeworkNotFound(res);
+    return;
+  }
+
+  let result;
+  try {
+    result = await readHomeworkQuestionFile(authUser.userId, classId.data, homeworkId.data);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_GET] Reading question sheet of homework ${homeworkId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't open that question sheet. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    res.status(404).json({ error: { code: "QUESTION_FILE_NOT_FOUND", message: "We couldn't find that question sheet." } });
+    return;
+  }
+
+  let upstream: globalThis.Response;
+  try {
+    const url = cloudinary.utils.private_download_url(result.publicId, "", {
+      resource_type: "raw",
+      type: "private",
+      expires_at: Math.floor(Date.now() / 1000) + HOMEWORK_FILE_LINK_TTL_SECONDS,
+    });
+    upstream = await fetch(url, { signal: AbortSignal.timeout(60000) });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_GET] Fetching ${result.publicId} from Cloudinary failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    res.status(502).json({ error: { code: "FILE_UNAVAILABLE", message: "We couldn't open that file. Please try again." } });
+    return;
+  }
+  if (!upstream.ok || upstream.body === null) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_GET] Cloudinary answered ${upstream.status} for ${result.publicId} (requestId=${req.requestId})\n`,
+    );
+    res.status(502).json({ error: { code: "FILE_UNAVAILABLE", message: "We couldn't open that file. Please try again." } });
+    return;
+  }
+
+  const disposition = result.mimeType === "application/pdf" ? "inline" : "attachment";
+  const asciiName = result.fileName.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  res.setHeader("Content-Type", result.mimeType);
+  res.setHeader(
+    "Content-Disposition",
+    `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(result.fileName)}`,
+  );
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  const length = upstream.headers.get("content-length");
+  if (length !== null) {
+    res.setHeader("Content-Length", length);
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const body = Readable.fromWeb(upstream.body as WebReadableStream<Uint8Array>);
+      body.on("error", reject);
+      res.on("close", () => resolve());
+      body.pipe(res);
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_GET] Streaming ${result.publicId} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    res.destroy();
+  }
 };

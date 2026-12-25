@@ -6,10 +6,16 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Library, Link2Off, Loader2 } from "lucide-react";
+import toast from "react-hot-toast";
+import { Loader2 } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
-import { useShared, useSharedDocument } from "@/lib/features/learn/learnQueries";
+import {
+  useRecordDocumentShare,
+  useRecordShelfShare,
+  useShared,
+  useSharedDocument,
+} from "@/lib/features/learn/learnQueries";
 import {
   LEARN_KIND_LABELS,
   type LearnDocument,
@@ -20,8 +26,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import DocumentContent from "./DocumentContent";
-import { KIND_ICONS } from "./LearnLibrary";
-import { BookshelfCase, ViewModeToggle, type LearnViewMode } from "./BookshelfView";
+import { BookshelfCase, ViewModeToggle, type LearnViewMode } from "./bookshelf";
 
 function SharedBy({ owner }: { owner: LearnOwner }) {
   return (
@@ -35,17 +40,58 @@ function SharedBy({ owner }: { owner: LearnOwner }) {
   );
 }
 
+function CopyShareButton({
+  kind,
+  id,
+  initialCount,
+}: {
+  kind: "shelf" | "document";
+  id: string;
+  initialCount: number;
+}) {
+  const recordShelfShare = useRecordShelfShare();
+  const recordDocumentShare = useRecordDocumentShare();
+  const [count, setCount] = useState(initialCount);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      toast.success("Link copied.");
+      window.setTimeout(() => setCopied(false), 2000);
+      try {
+        const res =
+          kind === "shelf"
+            ? await recordShelfShare.mutateAsync(id)
+            : await recordDocumentShare.mutateAsync(id);
+        setCount(res.data.sharesCount);
+      } catch {
+        // Best-effort counter update.
+      }
+    } catch {
+      toast.error("We couldn't copy the link.");
+    }
+  };
+
+  return (
+    <Button type="button" variant="outline" size="sm" onClick={() => void handleCopy()} className="font-bold">
+      {copied ? "Copied" : "Copy link"}
+      {count > 0 && <span className="ml-1.5 text-xs text-muted-foreground tabular-nums">({count})</span>}
+    </Button>
+  );
+}
+
 function LinkGone({ message }: { message: string }) {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-      <span className="flex h-12 w-12 items-center justify-center bg-muted text-muted-foreground">
-        <Link2Off className="h-6 w-6" />
-      </span>
-      <h1 className="text-xl font-bold">This link doesn&apos;t work</h1>
-      <p className="max-w-sm text-sm text-muted-foreground">{message}</p>
-      <Button asChild variant="outline" className="font-bold">
-        <Link href="/learn">Go to your library</Link>
-      </Button>
+    <div className="flex flex-1 items-center justify-center p-8">
+      <div className="flex w-full max-w-md flex-col items-start gap-3 border bg-card p-6 text-left">
+        <h1 className="text-xl font-bold">This link doesn&apos;t work</h1>
+        <p className="text-sm text-muted-foreground">{message}</p>
+        <Button asChild variant="outline" className="font-bold">
+          <Link href="/learn">Go to your library</Link>
+        </Button>
+      </div>
     </div>
   );
 }
@@ -64,20 +110,18 @@ function SharedDocumentFrame({
   backHref,
   backLabel,
   owner,
+  showShareButton,
 }: {
   document: LearnDocument;
   filePath: string;
   backHref: string | null;
   backLabel: string;
   owner: LearnOwner | null;
+  showShareButton?: boolean;
 }) {
-  const Icon = KIND_ICONS[document.kind];
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b px-4 py-2">
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center bg-primary/15 text-primary">
-          <Icon className="h-4 w-4" />
-        </span>
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-sm font-bold md:text-base" title={document.title}>
             {document.title}
@@ -93,6 +137,9 @@ function SharedDocumentFrame({
             {` · ${LEARN_KIND_LABELS[document.kind]} · Read only`}
           </p>
         </div>
+        {showShareButton && (
+          <CopyShareButton kind="document" id={document.id} initialCount={document.sharesCount} />
+        )}
         {owner && <SharedBy owner={owner} />}
       </div>
       <DocumentContent document={document} filePath={filePath} />
@@ -117,6 +164,7 @@ export function SharedLinkView({ token }: { token: string }) {
         backHref={null}
         backLabel={shared.document.shelfName}
         owner={shared.owner}
+        showShareButton
       />
     );
   }
@@ -140,11 +188,13 @@ export function SharedLinkView({ token }: { token: string }) {
             )}
             <SharedBy owner={shared.owner} />
           </div>
-          {shared.documents.length > 0 && <ViewModeToggle value={viewMode} onChange={setChosenMode} />}
+          <div className="flex flex-wrap items-center gap-2">
+            <CopyShareButton kind="shelf" id={shared.shelf.id} initialCount={shared.shelf.sharesCount} />
+            {shared.documents.length > 0 && <ViewModeToggle value={viewMode} onChange={setChosenMode} />}
+          </div>
         </header>
         {shared.documents.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 border border-dashed bg-muted/20 p-12 text-center">
-            <Library className="h-6 w-6 text-muted-foreground" />
+          <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/20 p-8 text-left">
             <p className="text-sm text-muted-foreground">This shelf is empty for now.</p>
           </div>
         ) : viewMode === "bookshelf" ? (
@@ -161,29 +211,21 @@ export function SharedLinkView({ token }: { token: string }) {
           />
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {shared.documents.map((document) => {
-              const Icon = KIND_ICONS[document.kind];
-              return (
-                <Card key={document.id} className="relative flex items-start gap-3 border bg-card p-4 transition-colors hover:border-primary/60">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center bg-primary/15 text-primary">
-                    <Icon className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <Link
-                      href={`/learn/shared/${token}/doc/${document.id}`}
-                      className="line-clamp-2 break-words font-semibold hover:text-primary hover:underline"
-                    >
-                      <span className="absolute inset-0" aria-hidden />
-                      {document.title}
-                    </Link>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {LEARN_KIND_LABELS[document.kind]}
-                      {document.pageCount > 0 && ` · ${document.pageCount} ${document.pageCount === 1 ? "page" : "pages"}`}
-                    </p>
-                  </div>
-                </Card>
-              );
-            })}
+            {shared.documents.map((document) => (
+              <Card key={document.id} className="relative flex flex-col gap-1 border bg-card p-4 transition-colors hover:border-primary/60">
+                <Link
+                  href={`/learn/shared/${token}/doc/${document.id}`}
+                  className="line-clamp-2 break-words font-semibold hover:text-primary hover:underline"
+                >
+                  <span className="absolute inset-0" aria-hidden />
+                  {document.title}
+                </Link>
+                <p className="text-xs text-muted-foreground">
+                  {LEARN_KIND_LABELS[document.kind]}
+                  {document.pageCount > 0 && ` · ${document.pageCount} ${document.pageCount === 1 ? "page" : "pages"}`}
+                </p>
+              </Card>
+            ))}
           </div>
         )}
       </div>

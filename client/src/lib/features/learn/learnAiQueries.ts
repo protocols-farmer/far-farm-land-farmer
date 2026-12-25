@@ -13,6 +13,7 @@ import type {
   LearnAiProvider,
   LearnAiSettings,
   LearnAudioEngine,
+  LearnViewMode,
 } from "./learnTypes";
 
 const id = (value: string) => encodeURIComponent(value);
@@ -49,6 +50,7 @@ export const useUpdateAiSettings = () => {
       ttsVoice?: string;
       sttEngine?: LearnAudioEngine;
       sttModel?: string;
+      libraryViewMode?: LearnViewMode;
     }) => apiRequest<{ data: { settings: LearnAiSettings } }>("/learn/ai/settings", { method: "PATCH", json: input }),
     onSuccess: (result) => queryClient.setQueryData(aiKeys.settings, result),
   });

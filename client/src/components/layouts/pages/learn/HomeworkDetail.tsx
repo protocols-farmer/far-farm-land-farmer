@@ -5,7 +5,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, ClipboardList, Loader2 } from "lucide-react";
+import { ArrowLeft, Loader2 } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
 import { useClassDetail } from "@/lib/features/learn/learnClassesQueries";
@@ -33,17 +33,16 @@ export default function HomeworkDetail({ classId, homeworkId }: { classId: strin
 
   if (isError || !homework || !learnClass) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <span className="flex h-12 w-12 items-center justify-center bg-muted text-muted-foreground">
-          <ClipboardList className="h-6 w-6" />
-        </span>
-        <h1 className="text-xl font-bold">We couldn&apos;t open this homework</h1>
-        <p className="max-w-sm text-sm text-muted-foreground">
-          {getErrorMessage(error, "It may have been deleted, or it hasn't been published yet.")}
-        </p>
-        <Button asChild variant="outline" className="font-bold">
-          <Link href={`/learn/classes/${classId}?tab=homework`}>Back to class</Link>
-        </Button>
+      <div className="flex flex-1 items-center justify-center p-8">
+        <div className="flex w-full max-w-md flex-col items-start gap-3 border bg-card p-6 text-left">
+          <h1 className="text-xl font-bold">We couldn&apos;t open this homework</h1>
+          <p className="text-sm text-muted-foreground">
+            {getErrorMessage(error, "It may have been deleted, or it hasn't been published yet.")}
+          </p>
+          <Button asChild variant="outline" className="font-bold">
+            <Link href={`/learn/classes/${classId}?tab=homework`}>Back to class</Link>
+          </Button>
+        </div>
       </div>
     );
   }

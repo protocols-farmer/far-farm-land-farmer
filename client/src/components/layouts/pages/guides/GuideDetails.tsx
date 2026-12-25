@@ -84,6 +84,11 @@ export default function GuideDetails({ postId }: { postId: string }) {
 
   const [activeStepId, setActiveStepId] = useState<string>("overview");
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: "step"; stepId: string }
+    | { kind: "section"; stepId: string; sectionId: string }
+    | null
+  >(null);
 
   // The URL names a step (?activeStepId=): open it. Done during render, each time the
   // URL changes, so there is no extra render on the previous step.
@@ -166,7 +171,6 @@ export default function GuideDetails({ postId }: { postId: string }) {
   };
 
   const handleDeleteStep = async (stepId: string) => {
-    if (!window.confirm("Delete this step and all its sections?")) return;
     try {
       await deleteGuideStep.mutateAsync(stepId);
       setActiveStepId("overview");
@@ -175,6 +179,32 @@ export default function GuideDetails({ postId }: { postId: string }) {
     } catch (err) {
       toast.error(getErrorMessage(err, "Couldn't delete the step."));
     }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
+    if (target.kind === "step") {
+      await handleDeleteStep(target.stepId);
+      return;
+    }
+    toast
+      .promise(
+        deleteGuideSection.mutateAsync({
+          stepId: target.stepId,
+          sectionId: target.sectionId,
+        }),
+        {
+          loading: "Deleting section...",
+          success: "Section removed.",
+          error: (err) =>
+            getErrorMessage(err, "Couldn't delete the section."),
+        },
+      )
+      .catch(() => {
+        // toast.promise already showed the error.
+      });
   };
 
   if (isLoading)
@@ -430,26 +460,16 @@ export default function GuideDetails({ postId }: { postId: string }) {
                       index={currentStepIndex}
                       isAuthor={isAuthor}
                       postId={postId}
-                      onDeleteStep={() => handleDeleteStep(fullStep.id)}
-                      onDeleteSection={(sectionId) => {
-                        if (!window.confirm("Delete this section?")) return;
-                        toast
-                          .promise(
-                            deleteGuideSection.mutateAsync({
-                              stepId: fullStep.id,
-                              sectionId,
-                            }),
-                            {
-                              loading: "Deleting section...",
-                              success: "Section removed.",
-                              error: (err) =>
-                                getErrorMessage(err, "Couldn't delete the section."),
-                            },
-                          )
-                          .catch(() => {
-                            // toast.promise already showed the error.
-                          });
-                      }}
+                      onDeleteStep={() =>
+                        setPendingDelete({ kind: "step", stepId: fullStep.id })
+                      }
+                      onDeleteSection={(sectionId) =>
+                        setPendingDelete({
+                          kind: "section",
+                          stepId: fullStep.id,
+                          sectionId,
+                        })
+                      }
                     />
                   )}
                 </div>
@@ -541,6 +561,37 @@ export default function GuideDetails({ postId }: { postId: string }) {
           </div>
         </div>
       </main>
+
+      <AlertDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingDelete?.kind === "step"
+                ? "Delete this step?"
+                : "Delete this section?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete?.kind === "step"
+                ? "This deletes the step and all of its sections. You can't undo this."
+                : "This deletes the section for good. You can't undo this."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => void handleConfirmDelete()}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

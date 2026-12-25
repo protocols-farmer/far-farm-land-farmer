@@ -137,7 +137,7 @@ export default function RootLayout({
               <AuthInitializer>
                 <WebSocketProvider>
                   <SvgSpriteDefs />
-                  <main className="relative">{children}</main>
+                  <div className="relative">{children}</div>
                 </WebSocketProvider>
               </AuthInitializer>
             </MaintenanceGuard>

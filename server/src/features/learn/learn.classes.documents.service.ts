@@ -44,7 +44,7 @@ const DOCUMENT_SUMMARY_JSON = `json_build_object(
   'id', d.id, 'shelfId', d.shelf_id, 'kind', d.kind, 'title', d.title,
   'fileName', d.file_name, 'sizeBytes', d.file_size_bytes, 'pageCount', d.page_count,
   'coverStyle', d.cover_style, 'coverColor', d.cover_color, 'shelfOrder', d.shelf_order,
-  'shareToken', d.share_token, 'lastOpenedAt', d.last_opened_at,
+  'shareToken', d.share_token, 'sharesCount', d.shares_count, 'lastOpenedAt', d.last_opened_at,
   'createdAt', d.created_at, 'updatedAt', d.updated_at)`;
 
 const LEARN_FILE_DESTROY_OPTIONS = {
@@ -187,7 +187,13 @@ export type UploadClassDocumentResult =
 export const uploadClassDocument = async (
   userId: string,
   classId: string,
-  file: { buffer: Buffer; originalName: string; title: string | null },
+  file: {
+    buffer: Buffer;
+    originalName: string;
+    title: string | null;
+    coverStyle?: LearnBookCoverStyle | undefined;
+    coverColor?: LearnBookCoverColor | undefined;
+  },
 ): Promise<UploadClassDocumentResult> => {
   let checks;
   try {
@@ -472,8 +478,8 @@ export const uploadClassDocument = async (
       const inserted = await client.query<{ document: LearnDocumentSummary }>(
         `INSERT INTO learn_documents AS d
            (owner_id, shelf_id, kind, title, file_public_id, file_name, file_size_bytes, mime_type,
-            page_count, body_html, body_text, shelf_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+            page_count, body_html, body_text, cover_style, cover_color, shelf_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
                  coalesce((SELECT max(shelf_order) + 1 FROM learn_documents WHERE shelf_id = $2), 0))
          RETURNING ${DOCUMENT_SUMMARY_JSON} AS document`,
         [
@@ -488,6 +494,8 @@ export const uploadClassDocument = async (
           pageTexts.length,
           bodyHtml,
           bodyText,
+          file.coverStyle ?? "realistic",
+          file.coverColor ?? "burgundy",
         ],
       );
       const insertedRow = inserted.rows[0];
@@ -552,7 +560,12 @@ export type CreateClassNoteResult =
 export const createClassNote = async (
   userId: string,
   classId: string,
-  input: { title: string; html: string },
+  input: {
+    title: string;
+    html: string;
+    coverStyle?: LearnBookCoverStyle | undefined;
+    coverColor?: LearnBookCoverColor | undefined;
+  },
 ): Promise<CreateClassNoteResult> => {
   let checks;
   try {
@@ -651,11 +664,19 @@ export const createClassNote = async (
       await client.query("ROLLBACK");
     } else {
       const inserted = await client.query<{ document: LearnDocumentSummary }>(
-        `INSERT INTO learn_documents AS d (owner_id, shelf_id, kind, title, page_count, body_html, shelf_order)
-         VALUES ($1, $2, 'note', $3, $4, $5,
+        `INSERT INTO learn_documents AS d (owner_id, shelf_id, kind, title, page_count, body_html, cover_style, cover_color, shelf_order)
+         VALUES ($1, $2, 'note', $3, $4, $5, $6, $7,
                  coalesce((SELECT max(shelf_order) + 1 FROM learn_documents WHERE shelf_id = $2), 0))
          RETURNING ${DOCUMENT_SUMMARY_JSON} AS document`,
-        [userId, checkRow.shelf_id, input.title, pageTexts.length, bodyHtml],
+        [
+          userId,
+          checkRow.shelf_id,
+          input.title,
+          pageTexts.length,
+          bodyHtml,
+          input.coverStyle ?? "realistic",
+          input.coverColor ?? "burgundy",
+        ],
       );
       const insertedRow = inserted.rows[0];
       if (insertedRow === undefined) {

@@ -20,6 +20,7 @@ import {
 import { markOfflineInRoom, publishToMembers, publishToRoom, publishToUser } from "../chat/chat.events.ts";
 import { notifyNotice } from "../notifications/notifications.service.ts";
 import {
+  banClassMemberSchema,
   classJoinLinkSchema,
   copyDocumentToClassSchema,
   createClassSchema,
@@ -36,6 +37,7 @@ import {
 import {
   acceptClassInvite,
   approveClassJoinRequest,
+  banClassMember,
   cancelClassInvite,
   createClass,
   declineClassInvite,
@@ -49,6 +51,7 @@ import {
   listUserClassInvites,
   previewClassByJoinToken,
   removeClassMember,
+  unbanClassMember,
   updateClass,
   updateClassJoinLink,
 } from "./learn.classes.service.ts";
@@ -229,6 +232,10 @@ export const acceptClassInviteController = async (req: Request, res: Response): 
     res.status(404).json({ error: { code: "INVITE_NOT_FOUND", message: "That invite is no longer available." } });
     return;
   }
+  if (result.outcome === "banned") {
+    res.status(403).json({ error: { code: "BANNED_FROM_CLASS", message: "You were banned from this class." } });
+    return;
+  }
   if (result.outcome === "class_full") {
     res.status(409).json({ error: { code: "CLASS_FULL", message: "This class is full." } });
     return;
@@ -340,6 +347,10 @@ export const joinClassByTokenController = async (req: Request, res: Response): P
   }
   if (result.outcome === "not_found") {
     res.status(404).json({ error: { code: "JOIN_LINK_NOT_FOUND", message: "This invite link doesn't work anymore." } });
+    return;
+  }
+  if (result.outcome === "banned") {
+    res.status(403).json({ error: { code: "BANNED_FROM_CLASS", message: "You were banned from this class." } });
     return;
   }
   if (result.outcome === "class_full") {
@@ -620,6 +631,15 @@ export const inviteToClassController = async (req: Request, res: Response): Prom
     res.status(403).json({ error: { code: "CANNOT_INVITE_USER", message: "You can't invite this person." } });
     return;
   }
+  if (result.outcome === "banned") {
+    res.status(409).json({
+      error: {
+        code: "USER_BANNED_FROM_CLASS",
+        message: "That person is banned from this class. Unban them first to invite them.",
+      },
+    });
+    return;
+  }
   if (result.outcome === "already_member") {
     res.status(409).json({ error: { code: "ALREADY_MEMBER", message: "That person is already in this class." } });
     return;
@@ -770,6 +790,15 @@ export const approveClassRequestController = async (req: Request, res: Response)
   }
   if (result.outcome === "request_not_found") {
     res.status(404).json({ error: { code: "REQUEST_NOT_FOUND", message: "We couldn't find that join request." } });
+    return;
+  }
+  if (result.outcome === "banned") {
+    res.status(409).json({
+      error: {
+        code: "USER_BANNED_FROM_CLASS",
+        message: "That person is banned from this class. Unban them first to approve their request.",
+      },
+    });
     return;
   }
   if (result.outcome === "class_full") {
@@ -974,6 +1003,117 @@ export const removeClassMemberController = async (req: Request, res: Response): 
 };
 
 // ===========================================================================
+// POST /learn/classes/:classId/bans/:userId
+// ===========================================================================
+export const banClassMemberController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const targetUserId = learnIdSchema.safeParse(req.params["userId"]);
+  if (!classId.success) {
+    classNotFound(res);
+    return;
+  }
+  if (!targetUserId.success) {
+    res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "We couldn't find that member." } });
+    return;
+  }
+  const parsed = banClassMemberSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    validationFailed(res, "Please check the ban reason.", parsed.error);
+    return;
+  }
+
+  let result;
+  try {
+    result = await banClassMember(authUser.userId, classId.data, targetUserId.data, parsed.data.reason);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_BAN] Banning ${targetUserId.data} from class ${classId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't ban that member. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    classNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+  if (result.outcome === "cannot_ban_owner") {
+    res.status(400).json({ error: { code: "CANNOT_BAN_OWNER", message: "You can't ban yourself from your own class." } });
+    return;
+  }
+  if (result.outcome === "user_not_found") {
+    res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "We couldn't find that member." } });
+    return;
+  }
+
+  if (result.wasMember) {
+    try {
+      await publishToUser(targetUserId.data, result.chatRoomId, "ROOM_LEFT", { roomId: result.chatRoomId });
+      await publishToRoom(result.chatRoomId, "USER_LEFT", { user: { id: targetUserId.data } });
+      await markOfflineInRoom(result.chatRoomId, targetUserId.data);
+    } catch (err) {
+      process.stderr.write(
+        `[LEARN_CLASS_BAN] Broadcasting ban removal of ${targetUserId.data} failed: ${inspect(err, { depth: null })}\n`,
+      );
+    }
+  }
+  res.status(200).json({ data: { ban: result.ban } });
+};
+
+// ===========================================================================
+// DELETE /learn/classes/:classId/bans/:userId
+// ===========================================================================
+export const unbanClassMemberController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const targetUserId = learnIdSchema.safeParse(req.params["userId"]);
+  if (!classId.success) {
+    classNotFound(res);
+    return;
+  }
+  if (!targetUserId.success) {
+    res.status(404).json({ error: { code: "BAN_NOT_FOUND", message: "That person isn't banned from this class." } });
+    return;
+  }
+
+  let result;
+  try {
+    result = await unbanClassMember(authUser.userId, classId.data, targetUserId.data);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_UNBAN] Unbanning ${targetUserId.data} in class ${classId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't unban that member. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    classNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+  if (result.outcome === "ban_not_found") {
+    res.status(404).json({ error: { code: "BAN_NOT_FOUND", message: "That person isn't banned from this class." } });
+    return;
+  }
+  res.status(200).json({ data: { unbanned: true } });
+};
+
+// ===========================================================================
 // GET /learn/classes/:classId/documents?q=
 // ===========================================================================
 export const listClassDocumentsController = async (req: Request, res: Response): Promise<void> => {
@@ -1102,6 +1242,8 @@ export const uploadClassDocumentController = async (req: Request, res: Response)
       buffer: file.buffer,
       originalName: originalName,
       title: title,
+      coverStyle: fields.data.coverStyle,
+      coverColor: fields.data.coverColor,
     });
   } catch (err) {
     process.stderr.write(
@@ -1181,6 +1323,8 @@ export const createClassNoteController = async (req: Request, res: Response): Pr
     result = await createClassNote(authUser.userId, classId.data, {
       title: parsed.data.title,
       html: parsed.data.html,
+      coverStyle: parsed.data.coverStyle,
+      coverColor: parsed.data.coverColor,
     });
   } catch (err) {
     process.stderr.write(

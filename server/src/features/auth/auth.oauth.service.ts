@@ -680,8 +680,8 @@ export const loginWithOAuthIdentity = async (
             await client.query("SAVEPOINT create_oauth_user");
             try {
               const inserted = await client.query<{ id: string; role: UserRole }>(
-                `INSERT INTO users (email, email_verified_at, username, display_name)
-                 VALUES ($1, now(), $2, $3)
+                `INSERT INTO users (email, email_verified_at, username, display_name, last_login_at)
+                 VALUES ($1, now(), $2, $3, now())
                  RETURNING id, role`,
                 [identity.email, username, username],
               );

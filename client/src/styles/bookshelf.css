@@ -1,9 +1,8 @@
 /* ============================================================================
- * Dedicated Bookshelf & Book Cover Styles (Learn Phase 7)
+ * Dedicated Bookshelf & Book Cover Styles (Learn Phase C)
  * All wooden bookcase tones, book cover swatches, grain textures, brass/gold
- * accents, and spider sway animation live here — zero inline hex codes in TSX.
- * Surrounding UI chrome (headers, buttons, dialogs, popovers) uses the app's
- * global theme tokens.
+ * accents, hover sheen sweeps, and spider sway animation live here.
+ * Zero inline hex codes in TSX. Surrounding UI chrome uses global theme tokens.
  * ============================================================================ */
 
 :root {
@@ -18,18 +17,21 @@
   --ff-brass-dark: #78350f;
   --ff-gold-bright: #fef08a;
   --ff-gold-ink: #fde047;
-  --ff-ribbon-fill: #b91c1c;
+  --ff-ribbon-fill: #dc2626;
+  --ff-ribbon-gold-fill: #d97706;
   --ff-ribbon-trim: #fde68a;
   --ff-page-top: #d7cab2;
   --ff-page-mid: #f7f1e3;
   --ff-page-low: #efe5d1;
   --ff-page-bot: #c6b596;
-  --ff-page-gilded-top: #ca8a04;
-  --ff-page-gilded-mid: #fef3c7;
-  --ff-page-gilded-bot: #92400e;
-  --ff-paper-plate: #faf6ee;
-  --ff-paper-plate-ink: #1f1914;
-  --ff-paper-plate-muted: #5e5042;
+  --ff-page-min-top: #e2e8f0;
+  --ff-page-min-mid: #ffffff;
+  --ff-page-min-low: #f8fafc;
+  --ff-page-min-bot: #cbd5e1;
+  --ff-page-gilded-top: #a1741d;
+  --ff-page-gilded-hi: #fef08a;
+  --ff-page-gilded-mid: #eab308;
+  --ff-page-gilded-bot: #854d0e;
   --ff-web-stroke: rgba(255, 248, 236, 0.28);
   --ff-spider-body: #190e07;
   --ff-spider-head: #24150b;
@@ -53,12 +55,12 @@
   --wood-stile-mid: #4a2612;
   --wood-stile-light: #65361b;
   --wood-deck-top: #5e3318;
-  --wood-deck-bot: #7c4420;
-  --wood-ledge-top: #7b4320;
-  --wood-ledge-mid: #542c14;
-  --wood-ledge-bot: #32180b;
+  --wood-deck-bot: #8c5129;
+  --wood-ledge-top: #874c24;
+  --wood-ledge-mid: #5c3016;
+  --wood-ledge-bot: #371a0b;
   --wood-text: #fef3c7;
-  --wood-text-muted: rgba(253, 230, 138, 0.78);
+  --wood-text-muted: rgba(253, 230, 138, 0.8);
   --wood-swatch: #5c3117;
 }
 
@@ -79,7 +81,7 @@
   --wood-ledge-mid: #8f6236;
   --wood-ledge-bot: #624020;
   --wood-text: #fffbeb;
-  --wood-text-muted: rgba(255, 251, 235, 0.84);
+  --wood-text-muted: rgba(255, 251, 235, 0.85);
   --wood-swatch: #ad7e4c;
 }
 
@@ -100,7 +102,7 @@
   --wood-ledge-mid: #5a1c17;
   --wood-ledge-bot: #370f0c;
   --wood-text: #fef3c7;
-  --wood-text-muted: rgba(254, 215, 170, 0.8);
+  --wood-text-muted: rgba(254, 215, 170, 0.82);
   --wood-swatch: #6b241d;
 }
 
@@ -121,7 +123,7 @@
   --wood-ledge-mid: #231f1d;
   --wood-ledge-bot: #12100f;
   --wood-text: #f5e6c8;
-  --wood-text-muted: rgba(245, 230, 200, 0.72);
+  --wood-text-muted: rgba(245, 230, 200, 0.74);
   --wood-swatch: #262220;
 }
 
@@ -131,74 +133,74 @@
 
 [data-cover-color="burgundy"],
 .ff-swatch-burgundy {
-  --book-cover: #7c2026;
-  --book-cover-deep: #4e1116;
-  --book-cover-accent: #b8424a;
-  --book-ink: #fdf6e7;
-  --book-ink-muted: rgba(253, 246, 231, 0.78);
+  --book-cover: #881d25;
+  --book-cover-deep: #510f15;
+  --book-cover-accent: #b83d46;
+  --book-ink: #fef7ea;
+  --book-ink-muted: rgba(254, 247, 234, 0.84);
 }
 
 [data-cover-color="forest"],
 .ff-swatch-forest {
-  --book-cover: #1e4d38;
-  --book-cover-deep: #113022;
-  --book-cover-accent: #3d7d5e;
-  --book-ink: #f4f7ee;
-  --book-ink-muted: rgba(244, 247, 238, 0.78);
+  --book-cover: #1d543c;
+  --book-cover-deep: #103223;
+  --book-cover-accent: #388060;
+  --book-ink: #f4f8f0;
+  --book-ink-muted: rgba(244, 248, 240, 0.84);
 }
 
 [data-cover-color="navy"],
 .ff-swatch-navy {
-  --book-cover: #1c3557;
-  --book-cover-deep: #102038;
-  --book-cover-accent: #3d6394;
-  --book-ink: #f3f6fb;
-  --book-ink-muted: rgba(243, 246, 251, 0.78);
+  --book-cover: #1d3a63;
+  --book-cover-deep: #10213a;
+  --book-cover-accent: #3a649c;
+  --book-ink: #f3f7fc;
+  --book-ink-muted: rgba(243, 247, 252, 0.84);
 }
 
 [data-cover-color="amber"],
 .ff-swatch-amber {
-  --book-cover: #9a5b13;
-  --book-cover-deep: #633808;
-  --book-cover-accent: #c98229;
+  --book-cover: #a66212;
+  --book-cover-deep: #683b07;
+  --book-cover-accent: #d48926;
   --book-ink: #fffbeb;
-  --book-ink-muted: rgba(255, 251, 235, 0.82);
+  --book-ink-muted: rgba(255, 251, 235, 0.86);
 }
 
 [data-cover-color="plum"],
 .ff-swatch-plum {
-  --book-cover: #542859;
-  --book-cover-deep: #331637;
-  --book-cover-accent: #82498a;
+  --book-cover: #5b2863;
+  --book-cover-deep: #36153c;
+  --book-cover-accent: #8a4a94;
   --book-ink: #faf4fc;
-  --book-ink-muted: rgba(250, 244, 252, 0.78);
+  --book-ink-muted: rgba(250, 244, 252, 0.84);
 }
 
 [data-cover-color="slate"],
 .ff-swatch-slate {
-  --book-cover: #374756;
-  --book-cover-deep: #212c36;
-  --book-cover-accent: #5e7487;
-  --book-ink: #f4f7f9;
-  --book-ink-muted: rgba(244, 247, 249, 0.78);
+  --book-cover: #374b5e;
+  --book-cover-deep: #212e3b;
+  --book-cover-accent: #5e7891;
+  --book-ink: #f4f7fa;
+  --book-ink-muted: rgba(244, 247, 250, 0.84);
 }
 
 [data-cover-color="terracotta"],
 .ff-swatch-terracotta {
-  --book-cover: #9c422c;
-  --book-cover-deep: #662717;
-  --book-cover-accent: #c7654a;
+  --book-cover: #a8452c;
+  --book-cover-deep: #6b2817;
+  --book-cover-accent: #d1684b;
   --book-ink: #fff7f2;
-  --book-ink-muted: rgba(255, 247, 242, 0.8);
+  --book-ink-muted: rgba(255, 247, 242, 0.86);
 }
 
 [data-cover-color="espresso"],
 .ff-swatch-espresso {
-  --book-cover: #4a3222;
-  --book-cover-deep: #2b1c12;
-  --book-cover-accent: #75523b;
+  --book-cover: #4d3322;
+  --book-cover-deep: #2c1c12;
+  --book-cover-accent: #7a543c;
   --book-ink: #faf2e6;
-  --book-ink-muted: rgba(250, 242, 230, 0.78);
+  --book-ink-muted: rgba(250, 242, 230, 0.84);
 }
 
 .ff-swatch-chip {
@@ -223,8 +225,11 @@
 }
 
 .ff-bookshelf-drop-active {
-  outline: 2px dashed var(--ff-brass-light);
+  outline: 2px solid var(--ff-brass-light);
   outline-offset: 3px;
+  box-shadow:
+    0 22px 50px -14px rgba(45, 22, 6, 0.58),
+    0 0 0 2px rgba(253, 230, 138, 0.35);
 }
 
 .ff-bookshelf-crown {
@@ -278,9 +283,9 @@
 .ff-bookshelf-light {
   background: radial-gradient(
     ellipse 75% 85% at 50% 35%,
-    rgba(255, 226, 176, 0.1) 0%,
+    rgba(255, 226, 176, 0.12) 0%,
     transparent 65%,
-    rgba(18, 7, 2, 0.34) 100%
+    rgba(18, 7, 2, 0.36) 100%
   );
 }
 
@@ -313,7 +318,7 @@
   position: relative;
   border-bottom-left-radius: 0.75rem;
   border-bottom-right-radius: 0.75rem;
-  border-top: 1px solid rgba(255, 232, 195, 0.24);
+  border-top: 1px solid rgba(255, 232, 195, 0.28);
   background: linear-gradient(
     180deg,
     var(--wood-ledge-top) 0%,
@@ -336,49 +341,121 @@
 }
 
 .ff-bookshelf-empty-slot {
-  border: 2px dashed rgba(255, 240, 210, 0.28);
+  border-radius: 0.5rem;
+  border: 1.5px dashed rgba(255, 240, 210, 0.3);
   background-color: rgba(0, 0, 0, 0.16);
   color: var(--wood-text-muted);
-  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
 }
 
 .ff-bookshelf-empty-slot[data-over="true"] {
-  border-color: var(--ff-brass-light);
-  background-color: rgba(253, 230, 138, 0.16);
+  border: 2px dashed var(--ff-brass-light);
+  background-color: rgba(253, 230, 138, 0.18);
+  box-shadow: inset 0 0 20px rgba(251, 191, 36, 0.2);
+  color: var(--wood-text);
   transform: scale(1.03);
 }
 
 .ff-bookshelf-book-slot[data-over="true"] {
   outline: 2px solid var(--ff-brass-light);
   outline-offset: 6px;
-  border-radius: 4px;
+  border-radius: 6px;
+}
+
+/* Miniature wooden preview stage for BookCoverPicker (inspired by CreateBookModal) */
+.ff-book-preview-stage {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(45, 22, 6, 0.48);
+  background: linear-gradient(
+    180deg,
+    var(--wood-back-top) 0%,
+    var(--wood-back-mid) 48%,
+    var(--wood-back-bot) 100%
+  );
+  box-shadow: inset 0 4px 16px rgba(0, 0, 0, 0.4);
+  color: var(--wood-text);
+}
+
+.ff-book-preview-deck {
+  background: linear-gradient(180deg, var(--wood-deck-top) 0%, var(--wood-deck-bot) 100%);
+  box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.4);
+}
+
+.ff-book-preview-ledge {
+  border-top: 1px solid rgba(255, 232, 195, 0.28);
+  background: linear-gradient(
+    180deg,
+    var(--wood-ledge-top) 0%,
+    var(--wood-ledge-mid) 48%,
+    var(--wood-ledge-bot) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 195, 0.26),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.5);
 }
 
 /* ============================================================================
- * Book Cover Styles: Realistic, Minimal, Artistic
+ * Book Cover Styles: Realistic, Minimal, Artistic (adapted from books/)
  * ============================================================================ */
 
 .ff-book-shell {
   position: relative;
   transform: translateZ(0);
-  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), filter 260ms ease;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 280ms ease;
 }
 
-.ff-book-interactive:hover .ff-book-shell,
-.ff-book-interactive:focus-within .ff-book-shell {
-  transform: translateY(-10px) scale(1.05) rotate(0.8deg);
+.ff-book-interactive:hover .ff-book-shell-realistic,
+.ff-book-interactive:focus-within .ff-book-shell-realistic {
+  transform: translateY(-12px) scale(1.07) rotate(1deg);
+}
+
+.ff-book-interactive:hover .ff-book-shell-minimal,
+.ff-book-interactive:focus-within .ff-book-shell-minimal {
+  transform: translateY(-10px) scale(1.06);
+}
+
+.ff-book-interactive:hover .ff-book-shell-artistic,
+.ff-book-interactive:focus-within .ff-book-shell-artistic {
+  transform: translateY(-14px) scale(1.08) rotate(1.5deg);
+}
+
+.ff-book-sheen {
+  transform: translateX(-110%);
+  transition: transform 700ms ease-out;
+  mix-blend-mode: overlay;
+}
+
+.ff-book-interactive:hover .ff-book-sheen {
+  transform: translateX(110%);
+}
+
+.ff-book-sheen-warm {
+  background: linear-gradient(90deg, transparent, rgba(254, 243, 199, 0.26), transparent);
+}
+
+.ff-book-sheen-cool {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
 }
 
 .ff-book-shadow {
-  background: radial-gradient(ellipse, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.28) 52%, transparent 100%);
+  background: radial-gradient(ellipse, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.3) 50%, transparent 100%);
+}
+
+.ff-book-shadow-soft {
+  background: radial-gradient(ellipse, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.16) 55%, transparent 100%);
 }
 
 .ff-book-backboard {
   background-color: var(--book-cover-deep);
-  box-shadow: 2px 7px 16px rgba(0, 0, 0, 0.55);
+  box-shadow: 2px 7px 18px rgba(0, 0, 0, 0.58);
 }
 
+/* Deckle-cream pages (Realistic) */
 .ff-book-pages {
+  border-top: 1px solid rgba(120, 113, 108, 0.4);
+  border-bottom: 1px solid rgba(120, 113, 108, 0.4);
+  border-right: 1px solid rgba(120, 113, 108, 0.4);
   background: linear-gradient(
     180deg,
     var(--ff-page-top) 0%,
@@ -401,18 +478,52 @@
   );
 }
 
+/* Crisp white gallery pages (Minimal) */
+.ff-book-pages-minimal {
+  border-top: 1px solid rgba(148, 163, 184, 0.5);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.5);
+  border-right: 1px solid rgba(148, 163, 184, 0.5);
+  background: linear-gradient(
+    180deg,
+    var(--ff-page-min-top) 0%,
+    var(--ff-page-min-mid) 10%,
+    var(--ff-page-min-low) 90%,
+    var(--ff-page-min-bot) 100%
+  );
+  box-shadow:
+    inset 2px 0 3px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(0, 0, 0, 0.1);
+}
+
+.ff-book-pages-lines-cool {
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(148, 163, 184, 0.42) 0px,
+    rgba(255, 255, 255, 0.75) 1px,
+    rgba(148, 163, 184, 0.22) 1.5px
+  );
+}
+
+/* Metallic gold-gilded pages (Artistic) */
 .ff-book-pages-gilded {
+  border-top: 1px solid rgba(146, 64, 14, 0.45);
+  border-bottom: 1px solid rgba(146, 64, 14, 0.45);
+  border-right: 1px solid rgba(146, 64, 14, 0.45);
   background: linear-gradient(
     180deg,
     var(--ff-page-gilded-top) 0%,
-    var(--ff-page-gilded-mid) 28%,
-    var(--ff-brass-light) 72%,
+    var(--ff-page-gilded-hi) 14%,
+    var(--ff-page-gilded-mid) 46%,
+    var(--ff-brass-light) 82%,
     var(--ff-page-gilded-bot) 100%
   );
-  box-shadow: inset 2px 0 4px rgba(0, 0, 0, 0.36);
+  box-shadow:
+    inset 2px 0 4px rgba(0, 0, 0, 0.38),
+    inset 0 1px 1px rgba(255, 255, 255, 0.5),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.32);
 }
 
-/* --- Realistic: calfskin leather, 5 raised spine ribs, brass corners --- */
+/* --- 1. Realistic: Classic calfskin leather, 5 raised spine ribs, brass corners, title plate --- */
 
 .ff-book-cover-realistic {
   background-color: var(--book-cover);
@@ -459,24 +570,31 @@
 }
 
 .ff-book-gold-frame {
-  border-color: rgba(253, 230, 138, 0.52);
+  border-color: rgba(253, 230, 138, 0.5);
   box-shadow:
     inset 0 0 0 1px rgba(0, 0, 0, 0.28),
     0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .ff-book-gold-inner {
-  border-color: rgba(252, 211, 77, 0.26);
+  border-color: rgba(252, 211, 77, 0.25);
 }
 
-/* --- Minimal: modern linen cloth with paper title plate --- */
+.ff-book-leather-plate {
+  border: 1px solid rgba(253, 230, 138, 0.28);
+  background-color: rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+/* --- 2. Minimal: Clean Modern woven clothbound cover with Swiss editorial layout --- */
 
 .ff-book-cover-minimal {
-  background: linear-gradient(160deg, var(--book-cover-accent) 0%, var(--book-cover) 55%, var(--book-cover-deep) 100%);
+  background-color: var(--book-cover);
   color: var(--book-ink);
   box-shadow:
-    2px 6px 16px -4px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    2px 6px 18px -4px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18);
 }
 
 .ff-book-linen-weave {
@@ -486,52 +604,75 @@
 .ff-book-spine-minimal {
   background: linear-gradient(
     90deg,
-    rgba(0, 0, 0, 0.38) 0%,
-    rgba(255, 255, 255, 0.14) 35%,
-    rgba(0, 0, 0, 0.28) 85%,
-    rgba(255, 255, 255, 0.18) 100%
+    rgba(0, 0, 0, 0.34) 0%,
+    rgba(255, 255, 255, 0.14) 38%,
+    rgba(0, 0, 0, 0.28) 90%,
+    rgba(255, 255, 255, 0.22) 100%
   );
 }
 
-.ff-book-paper-plate {
-  background-color: var(--ff-paper-plate);
-  color: var(--ff-paper-plate-ink);
-  box-shadow:
-    0 2px 6px rgba(0, 0, 0, 0.22),
-    inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+.ff-book-minimal-glaze {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0%, transparent 50%, rgba(0, 0, 0, 0.2) 100%);
 }
 
-.ff-book-paper-plate-muted {
-  color: var(--ff-paper-plate-muted);
-}
-
-/* --- Artistic: collector's gilded edition with filigree corners & astrolabe --- */
+/* --- 3. Artistic: Ornate Gilded collector's edition with baroque corners & cartouche --- */
 
 .ff-book-cover-artistic {
-  background: linear-gradient(
-    145deg,
-    var(--book-cover-accent) 0%,
-    var(--book-cover) 48%,
-    var(--book-cover-deep) 100%
-  );
+  background-color: var(--book-cover);
   color: var(--ff-gold-bright);
   box-shadow:
-    3px 10px 24px -4px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 rgba(254, 240, 138, 0.35),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.48);
+    4px 10px 24px -6px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(254, 240, 138, 0.45),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.44),
+    inset -1px 0 0 rgba(250, 204, 21, 0.3);
+}
+
+.ff-book-spine-artistic {
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.62) 0%,
+    rgba(255, 255, 255, 0.18) 28%,
+    rgba(0, 0, 0, 0.12) 66%,
+    rgba(0, 0, 0, 0.58) 90%,
+    rgba(253, 224, 71, 0.38) 100%
+  );
+}
+
+.ff-book-spine-band-gold {
+  background: linear-gradient(
+    90deg,
+    rgba(250, 204, 21, 0.2) 0%,
+    rgba(254, 240, 138, 0.82) 50%,
+    rgba(250, 204, 21, 0.25) 100%
+  );
 }
 
 .ff-book-artistic-sheen {
-  background: radial-gradient(
-    circle at 30% 20%,
-    rgba(254, 240, 138, 0.22) 0%,
-    transparent 55%,
-    rgba(0, 0, 0, 0.45) 100%
-  );
+  background:
+    radial-gradient(circle at 56% 24%, rgba(254, 240, 138, 0.22) 0%, transparent 50%),
+    radial-gradient(ellipse at 50% 50%, transparent 40%, rgba(0, 0, 0, 0.44) 100%);
+}
+
+.ff-book-artistic-frame {
+  border-color: rgba(252, 211, 77, 0.5);
+  box-shadow: inset 0 0 14px rgba(250, 204, 21, 0.14);
+}
+
+.ff-book-artistic-cartouche {
+  border-top: 1px solid rgba(252, 211, 77, 0.45);
+  border-bottom: 1px solid rgba(252, 211, 77, 0.45);
+  background-color: rgba(0, 0, 0, 0.3);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.4);
 }
 
 .ff-book-serif-title {
   font-family: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+}
+
+.ff-book-title-glow {
+  text-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.92),
+    0 0 14px rgba(250, 204, 21, 0.42);
 }
 
 /* ============================================================================
@@ -557,8 +698,15 @@
   .ff-spider-sway {
     animation: none;
   }
-  .ff-book-interactive:hover .ff-book-shell,
-  .ff-book-interactive:focus-within .ff-book-shell {
+  .ff-book-interactive:hover .ff-book-shell-realistic,
+  .ff-book-interactive:focus-within .ff-book-shell-realistic,
+  .ff-book-interactive:hover .ff-book-shell-minimal,
+  .ff-book-interactive:focus-within .ff-book-shell-minimal,
+  .ff-book-interactive:hover .ff-book-shell-artistic,
+  .ff-book-interactive:focus-within .ff-book-shell-artistic {
     transform: none;
+  }
+  .ff-book-sheen {
+    display: none;
   }
 }

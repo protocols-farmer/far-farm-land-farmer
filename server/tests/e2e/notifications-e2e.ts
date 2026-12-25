@@ -83,6 +83,9 @@ const cleanupData = async () => {
   const userIds = users.rows.map((r) => r.id);
   await pool.query(`DELETE FROM opportunities WHERE poster_id = ANY($1::uuid[])`, [userIds]);
   await pool.query(`DELETE FROM posts WHERE author_id = ANY($1::uuid[])`, [userIds]);
+  await pool.query(
+    `DELETE FROM moderation_actions WHERE actor_username LIKE 'feadm%' OR subject_username LIKE 'feadm%'`,
+  );
   await pool.query(`DELETE FROM users WHERE username LIKE 'feadm%'`);
   for (const id of userIds) {
     const keys = await redis.keys(`${REDIS_KEY_PREFIX}rl:*:account:${id}`);
@@ -275,7 +278,8 @@ try {
   await cleanupData();
   const left = await pool.query(
     `SELECT (SELECT count(*) FROM users WHERE username LIKE 'feadm%') AS users,
-            (SELECT count(*) FROM notifications n LEFT JOIN users u ON u.id = n.recipient_id WHERE u.id IS NULL) AS orphan_notifications`,
+            (SELECT count(*) FROM notifications n LEFT JOIN users u ON u.id = n.recipient_id WHERE u.id IS NULL) AS orphan_notifications,
+            (SELECT count(*) FROM moderation_actions WHERE actor_username LIKE 'feadm%' OR subject_username LIKE 'feadm%') AS mod_actions`,
   );
   console.log("left over:", JSON.stringify(left.rows[0]));
   redis.disconnect();

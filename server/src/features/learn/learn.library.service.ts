@@ -56,14 +56,14 @@ const DOCUMENT_SUMMARY_JSON = `json_build_object(
   'id', d.id, 'shelfId', d.shelf_id, 'kind', d.kind, 'title', d.title,
   'fileName', d.file_name, 'sizeBytes', d.file_size_bytes, 'pageCount', d.page_count,
   'coverStyle', d.cover_style, 'coverColor', d.cover_color, 'shelfOrder', d.shelf_order,
-  'shareToken', d.share_token, 'lastOpenedAt', d.last_opened_at,
+  'shareToken', d.share_token, 'sharesCount', d.shares_count, 'lastOpenedAt', d.last_opened_at,
   'createdAt', d.created_at, 'updatedAt', d.updated_at)`;
 
 const SHELF_JSON = `json_build_object(
   'id', s.id, 'name', s.name, 'description', s.description,
   'woodTone', s.wood_tone, 'decoration', s.decoration, 'position', s.position,
   'documentCount', (SELECT count(*)::int FROM learn_documents d WHERE d.shelf_id = s.id),
-  'shareToken', s.share_token, 'createdAt', s.created_at, 'updatedAt', s.updated_at)`;
+  'shareToken', s.share_token, 'sharesCount', s.shares_count, 'createdAt', s.created_at, 'updatedAt', s.updated_at)`;
 
 // Deleting a library file from Cloudinary: raw and private, like its upload.
 const LEARN_FILE_DESTROY_OPTIONS = {
@@ -173,7 +173,7 @@ export const createShelf = async (
            'id', s.id, 'name', s.name, 'description', s.description,
            'woodTone', s.wood_tone, 'decoration', s.decoration, 'position', s.position,
            'documentCount', 0,
-           'shareToken', s.share_token, 'createdAt', s.created_at, 'updatedAt', s.updated_at) AS shelf
+           'shareToken', s.share_token, 'sharesCount', s.shares_count, 'createdAt', s.created_at, 'updatedAt', s.updated_at) AS shelf
            FROM s`,
         [userId, input.name, input.description, input.woodTone, input.decoration],
       );
@@ -334,6 +334,57 @@ export const setShelfSharing = async (
 };
 
 // ===========================================================================
+// POST /learn/shelves/:shelfId/shares
+// Records a link copy/share for an actively shared shelf and returns the count.
+// ===========================================================================
+export const recordShelfShare = async (
+  shelfId: string,
+  countIt: boolean,
+): Promise<{ outcome: "done"; sharesCount: number } | { outcome: "not_found" }> => {
+  if (!countIt) {
+    let current;
+    try {
+      current = await pool.query<{ shares_count: number }>(
+        `SELECT s.shares_count
+           FROM learn_shelves s
+           JOIN users u ON u.id = s.owner_id
+          WHERE s.id = $1 AND s.class_id IS NULL AND s.share_token IS NOT NULL AND u.delete_after IS NULL`,
+        [shelfId],
+      );
+    } catch (err) {
+      process.stderr.write(`[LEARN_SHELF_SHARE_COUNT] Reading share count for shelf ${shelfId} failed: ${inspect(err, { depth: null })}\n`);
+      throw err;
+    }
+    const row = current.rows[0];
+    if (row === undefined) {
+      return { outcome: "not_found" };
+    }
+    return { outcome: "done", sharesCount: Number(row.shares_count) };
+  }
+
+  let updated;
+  try {
+    updated = await pool.query<{ shares_count: number }>(
+      `UPDATE learn_shelves s
+          SET shares_count = s.shares_count + 1
+         FROM users u
+        WHERE s.id = $1 AND s.owner_id = u.id AND s.class_id IS NULL
+          AND s.share_token IS NOT NULL AND u.delete_after IS NULL
+        RETURNING s.shares_count`,
+      [shelfId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_SHELF_SHARE_COUNT] Incrementing share count for shelf ${shelfId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const row = updated.rows[0];
+  if (row === undefined) {
+    return { outcome: "not_found" };
+  }
+  return { outcome: "done", sharesCount: Number(row.shares_count) };
+};
+
+// ===========================================================================
 // GET /learn/documents?shelfId=&q=
 // Without q: the documents of one shelf (or all), most recently changed first.
 // With q: titles that look like it, and pages whose text matches it (best first),
@@ -464,7 +515,13 @@ export type UploadDocumentResult =
 export const uploadDocument = async (
   userId: string,
   shelfId: string,
-  file: { buffer: Buffer; originalName: string; title: string | null },
+  file: {
+    buffer: Buffer;
+    originalName: string;
+    title: string | null;
+    coverStyle?: LearnBookCoverStyle | undefined;
+    coverColor?: LearnBookCoverColor | undefined;
+  },
 ): Promise<UploadDocumentResult> => {
   // --- 1. The shelf is theirs, and there is room ----------------------------------------
   let checks;
@@ -748,8 +805,8 @@ export const uploadDocument = async (
       const inserted = await client.query<{ document: LearnDocumentSummary }>(
         `INSERT INTO learn_documents AS d
            (owner_id, shelf_id, kind, title, file_public_id, file_name, file_size_bytes, mime_type,
-            page_count, body_html, body_text, shelf_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+            page_count, body_html, body_text, cover_style, cover_color, shelf_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
                  coalesce((SELECT max(shelf_order) + 1 FROM learn_documents WHERE shelf_id = $2), 0))
          RETURNING ${DOCUMENT_SUMMARY_JSON} AS document`,
         [
@@ -764,6 +821,8 @@ export const uploadDocument = async (
           pageTexts.length,
           bodyHtml,
           bodyText,
+          file.coverStyle ?? "realistic",
+          file.coverColor ?? "burgundy",
         ],
       );
       const insertedRow = inserted.rows[0];
@@ -826,7 +885,12 @@ export type CreateNoteResult =
 export const createNote = async (
   userId: string,
   shelfId: string,
-  input: { title: string; html: string },
+  input: {
+    title: string;
+    html: string;
+    coverStyle?: LearnBookCoverStyle | undefined;
+    coverColor?: LearnBookCoverColor | undefined;
+  },
 ): Promise<CreateNoteResult> => {
   let checks;
   try {
@@ -919,11 +983,19 @@ export const createNote = async (
       await client.query("ROLLBACK");
     } else {
       const inserted = await client.query<{ document: LearnDocumentSummary }>(
-        `INSERT INTO learn_documents AS d (owner_id, shelf_id, kind, title, page_count, body_html, shelf_order)
-         VALUES ($1, $2, 'note', $3, $4, $5,
+        `INSERT INTO learn_documents AS d (owner_id, shelf_id, kind, title, page_count, body_html, cover_style, cover_color, shelf_order)
+         VALUES ($1, $2, 'note', $3, $4, $5, $6, $7,
                  coalesce((SELECT max(shelf_order) + 1 FROM learn_documents WHERE shelf_id = $2), 0))
          RETURNING ${DOCUMENT_SUMMARY_JSON} AS document`,
-        [userId, shelfId, input.title, pageTexts.length, bodyHtml],
+        [
+          userId,
+          shelfId,
+          input.title,
+          pageTexts.length,
+          bodyHtml,
+          input.coverStyle ?? "realistic",
+          input.coverColor ?? "burgundy",
+        ],
       );
       const insertedRow = inserted.rows[0];
       if (insertedRow === undefined) {
@@ -1275,6 +1347,62 @@ export const setDocumentSharing = async (
 };
 
 // ===========================================================================
+// POST /learn/documents/:documentId/shares
+// Records a link copy/share for an actively shared document and returns the count.
+// ===========================================================================
+export const recordDocumentShare = async (
+  documentId: string,
+  countIt: boolean,
+): Promise<{ outcome: "done"; sharesCount: number } | { outcome: "not_found" }> => {
+  if (!countIt) {
+    let current;
+    try {
+      current = await pool.query<{ shares_count: number }>(
+        `SELECT d.shares_count
+           FROM learn_documents d
+           JOIN learn_shelves s ON s.id = d.shelf_id
+           JOIN users u ON u.id = d.owner_id
+          WHERE d.id = $1 AND s.class_id IS NULL
+            AND (d.share_token IS NOT NULL OR s.share_token IS NOT NULL)
+            AND u.delete_after IS NULL`,
+        [documentId],
+      );
+    } catch (err) {
+      process.stderr.write(`[LEARN_DOCUMENT_SHARE_COUNT] Reading share count for document ${documentId} failed: ${inspect(err, { depth: null })}\n`);
+      throw err;
+    }
+    const row = current.rows[0];
+    if (row === undefined) {
+      return { outcome: "not_found" };
+    }
+    return { outcome: "done", sharesCount: Number(row.shares_count) };
+  }
+
+  let updated;
+  try {
+    updated = await pool.query<{ shares_count: number }>(
+      `UPDATE learn_documents d
+          SET shares_count = d.shares_count + 1
+         FROM learn_shelves s, users u
+        WHERE d.id = $1 AND s.id = d.shelf_id AND u.id = d.owner_id
+          AND s.class_id IS NULL
+          AND (d.share_token IS NOT NULL OR s.share_token IS NOT NULL)
+          AND u.delete_after IS NULL
+        RETURNING d.shares_count`,
+      [documentId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_DOCUMENT_SHARE_COUNT] Incrementing share count for document ${documentId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const row = updated.rows[0];
+  if (row === undefined) {
+    return { outcome: "not_found" };
+  }
+  return { outcome: "done", sharesCount: Number(row.shares_count) };
+};
+
+// ===========================================================================
 // POST /learn/documents/:documentId/editable-copy
 // A note made from any document, next to it on the same shelf: Word and Markdown keep
 // their formatting, PDFs and text files become paragraphs (a PDF's pages are headed).
@@ -1603,11 +1731,12 @@ export const readShared = async (
       description: string;
       wood_tone: LearnShelfWoodTone;
       decoration: LearnShelfDecoration;
+      shares_count: number;
       username: string;
       display_name: string;
       avatar_url: string | null;
     }>(
-      `SELECT s.id, s.name, s.description, s.wood_tone, s.decoration, u.username, u.display_name, u.avatar_url
+      `SELECT s.id, s.name, s.description, s.wood_tone, s.decoration, s.shares_count, u.username, u.display_name, u.avatar_url
          FROM learn_shelves s
          JOIN users u ON u.id = s.owner_id
         WHERE s.share_token = $1 AND s.class_id IS NULL AND u.delete_after IS NULL
@@ -1654,6 +1783,7 @@ export const readShared = async (
           description: shelfRow.description,
           woodTone: shelfRow.wood_tone,
           decoration: shelfRow.decoration,
+          sharesCount: Number(shelfRow.shares_count),
         },
         documents: summaries,
       },

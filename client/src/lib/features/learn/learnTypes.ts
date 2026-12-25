@@ -4,6 +4,7 @@
 export type LearnDocumentKind = "pdf" | "docx" | "text" | "markdown" | "note";
 
 export type LearnShelfWoodTone = "walnut" | "oak" | "mahogany" | "ebony";
+export type LearnViewMode = "grid" | "bookshelf";
 export type LearnShelfDecoration = "none" | "cobweb_spider" | "cobweb_left" | "perched_spider" | "ornate";
 export type LearnBookCoverStyle = "realistic" | "minimal" | "artistic";
 export type LearnBookCoverColor =
@@ -77,6 +78,7 @@ export interface LearnShelf {
   documentCount: number;
   /** The secret part of the share link, or null when the shelf isn't shared. */
   shareToken: string | null;
+  sharesCount: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -100,6 +102,7 @@ export interface LearnDocumentSummary {
   coverColor: LearnBookCoverColor;
   shelfOrder: number;
   shareToken: string | null;
+  sharesCount: number;
   lastOpenedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -136,6 +139,7 @@ export type LearnShared =
         description: string;
         woodTone: LearnShelfWoodTone;
         decoration: LearnShelfDecoration;
+        sharesCount: number;
       };
       documents: LearnDocumentSummary[];
     }
@@ -177,10 +181,26 @@ export const LEARN_AI_PROVIDER_LABELS: Record<LearnAiProvider, string> = {
 };
 
 export const LEARN_AI_CONTEXT_DOCUMENTS_MAX = 5;
+export const LEARN_AI_CHAT_TITLE_MAX_LENGTH = 100;
+export const LEARN_AI_KEY_MAX_LENGTH = 500;
 export const LEARN_AI_QUESTION_MAX_LENGTH = 4000;
 export const LEARN_AI_SELECTION_MAX_LENGTH = 4000;
 export const LEARN_AI_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 export const LEARN_AI_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+export const LEARN_STT_LANGUAGE_MAX_LENGTH = 40;
+export const LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH = 30;
+export const LEARN_HOMEWORK_TITLE_MAX_LENGTH = 150;
+export const LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH = 5000;
+export const LEARN_HOMEWORK_PROMPT_MAX_LENGTH = 4000;
+export const LEARN_HOMEWORK_OPTION_MAX_LENGTH = 500;
+export const LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH = 20000;
+export const LEARN_HOMEWORK_FEEDBACK_MAX_LENGTH = 2000;
+export const LEARN_HOMEWORK_OVERALL_FEEDBACK_MAX_LENGTH = 4000;
+export const LEARN_HOMEWORK_APPEAL_MIN_LENGTH = 5;
+export const LEARN_HOMEWORK_APPEAL_MAX_LENGTH = 2000;
+export const LEARN_HOMEWORK_GRADING_NOTES_MAX_LENGTH = 5000;
+export const LEARN_HOMEWORK_MODEL_ANSWER_MAX_LENGTH = 10000;
+export const LEARN_HOMEWORK_CRITERIA_MAX_LENGTH = 5000;
 
 /** A model a member can pick; isDefault: the cheap, reliable one, marked in the list. */
 export interface LearnAiModelOption {
@@ -232,6 +252,7 @@ export interface LearnAiSettings {
   provider: LearnAiProvider | null;
   providers: Record<LearnAiProvider, LearnAiProviderInfo>;
   audio: LearnAudioSettings;
+  libraryViewMode: LearnViewMode;
 }
 
 /** Where to get a key for each AI. */
@@ -295,6 +316,7 @@ export type LearnClassInviteKind = "invite" | "request";
 
 export const LEARN_CLASS_NAME_MAX_LENGTH = 80;
 export const LEARN_CLASS_DESCRIPTION_MAX_LENGTH = 500;
+export const LEARN_CLASS_BAN_REASON_MAX_LENGTH = 300;
 
 export interface LearnClassUser {
   id: string;
@@ -349,10 +371,18 @@ export interface LearnClass {
   updatedAt: string;
 }
 
+export interface LearnClassBan {
+  userId: string;
+  reason: string;
+  createdAt: string;
+  user: LearnClassUser;
+}
+
 export interface LearnClassDetail extends LearnClass {
   members: LearnClassMember[];
   pendingInvites: LearnClassInvite[];
   pendingRequests: LearnClassInvite[];
+  bannedMembers: LearnClassBan[];
 }
 
 export interface LearnClassJoinPreview {
@@ -363,6 +393,7 @@ export interface LearnClassJoinPreview {
   memberCount: number;
   requiresApproval: boolean;
   alreadyMember: boolean;
+  isBanned: boolean;
   pendingStatus: LearnClassInviteKind | null;
 }
 
@@ -404,6 +435,13 @@ export interface LearnHomeworkQuestionInput {
   options?: string[] | null;
   allowMultiple?: boolean;
   correctOptionIndices?: number[] | null;
+}
+
+export interface LearnHomeworkQuestionFile {
+  fileName: string;
+  fileSizeBytes: number;
+  fileMimeType: string;
+  hasText: boolean;
 }
 
 export interface LearnHomeworkReferenceFile {
@@ -513,6 +551,7 @@ export interface LearnHomeworkSummary {
 
 export interface LearnHomeworkDetail extends LearnHomeworkSummary {
   showModelAnswersAfterGrading: boolean;
+  questionFile: LearnHomeworkQuestionFile | null;
   gradingNotes: string;
   contextDocuments: LearnHomeworkContextDocument[];
   referenceFiles: LearnHomeworkReferenceFile[];

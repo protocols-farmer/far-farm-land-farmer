@@ -11,6 +11,7 @@ import type {
   LearnHomeworkApproveAllResult,
   LearnHomeworkDetail,
   LearnHomeworkQuestion,
+  LearnHomeworkQuestionFile,
   LearnHomeworkQuestionInput,
   LearnHomeworkReferenceFile,
   LearnHomeworkSubmissionDetail,
@@ -34,6 +35,9 @@ export const homeworkAnswerFileUrl = (
   questionId: string,
 ) =>
   `${API_URL}/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/submissions/${id(submissionId)}/answers/${id(questionId)}/file`;
+
+export const homeworkQuestionFileUrl = (classId: string, homeworkId: string) =>
+  `${API_URL}/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/question-file/file`;
 
 export const homeworkReferenceFileUrl = (classId: string, homeworkId: string, fileId: string) =>
   `${API_URL}/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/reference-files/${id(fileId)}/file`;
@@ -138,6 +142,37 @@ export const useDeleteHomework = () => {
     onSuccess: (_data, args) => {
       queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(args.classId) });
       queryClient.removeQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
+    },
+  });
+};
+
+export const useUploadHomeworkQuestionFile = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ classId, homeworkId, file }: { classId: string; homeworkId: string; file: File }) => {
+      const formData = new FormData();
+      formData.append("file", file, file.name);
+      return apiRequest<{ data: { questionFile: LearnHomeworkQuestionFile } }>(
+        `/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/question-file`,
+        { method: "POST", formData },
+      );
+    },
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
+    },
+  });
+};
+
+export const useDeleteHomeworkQuestionFile = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ classId, homeworkId }: { classId: string; homeworkId: string }) =>
+      apiRequest<{ data: { deleted: true } }>(
+        `/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/question-file`,
+        { method: "DELETE" },
+      ),
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
     },
   });
 };

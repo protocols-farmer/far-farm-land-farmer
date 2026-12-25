@@ -18,6 +18,7 @@ import { Loader2, Save } from "lucide-react";
 import { Page, PageHeader } from "@/components/shared/Page";
 import EmptyState from "@/components/shared/EmptyState";
 import FieldCounter from "@/components/shared/FieldCounter";
+import { DateTimePicker } from "@/components/shared/DatePicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -481,11 +482,19 @@ function AnnouncementCard({ settings }: { settings: AdminSiteSettings }) {
               <Label htmlFor="announcementEndsAt">
                 Ends <span className="text-xs font-normal text-muted-foreground">(optional)</span>
               </Label>
-              <Input
-                id="announcementEndsAt"
-                type="datetime-local"
-                {...register("endsAt")}
-                className={cn(errors.endsAt && "border-destructive focus-visible:ring-destructive")}
+              <Controller
+                control={control}
+                name="endsAt"
+                render={({ field }) => (
+                  <DateTimePicker
+                    id="announcementEndsAt"
+                    value={field.value ?? ""}
+                    onChange={field.onChange}
+                    placeholder="No end time"
+                    clearable
+                    aria-invalid={Boolean(errors.endsAt)}
+                  />
+                )}
               />
               {errors.endsAt && <p className="text-xs text-destructive font-medium">{errors.endsAt.message}</p>}
             </div>

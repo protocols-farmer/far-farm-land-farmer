@@ -249,13 +249,6 @@ function UpdatePostForm({ postData }: UpdatePostFormProps) {
         </Tabs>
 
         <form onSubmit={(e) => e.preventDefault()} className="space-y-8">
-            {formError && (
-              <Alert variant="destructive">
-                <AlertTitle>Error</AlertTitle>
-                <AlertDescription>{formError}</AlertDescription>
-              </Alert>
-            )}
-
             {mode === "preview" && (
               <PostPreview
                 category={values.category ?? postData.category}
@@ -428,6 +421,13 @@ function UpdatePostForm({ postData }: UpdatePostFormProps) {
                 <AlertDescription>
                   Taking you to your post...
                 </AlertDescription>
+              </Alert>
+            )}
+
+            {formError && (
+              <Alert variant="destructive">
+                <AlertTitle>Error</AlertTitle>
+                <AlertDescription>{formError}</AlertDescription>
               </Alert>
             )}
 

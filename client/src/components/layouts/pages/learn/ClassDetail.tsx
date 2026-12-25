@@ -13,28 +13,9 @@ import { formatDistanceToNowStrict } from "date-fns";
 import toast from "react-hot-toast";
 import {
   ArrowLeft,
-  BookOpen,
-  Check,
-  ClipboardList,
-  Copy,
-  FileText,
-  GraduationCap,
-  Library,
-  Link2,
   Loader2,
-  LogOut,
-  MessageSquare,
-  Mic,
   MoreVertical,
-  NotebookPen,
-  Paintbrush,
-  Pencil,
   Search,
-  Trash2,
-  Upload,
-  UserMinus,
-  UserPlus,
-  Users,
   X,
 } from "lucide-react";
 
@@ -43,8 +24,10 @@ import { useDebounce } from "@/hooks/useDebounce";
 import { useUnread } from "@/lib/features/chat/chatQueries";
 import { isMuted } from "@/lib/features/chat/chatUnread";
 import { UnreadCount, UnreadDot } from "@/components/layouts/pages/chat/ChatUnreadBadge";
+import { useAiSettings, useUpdateAiSettings } from "@/lib/features/learn/learnAiQueries";
 import {
   useApproveClassRequest,
+  useBanClassMember,
   useCancelClassInvite,
   useClassDetail,
   useClassDocuments,
@@ -55,22 +38,37 @@ import {
   useLeaveClass,
   useRemoveClassMember,
   useReorderClassDocument,
+  useUnbanClassMember,
   useUpdateClassDocument,
 } from "@/lib/features/learn/learnClassesQueries";
 import {
   formatBytes,
+  LEARN_CLASS_BAN_REASON_MAX_LENGTH,
+  LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH,
   LEARN_KIND_LABELS,
   type LearnBookCoverColor,
   type LearnBookCoverStyle,
   type LearnClassMember,
   type LearnSearchHit,
 } from "@/lib/features/learn/learnTypes";
+import { classInviteSchema } from "@/lib/features/learn/learnSchema";
+import FieldCounter from "@/components/shared/FieldCounter";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -80,7 +78,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { FlourishOrnate } from "@/components/shared/flourishes";
 import { cn } from "@/lib/utils";
-import { KIND_ICONS } from "./LearnLibrary";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
 import {
   ClassFormDialog,
@@ -98,7 +95,7 @@ import {
   ViewModeToggle,
   type BookshelfDragState,
   type LearnViewMode,
-} from "./BookshelfView";
+} from "./bookshelf";
 
 type ClassTab = "materials" | "homework" | "members";
 
@@ -115,7 +112,6 @@ function ClassDocumentCard({
   onRename: () => void;
   onDelete: () => void;
 }) {
-  const Icon = KIND_ICONS[document.kind];
   const href = `/learn/doc/${document.id}${document.match ? `?page=${document.match.pageNumber}` : ""}`;
   return (
     <Card className="group relative flex flex-col gap-3 border bg-card p-4 transition-colors hover:border-primary/60">
@@ -126,16 +122,13 @@ function ClassDocumentCard({
         <FlourishOrnate className="-bottom-2 -left-2 rotate-180 z-20" />
       </div>
 
-      <div className="flex items-start gap-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center bg-primary/15 text-primary">
-          <Icon className="h-5 w-5" />
-        </span>
-        <div className="min-w-0 flex-1">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
           <Link href={href} className="line-clamp-2 break-words font-semibold hover:text-primary hover:underline">
             <span className="absolute inset-0" aria-hidden />
             {document.title}
           </Link>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {LEARN_KIND_LABELS[document.kind]}
             {document.pageCount > 0 && ` · ${document.pageCount} ${document.pageCount === 1 ? "page" : "pages"}`}
             {document.sizeBytes > 0 && ` · ${formatBytes(document.sizeBytes)}`}
@@ -154,15 +147,11 @@ function ClassDocumentCard({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={onCustomize}>
-                <Paintbrush className="mr-2 h-4 w-4" /> Customize cover
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={onRename}>
-                <Pencil className="mr-2 h-4 w-4" /> Rename
-              </DropdownMenuItem>
+              <DropdownMenuItem onClick={onCustomize}>Customize cover</DropdownMenuItem>
+              <DropdownMenuItem onClick={onRename}>Rename</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={onDelete} className="text-destructive focus:text-destructive">
-                <Trash2 className="mr-2 h-4 w-4" /> Delete
+                Delete
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -210,17 +199,28 @@ export default function ClassDetail({ classId }: { classId: string }) {
   const [customizeDocTarget, setCustomizeDocTarget] = useState<LearnSearchHit | null>(null);
   const [deleteDocTarget, setDeleteDocTarget] = useState<LearnSearchHit | null>(null);
   const [removeMemberTarget, setRemoveMemberTarget] = useState<LearnClassMember | null>(null);
-  const [viewMode, setViewMode] = useState<LearnViewMode>(() => {
-    if (typeof window === "undefined") return "grid";
-    return window.localStorage.getItem("ff_learn_class_view_mode") === "bookshelf" ? "bookshelf" : "grid";
-  });
+  const [banMemberTarget, setBanMemberTarget] = useState<LearnClassMember | null>(null);
+  const [banReason, setBanReason] = useState("");
+  const [unbanningUserId, setUnbanningUserId] = useState<string | null>(null);
+  const [createdBannerDismissed, setCreatedBannerDismissed] = useState(false);
+  const showCreatedBanner = searchParams.get("created") === "1" && !createdBannerDismissed;
+  const { data: aiSettingsData } = useAiSettings();
+  const updateAiSettings = useUpdateAiSettings();
+  const [optimisticViewMode, setOptimisticViewMode] = useState<LearnViewMode | null>(null);
+  const viewMode: LearnViewMode =
+    optimisticViewMode ?? aiSettingsData?.data.settings.libraryViewMode ?? "grid";
   const [dragState, setDragState] = useState<BookshelfDragState>({ draggingDocId: null, sourceShelfId: null });
 
   const changeViewMode = (next: LearnViewMode) => {
-    setViewMode(next);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem("ff_learn_class_view_mode", next);
-    }
+    if (next === viewMode) return;
+    setOptimisticViewMode(next);
+    updateAiSettings.mutate(
+      { libraryViewMode: next },
+      {
+        onSettled: () => setOptimisticViewMode(null),
+        onError: (err) => toast.error(getErrorMessage(err, "We couldn't save your view preference.")),
+      },
+    );
   };
 
   const { data: classData, isLoading: classLoading, isError, error } = useClassDetail(classId);
@@ -241,6 +241,8 @@ export default function ClassDetail({ classId }: { classId: string }) {
   const approveRequest = useApproveClassRequest();
   const declineRequest = useDeclineClassRequest();
   const removeMember = useRemoveClassMember();
+  const banMember = useBanClassMember();
+  const unbanMember = useUnbanClassMember();
   const deleteDoc = useDeleteClassDocument();
   const updateClassDoc = useUpdateClassDocument();
   const reorderClassDoc = useReorderClassDocument();
@@ -274,17 +276,16 @@ export default function ClassDetail({ classId }: { classId: string }) {
   }
   if (isError || !learnClass) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <span className="flex h-12 w-12 items-center justify-center bg-muted text-muted-foreground">
-          <GraduationCap className="h-6 w-6" />
-        </span>
-        <h1 className="text-xl font-bold">We couldn&apos;t open this class</h1>
-        <p className="max-w-sm text-sm text-muted-foreground">
-          {getErrorMessage(error, "It may have been deleted, or you may no longer be a member.")}
-        </p>
-        <Button asChild variant="outline" className="font-bold">
-          <Link href="/learn/classes">Back to classes</Link>
-        </Button>
+      <div className="flex flex-1 items-center justify-center p-8">
+        <div className="flex w-full max-w-md flex-col items-start gap-3 border bg-card p-6 text-left">
+          <h1 className="text-xl font-bold">We couldn&apos;t open this class</h1>
+          <p className="text-sm text-muted-foreground">
+            {getErrorMessage(error, "It may have been deleted, or you may no longer be a member.")}
+          </p>
+          <Button asChild variant="outline" className="font-bold">
+            <Link href="/learn/classes">Back to classes</Link>
+          </Button>
+        </div>
       </div>
     );
   }
@@ -294,10 +295,13 @@ export default function ClassDetail({ classId }: { classId: string }) {
 
   const handleInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = inviteUsername.trim();
-    if (!cleaned) return;
+    const parsed = classInviteSchema.safeParse({ username: inviteUsername });
+    if (!parsed.success) {
+      toast.error(parsed.error.issues[0]?.message ?? "Enter a valid username.");
+      return;
+    }
     try {
-      const res = await inviteMember.mutateAsync({ classId, username: cleaned });
+      const res = await inviteMember.mutateAsync({ classId, username: parsed.data.username });
       setInviteUsername("");
       if (res.data.status === "joined") {
         toast.success(`${res.data.member.user.displayName} joined the class.`);
@@ -357,12 +361,46 @@ export default function ClassDetail({ classId }: { classId: string }) {
     if (!removeMemberTarget) return;
     try {
       await removeMember.mutateAsync({ classId, userId: removeMemberTarget.userId });
-      toast.success(`Removed @${removeMemberTarget.user.username}.`);
+      toast.success(`Kicked @${removeMemberTarget.user.username}.`);
       setRemoveMemberTarget(null);
     } catch (err) {
       toast.error(getErrorMessage(err, "We couldn't remove that member."));
     }
   };
+
+  const handleBanMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!banMemberTarget) return;
+    try {
+      await banMember.mutateAsync({
+        classId,
+        userId: banMemberTarget.userId,
+        reason: banReason.trim(),
+      });
+      toast.success(`Banned @${banMemberTarget.user.username} from this class.`);
+      setBanMemberTarget(null);
+      setBanReason("");
+    } catch (err) {
+      toast.error(getErrorMessage(err, "We couldn't ban that member."));
+    }
+  };
+
+  const handleUnbanMember = async (userId: string, username: string) => {
+    setUnbanningUserId(userId);
+    try {
+      await unbanMember.mutateAsync({ classId, userId });
+      toast.success(`Unbanned @${username}.`);
+    } catch (err) {
+      toast.error(getErrorMessage(err, "We couldn't unban that member."));
+    } finally {
+      setUnbanningUserId(null);
+    }
+  };
+
+  const joinLinkUrl =
+    learnClass.joinToken && typeof window !== "undefined"
+      ? `${window.location.origin}/learn/classes/join/${learnClass.joinToken}`
+      : "";
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6 lg:p-8">
@@ -403,7 +441,6 @@ export default function ClassDetail({ classId }: { classId: string }) {
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <Button asChild className="font-bold">
                 <Link href={`/chat/pub/${learnClass.chatRoomId}`}>
-                  <MessageSquare className="mr-2 h-4 w-4" />
                   Open class chat
                   {mentions > 0 ? (
                     <span className="ml-2">
@@ -422,7 +459,6 @@ export default function ClassDetail({ classId }: { classId: string }) {
               {isOwner ? (
                 <>
                   <Button variant="outline" onClick={() => setJoinLinkOpen(true)} className="font-bold">
-                    <Link2 className="mr-2 h-4 w-4" />
                     Join link
                   </Button>
                   <DropdownMenu>
@@ -432,28 +468,68 @@ export default function ClassDetail({ classId }: { classId: string }) {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem onClick={() => setEditOpen(true)}>
-                        <Pencil className="mr-2 h-4 w-4" /> Edit class
-                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => setEditOpen(true)}>Edit class</DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
                         onClick={() => setDeleteClassOpen(true)}
                         className="text-destructive focus:text-destructive"
                       >
-                        <Trash2 className="mr-2 h-4 w-4" /> Delete class
+                        Delete class
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </>
               ) : (
                 <Button variant="outline" onClick={() => setLeaveOpen(true)} className="font-bold text-destructive hover:text-destructive">
-                  <LogOut className="mr-2 h-4 w-4" />
                   Leave class
                 </Button>
               )}
             </div>
           </div>
         </header>
+
+        {/* Immediate post-create join link card */}
+        {showCreatedBanner && isOwner && learnClass.joinToken && (
+          <Card className="space-y-3 border border-primary/40 bg-primary/5 p-4" data-testid="class-created-join-link">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-sm font-bold">Class created — share your join link</p>
+                <p className="text-xs text-muted-foreground">
+                  {learnClass.joinLinkRequiresApproval
+                    ? "Anyone with this link can request to join. You'll approve requests under Members."
+                    : "Anyone with this link can join right away. You can turn it off or require approval anytime."}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 shrink-0"
+                onClick={() => setCreatedBannerDismissed(true)}
+                aria-label="Dismiss banner"
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                value={joinLinkUrl}
+                readOnly
+                aria-label="Class join link"
+                className="bg-background font-mono text-xs"
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <div className="flex shrink-0 items-center gap-2">
+                <Button type="button" onClick={() => void handleQuickCopyLink()} className="font-bold">
+                  {copiedQuickLink ? "Copied" : "Copy link"}
+                </Button>
+                <Button type="button" variant="outline" onClick={() => setJoinLinkOpen(true)} className="font-bold">
+                  Manage link
+                </Button>
+              </div>
+            </div>
+          </Card>
+        )}
 
         {/* Tabs */}
         <div className="flex items-center gap-1 border-b" role="tablist" aria-label="Class sections">
@@ -469,7 +545,6 @@ export default function ClassDetail({ classId }: { classId: string }) {
                 : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
-            <BookOpen className="h-4 w-4" />
             Materials ({learnClass.documentCount})
           </button>
           <button
@@ -484,7 +559,6 @@ export default function ClassDetail({ classId }: { classId: string }) {
                 : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
-            <ClipboardList className="h-4 w-4" />
             Homework
           </button>
           <button
@@ -499,7 +573,6 @@ export default function ClassDetail({ classId }: { classId: string }) {
                 : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
-            <Users className="h-4 w-4" />
             Members ({learnClass.members.length})
             {isOwner && pendingTotal > 0 && (
               <span className="bg-primary px-1.5 py-0.5 text-[10px] font-bold text-primary-foreground">
@@ -541,19 +614,15 @@ export default function ClassDetail({ classId }: { classId: string }) {
                 {isOwner && (
                   <>
                     <Button size="sm" onClick={() => setUploadOpen(true)} className="font-bold">
-                      <Upload className="mr-1.5 h-3.5 w-3.5" />
                       Add files
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => setNoteOpen(true)} className="font-bold">
-                      <NotebookPen className="mr-1.5 h-3.5 w-3.5" />
                       New note
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => setVoiceNoteOpen(true)} className="font-bold">
-                      <Mic className="mr-1.5 h-3.5 w-3.5 text-primary" />
                       Voice note
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => setCopyOpen(true)} className="font-bold">
-                      <Library className="mr-1.5 h-3.5 w-3.5" />
                       Add from my library
                     </Button>
                   </>
@@ -610,8 +679,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
                 }
               />
             ) : documents.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-3 border border-dashed bg-muted/15 p-12 text-center">
-                <FileText className="h-6 w-6 text-muted-foreground" />
+              <div className="flex flex-col items-start gap-3 border border-dashed bg-muted/15 p-8 text-left">
                 <div className="space-y-1">
                   <p className="font-semibold">
                     {q ? `No materials match "${q}"` : "No materials yet"}
@@ -625,13 +693,11 @@ export default function ClassDetail({ classId }: { classId: string }) {
                   </p>
                 </div>
                 {isOwner && !q && (
-                  <div className="mt-1 flex flex-wrap justify-center gap-2">
+                  <div className="mt-1 flex flex-wrap gap-2">
                     <Button size="sm" onClick={() => setUploadOpen(true)} className="font-bold">
-                      <Upload className="mr-1.5 h-3.5 w-3.5" />
                       Add files
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => setCopyOpen(true)} className="font-bold">
-                      <Library className="mr-1.5 h-3.5 w-3.5" />
                       Add from my library
                     </Button>
                   </div>
@@ -664,26 +730,30 @@ export default function ClassDetail({ classId }: { classId: string }) {
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {/* Invite by username */}
                 <Card className="space-y-3 border bg-card p-4">
-                  <div className="space-y-0.5">
-                    <h2 className="text-sm font-bold">Invite a member</h2>
-                    <p className="text-xs text-muted-foreground">
-                      Send an in-app invite by username. They&apos;ll get a bell notification.
-                    </p>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <h2 className="text-sm font-bold">Invite a member</h2>
+                      <p className="text-xs text-muted-foreground">
+                        Send an in-app invite by username. They&apos;ll get a bell notification.
+                      </p>
+                    </div>
+                    <FieldCounter
+                      count={inviteUsername.length}
+                      max={LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH}
+                      className="shrink-0"
+                    />
                   </div>
                   <form onSubmit={(e) => void handleInviteSubmit(e)} className="flex gap-2">
                     <Input
                       value={inviteUsername}
                       onChange={(e) => setInviteUsername(e.target.value)}
                       placeholder="username"
+                      maxLength={LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH}
                       aria-label="Username to invite"
                       disabled={inviteMember.isPending}
                     />
                     <Button type="submit" disabled={inviteMember.isPending || !inviteUsername.trim()} className="shrink-0 font-bold">
-                      {inviteMember.isPending ? (
-                        <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                      ) : (
-                        <UserPlus className="mr-1.5 h-4 w-4" />
-                      )}
+                      {inviteMember.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
                       Invite
                     </Button>
                   </form>
@@ -704,11 +774,6 @@ export default function ClassDetail({ classId }: { classId: string }) {
                   <div className="flex flex-wrap items-center gap-2">
                     {learnClass.joinToken && (
                       <Button size="sm" variant="outline" onClick={() => void handleQuickCopyLink()} className="font-bold">
-                        {copiedQuickLink ? (
-                          <Check className="mr-1.5 h-3.5 w-3.5 text-primary" />
-                        ) : (
-                          <Copy className="mr-1.5 h-3.5 w-3.5" />
-                        )}
                         {copiedQuickLink ? "Copied" : "Copy link"}
                       </Button>
                     )}
@@ -723,7 +788,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
             {/* Pending join requests (owner only) */}
             {isOwner && learnClass.pendingRequests.length > 0 && (
               <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-sm font-bold text-muted-foreground">
                   Join requests ({learnClass.pendingRequests.length})
                 </h3>
                 <div className="space-y-2">
@@ -783,7 +848,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
             {/* Pending outgoing invites (owner only) */}
             {isOwner && learnClass.pendingInvites.length > 0 && (
               <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-sm font-bold text-muted-foreground">
                   Pending invites ({learnClass.pendingInvites.length})
                 </h3>
                 <div className="space-y-2">
@@ -825,7 +890,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
 
             {/* Members roster */}
             <div className="space-y-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              <h3 className="text-sm font-bold text-muted-foreground">
                 Members ({learnClass.members.length})
               </h3>
               <div className="divide-y border bg-card">
@@ -857,21 +922,83 @@ export default function ClassDetail({ classId }: { classId: string }) {
                         {member.role === "owner" ? "Owner" : "Member"}
                       </span>
                       {isOwner && member.role !== "owner" && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setRemoveMemberTarget(member)}
-                          className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive"
-                          aria-label={`Remove ${member.user.username}`}
-                        >
-                          <UserMinus className="h-4 w-4" />
-                        </Button>
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setRemoveMemberTarget(member)}
+                            className="h-8 px-2.5 text-xs font-bold text-muted-foreground hover:text-foreground"
+                            aria-label={`Remove ${member.user.username}`}
+                          >
+                            Kick
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setBanMemberTarget(member);
+                              setBanReason("");
+                            }}
+                            className="h-8 px-2.5 text-xs font-bold text-destructive hover:text-destructive"
+                            aria-label={`Ban ${member.user.username}`}
+                          >
+                            Ban
+                          </Button>
+                        </>
                       )}
                     </div>
                   </div>
                 ))}
               </div>
             </div>
+
+            {/* Banned members (owner only) */}
+            {isOwner && learnClass.bannedMembers.length > 0 && (
+              <div className="space-y-2" data-testid="class-banned-members">
+                <h3 className="text-sm font-bold text-muted-foreground">
+                  Banned members ({learnClass.bannedMembers.length})
+                </h3>
+                <div className="divide-y border bg-card">
+                  {learnClass.bannedMembers.map((ban) => {
+                    const busy = unbanningUserId === ban.userId;
+                    return (
+                      <div key={ban.userId} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <Avatar className="h-9 w-9 border">
+                            <AvatarImage src={ban.user.profileImage || undefined} />
+                            <AvatarFallback className="bg-muted text-xs font-bold">
+                              {ban.user.username.slice(0, 2).toUpperCase()}
+                            </AvatarFallback>
+                          </Avatar>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold">{ban.user.displayName}</p>
+                            <p className="truncate text-xs text-muted-foreground">
+                              @{ban.user.username} · Banned{" "}
+                              {formatDistanceToNowStrict(new Date(ban.createdAt), { addSuffix: true })}
+                            </p>
+                            {ban.reason && (
+                              <p className="mt-0.5 break-words text-xs text-muted-foreground">
+                                Reason: {ban.reason}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void handleUnbanMember(ban.userId, ban.user.username)}
+                          className="h-8 shrink-0 text-xs font-bold"
+                        >
+                          {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                          Unban
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </section>
         )}
       </div>
@@ -881,8 +1008,18 @@ export default function ClassDetail({ classId }: { classId: string }) {
         <>
           {editOpen && <ClassFormDialog open onOpenChange={setEditOpen} learnClass={learnClass} />}
           <ClassJoinLinkDialog open={joinLinkOpen} onOpenChange={setJoinLinkOpen} learnClass={learnClass} />
-          <ClassUploadDialog open={uploadOpen} onOpenChange={setUploadOpen} classId={classId} />
-          <ClassNewNoteDialog open={noteOpen} onOpenChange={setNoteOpen} classId={classId} />
+          <ClassUploadDialog
+            open={uploadOpen}
+            onOpenChange={setUploadOpen}
+            classId={classId}
+            woodTone={learnClass.shelfWoodTone}
+          />
+          <ClassNewNoteDialog
+            open={noteOpen}
+            onOpenChange={setNoteOpen}
+            classId={classId}
+            woodTone={learnClass.shelfWoodTone}
+          />
           <CopyFromLibraryDialog open={copyOpen} onOpenChange={setCopyOpen} classId={classId} />
           {renameDocTarget && (
             <ClassRenameDocumentDialog
@@ -898,6 +1035,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
               open
               onOpenChange={(open) => !open && setCustomizeDocTarget(null)}
               document={customizeDocTarget}
+              woodTone={learnClass.shelfWoodTone}
               pending={updateClassDoc.isPending}
               onSave={saveClassCover}
             />
@@ -926,16 +1064,67 @@ export default function ClassDetail({ classId }: { classId: string }) {
           <ConfirmDeleteDialog
             open={removeMemberTarget !== null}
             onOpenChange={(open) => !open && setRemoveMemberTarget(null)}
-            title="Remove member?"
+            title="Kick member?"
             description={
               removeMemberTarget
-                ? `@${removeMemberTarget.user.username} will be removed from ${learnClass.name} and its class chat.`
+                ? `@${removeMemberTarget.user.username} will be kicked from ${learnClass.name} and its class chat. They can rejoin later if invited or given a join link.`
                 : ""
             }
             confirmLabel="Remove"
             pending={removeMember.isPending}
             onConfirm={() => void handleRemoveMember()}
           />
+          <Dialog
+            open={banMemberTarget !== null}
+            onOpenChange={(open) => {
+              if (!open) {
+                setBanMemberTarget(null);
+                setBanReason("");
+              }
+            }}
+          >
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle>Ban @{banMemberTarget?.user.username}?</DialogTitle>
+                <DialogDescription>
+                  They will be removed from {learnClass.name} and its class chat, and blocked from rejoining by link or
+                  invite until you unban them.
+                </DialogDescription>
+              </DialogHeader>
+              <form onSubmit={(e) => void handleBanMember(e)} className="space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="ban-member-reason">Reason (optional)</Label>
+                    <FieldCounter count={banReason.length} max={LEARN_CLASS_BAN_REASON_MAX_LENGTH} />
+                  </div>
+                  <Textarea
+                    id="ban-member-reason"
+                    rows={3}
+                    value={banReason}
+                    onChange={(e) => setBanReason(e.target.value)}
+                    maxLength={LEARN_CLASS_BAN_REASON_MAX_LENGTH}
+                    placeholder="Why are you banning this member?"
+                  />
+                </div>
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setBanMemberTarget(null);
+                      setBanReason("");
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="destructive" disabled={banMember.isPending} className="font-bold">
+                    {banMember.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                    Ban member
+                  </Button>
+                </DialogFooter>
+              </form>
+            </DialogContent>
+          </Dialog>
           <ConfirmDeleteDialog
             open={deleteClassOpen}
             onOpenChange={setDeleteClassOpen}

@@ -223,8 +223,8 @@ export const createUserWithPassword = async (
 
     try {
       const result = await pool.query<{ id: string; role: UserRole }>(
-        `INSERT INTO users (email, username, display_name, password_hash, password_changed_at)
-         VALUES ($1, $2, $3, $4, now())
+        `INSERT INTO users (email, username, display_name, password_hash, password_changed_at, last_login_at)
+         VALUES ($1, $2, $3, $4, now(), now())
          RETURNING id, role`,
         [email, username, displayName, passwordHash],
       );

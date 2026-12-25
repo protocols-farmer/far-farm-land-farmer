@@ -12,19 +12,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import toast from "react-hot-toast";
 import {
   ArrowLeft,
-  Download,
-  GraduationCap,
-  Library,
   Loader2,
   MoreVertical,
-  NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
-  Pencil,
-  Share2,
-  Sparkles,
-  Trash2,
-  Volume2,
 } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
@@ -57,7 +48,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import DocumentContent from "./DocumentContent";
-import { KIND_ICONS } from "./LearnLibrary";
 import { ConfirmDeleteDialog, MoveDialog, RenameDialog, ShareDialog } from "./LearnDialogs";
 import AiTutorPanel from "./AiTutorPanel";
 import { DictateButton, DocumentListenBar } from "./LearnAudioControls";
@@ -94,10 +84,9 @@ function ClassShelfBooks({ document }: { document: LearnDocument }) {
       <div className="border-b p-3">
         <Link
           href={`/learn/classes/${classId}`}
-          className="flex items-center gap-2 text-xs font-bold text-foreground transition-colors hover:text-primary"
+          className="block truncate text-xs font-bold text-foreground transition-colors hover:text-primary"
         >
-          <GraduationCap className="h-4 w-4 shrink-0 text-primary" />
-          <span className="truncate">{document.className ?? document.shelfName}</span>
+          {document.className ?? document.shelfName}
         </Link>
       </div>
       <nav className="min-h-0 flex-1 overflow-y-auto p-2" aria-label="Class materials">
@@ -106,7 +95,6 @@ function ClassShelfBooks({ document }: { document: LearnDocument }) {
           <p className="px-3 py-2 text-xs text-muted-foreground">No materials in this class yet.</p>
         )}
         {books.map((book) => {
-          const Icon = KIND_ICONS[book.kind];
           const active = book.id === document.id;
           return (
             <Link
@@ -118,7 +106,6 @@ function ClassShelfBooks({ document }: { document: LearnDocument }) {
               )}
               aria-current={active ? "page" : undefined}
             >
-              <Icon className="h-4 w-4 shrink-0" />
               <span className="truncate" title={book.title}>
                 {book.title}
               </span>
@@ -157,7 +144,6 @@ function ShelfBooks({ document }: { document: LearnDocument }) {
         {isLoading && Array.from({ length: 5 }).map((_, index) => <Skeleton key={index} className="mx-2 my-2 h-5" />)}
         {!isLoading && books.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">This shelf is empty.</p>}
         {books.map((book) => {
-          const Icon = KIND_ICONS[book.kind];
           const active = book.id === document.id;
           return (
             <Link
@@ -169,7 +155,6 @@ function ShelfBooks({ document }: { document: LearnDocument }) {
               )}
               aria-current={active ? "page" : undefined}
             >
-              <Icon className="h-4 w-4 shrink-0" />
               <span className="truncate" title={book.title}>
                 {book.title}
               </span>
@@ -201,7 +186,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [editorSeed, setEditorSeed] = useState<{ version: number; html: string } | null>(null);
   const [listenOpen, setListenOpen] = useState(false);
-  const [dialog, setDialog] = useState<"rename" | "move" | "share" | "delete" | null>(null);
+  const [dialog, setDialog] = useState<"rename" | "move" | "share" | "delete" | "discard" | null>(null);
 
   const updateDocument = useUpdateDocument();
   const deleteDocument = useDeleteDocument();
@@ -216,17 +201,18 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
   }
   if (isError || !document) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <h1 className="text-xl font-bold">We couldn&apos;t open this document</h1>
-        <p className="text-sm text-muted-foreground">{getErrorMessage(error, "It may have been deleted.")}</p>
-        <Button asChild variant="outline" className="font-bold">
-          <Link href="/learn">Back to your library</Link>
-        </Button>
+      <div className="flex flex-1 items-center justify-center p-8">
+        <div className="flex w-full max-w-md flex-col items-start gap-3 border bg-card p-6 text-left">
+          <h1 className="text-xl font-bold">We couldn&apos;t open this document</h1>
+          <p className="text-sm text-muted-foreground">{getErrorMessage(error, "It may have been deleted.")}</p>
+          <Button asChild variant="outline" className="font-bold">
+            <Link href="/learn">Back to your library</Link>
+          </Button>
+        </div>
       </div>
     );
   }
 
-  const Icon = KIND_ICONS[document.kind];
   const filePath = `/learn/documents/${document.id}/file`;
   const isNote = document.kind === "note";
   const isPdf = document.kind === "pdf";
@@ -268,7 +254,10 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
   };
 
   const cancelEditing = () => {
-    if (draft !== null && draft !== document.bodyHtml && !window.confirm("Leave without saving your changes?")) return;
+    if (draft !== null && draft !== document.bodyHtml) {
+      setDialog("discard");
+      return;
+    }
     setEditing(false);
     setDraft(null);
   };
@@ -321,9 +310,6 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
           >
             {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
           </Button>
-          <span className="hidden h-8 w-8 shrink-0 items-center justify-center bg-primary/15 text-primary sm:flex">
-            <Icon className="h-4 w-4" />
-          </span>
           <div className="min-w-36 flex-1">
             <h1 className="truncate text-sm font-bold md:text-base" title={document.title}>
               {document.title}
@@ -347,8 +333,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
                 className="shrink-0 font-bold"
                 aria-label="Listen"
               >
-                <Volume2 className="h-3.5 w-3.5 sm:mr-2" />
-                <span className="hidden sm:inline">Listen</span>
+                Listen
               </Button>
               <Button
                 size="sm"
@@ -357,8 +342,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
                 className="relative shrink-0 font-bold"
                 aria-label="AI tutor"
               >
-                <Sparkles className="h-3.5 w-3.5 sm:mr-2" />
-                <span className="hidden sm:inline">AI tutor</span>
+                AI tutor
                 {selection && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 bg-primary" aria-hidden />}
               </Button>
             </>
@@ -388,7 +372,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
             <div className="flex shrink-0 items-center gap-1">
               {isNote ? (
                 <Button size="sm" variant="outline" onClick={() => setEditing(true)} className="font-bold">
-                  <Pencil className="mr-2 h-3.5 w-3.5" /> Edit
+                  Edit
                 </Button>
               ) : (
                 <Button
@@ -398,17 +382,16 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
                   disabled={editableCopy.isPending}
                   className="hidden font-bold sm:inline-flex"
                 >
-                  {editableCopy.isPending ? (
-                    <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <NotebookPen className="mr-2 h-3.5 w-3.5" />
-                  )}
+                  {editableCopy.isPending && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
                   Make editable
                 </Button>
               )}
               {!isClassDoc && (
                 <Button size="sm" variant="ghost" onClick={() => setDialog("share")} className="hidden font-bold sm:inline-flex">
-                  <Share2 className="mr-2 h-3.5 w-3.5" /> Share
+                  Share
+                  {document.shareToken && document.sharesCount > 0 && (
+                    <span className="ml-1 text-xs text-muted-foreground tabular-nums">({document.sharesCount})</span>
+                  )}
                 </Button>
               )}
               <DropdownMenu>
@@ -418,34 +401,30 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setDialog("rename")}>
-                    <Pencil className="mr-2 h-4 w-4" /> Rename
-                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setDialog("rename")}>Rename</DropdownMenuItem>
                   {!isClassDoc && (
-                    <DropdownMenuItem onClick={() => setDialog("move")}>
-                      <Library className="mr-2 h-4 w-4" /> Move to shelf
-                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setDialog("move")}>Move to shelf</DropdownMenuItem>
                   )}
                   {!isClassDoc && (
                     <DropdownMenuItem onClick={() => setDialog("share")} className="sm:hidden">
-                      <Share2 className="mr-2 h-4 w-4" /> Share
+                      Share
                     </DropdownMenuItem>
                   )}
                   {!isNote && (
                     <DropdownMenuItem onClick={() => void makeCopy()} className="sm:hidden">
-                      <NotebookPen className="mr-2 h-4 w-4" /> Make an editable copy
+                      Make an editable copy
                     </DropdownMenuItem>
                   )}
                   {document.hasFile && (
                     <DropdownMenuItem asChild>
                       <a href={learnFileUrl(filePath)} download>
-                        <Download className="mr-2 h-4 w-4" /> Download the original
+                        Download the original
                       </a>
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => setDialog("delete")} className="text-destructive focus:text-destructive">
-                    <Trash2 className="mr-2 h-4 w-4" /> Delete
+                    Delete
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -454,8 +433,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
             document.hasFile && (
               <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
                 <a href={learnFileUrl(filePath)} download>
-                  <Download className="h-3.5 w-3.5 sm:mr-2" />
-                  <span className="hidden sm:inline">Download</span>
+                  Download
                 </a>
               </Button>
             )
@@ -536,7 +514,13 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
         <ShareDialog
           open
           onOpenChange={(open) => !open && setDialog(null)}
-          target={{ kind: "document", id: document.id, name: document.title, shareToken: document.shareToken }}
+          target={{
+            kind: "document",
+            id: document.id,
+            name: document.title,
+            shareToken: document.shareToken,
+            sharesCount: document.sharesCount,
+          }}
         />
       )}
       <ConfirmDeleteDialog
@@ -547,6 +531,19 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
         confirmLabel="Delete"
         pending={deleteDocument.isPending}
         onConfirm={() => void remove()}
+      />
+      <ConfirmDeleteDialog
+        open={dialog === "discard"}
+        onOpenChange={(open) => !open && setDialog(null)}
+        title="Leave without saving?"
+        description="Your unsaved changes to this note will be lost."
+        confirmLabel="Discard changes"
+        pending={false}
+        onConfirm={() => {
+          setEditing(false);
+          setDraft(null);
+          setDialog(null);
+        }}
       />
     </div>
   );

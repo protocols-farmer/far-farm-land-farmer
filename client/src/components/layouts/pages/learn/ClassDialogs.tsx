@@ -7,12 +7,11 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { useForm, type Resolver } from "react-hook-form";
+import { useForm, useWatch, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
 import { useDropzone, type FileRejection } from "react-dropzone";
 import toast from "react-hot-toast";
-import { Check, Copy, FileUp, Library, Loader2, RefreshCw, Search, X } from "lucide-react";
+import { Check, Loader2, Search, X } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
 import { useDebounce } from "@/hooks/useDebounce";
@@ -34,12 +33,21 @@ import {
   LEARN_FILE_MAX_BYTES,
   LEARN_KIND_LABELS,
   LEARN_UPLOAD_ACCEPT,
+  type LearnBookCoverColor,
+  type LearnBookCoverStyle,
   type LearnClass,
   type LearnDocumentSummary,
   type LearnShelfDecoration,
   type LearnShelfWoodTone,
 } from "@/lib/features/learn/learnTypes";
-import { ShelfDecorationPicker, ShelfWoodPicker } from "./BookshelfView";
+import {
+  classFormSchema,
+  documentTitleSchema,
+  type ClassFormValues,
+  type DocumentTitleFormValues,
+} from "@/lib/features/learn/learnSchema";
+import FieldCounter from "@/components/shared/FieldCounter";
+import { BookCoverPicker, ShelfDecorationPicker, ShelfWoodPicker } from "./bookshelf";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -57,25 +65,8 @@ import {
 } from "@/components/ui/dialog";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { cn } from "@/lib/utils";
-import { KIND_ICONS } from "./LearnLibrary";
 
 // ================================================================ create / edit class
-
-const classSchema = z.object({
-  name: z
-    .string()
-    .trim()
-    .min(1, "Please name the class.")
-    .max(LEARN_CLASS_NAME_MAX_LENGTH, `A class name can be at most ${LEARN_CLASS_NAME_MAX_LENGTH} characters.`),
-  description: z
-    .string()
-    .trim()
-    .max(
-      LEARN_CLASS_DESCRIPTION_MAX_LENGTH,
-      `The description can be at most ${LEARN_CLASS_DESCRIPTION_MAX_LENGTH} characters.`,
-    ),
-});
-type ClassFormValues = z.infer<typeof classSchema>;
 
 export function ClassFormDialog({
   open,
@@ -94,9 +85,11 @@ export function ClassFormDialog({
   const [shelfWoodTone, setShelfWoodTone] = useState<LearnShelfWoodTone>(learnClass?.shelfWoodTone ?? "walnut");
   const [shelfDecoration, setShelfDecoration] = useState<LearnShelfDecoration>(learnClass?.shelfDecoration ?? "none");
   const form = useForm<ClassFormValues>({
-    resolver: zodResolver(classSchema) as Resolver<ClassFormValues>,
+    resolver: zodResolver(classFormSchema) as Resolver<ClassFormValues>,
     values: { name: learnClass?.name ?? "", description: learnClass?.description ?? "" },
   });
+  const nameVal = useWatch({ control: form.control, name: "name" }) ?? "";
+  const descriptionVal = useWatch({ control: form.control, name: "description" }) ?? "";
   const saving = createClass.isPending || updateClass.isPending;
 
   const onSubmit = async (values: ClassFormValues) => {
@@ -142,7 +135,10 @@ export function ClassFormDialog({
               name="name"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Name</FormLabel>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormLabel>Name</FormLabel>
+                    <FieldCounter count={nameVal.length} max={LEARN_CLASS_NAME_MAX_LENGTH} />
+                  </div>
                   <FormControl>
                     <Input
                       {...field}
@@ -160,7 +156,10 @@ export function ClassFormDialog({
               name="description"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Description (optional)</FormLabel>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormLabel>Description (optional)</FormLabel>
+                    <FieldCounter count={descriptionVal.length} max={LEARN_CLASS_DESCRIPTION_MAX_LENGTH} />
+                  </div>
                   <FormControl>
                     <Textarea
                       {...field}
@@ -316,13 +315,12 @@ export function ClassJoinLinkDialog({
 
           {learnClass.joinToken && (
             <div className="space-y-2">
-              <Label htmlFor="class-join-url" className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+              <Label htmlFor="class-join-url" className="text-xs font-semibold text-muted-foreground">
                 Invite link
               </Label>
               <div className="flex gap-2">
                 <Input id="class-join-url" value={linkUrl} readOnly className="font-mono text-xs" />
                 <Button type="button" variant="outline" onClick={() => void copyLink()} className="shrink-0 font-bold">
-                  {copied ? <Check className="mr-1.5 h-4 w-4 text-primary" /> : <Copy className="mr-1.5 h-4 w-4" />}
                   {copied ? "Copied" : "Copy"}
                 </Button>
               </div>
@@ -334,7 +332,6 @@ export function ClassJoinLinkDialog({
                 disabled={updateLink.isPending}
                 className="h-8 px-2 text-xs text-muted-foreground"
               >
-                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                 Replace link (stops the old one)
               </Button>
             </div>
@@ -355,18 +352,35 @@ export function ClassJoinLinkDialog({
 
 type QueuedFile = { file: File; status: "waiting" | "uploading" | "done" | "failed"; error?: string };
 
+const previewKindForClassFile = (fileName: string): string => {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".pdf")) return "PDF";
+  if (lower.endsWith(".docx")) return "Word";
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "Markdown";
+  if (lower.endsWith(".txt")) return "Text";
+  return "File";
+};
+
 export function ClassUploadDialog({
   open,
   onOpenChange,
   classId,
+  woodTone = "walnut",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   classId: string;
+  woodTone?: LearnShelfWoodTone;
 }) {
   const uploadDocument = useUploadClassDocument();
+  const [coverStyle, setCoverStyle] = useState<LearnBookCoverStyle>("realistic");
+  const [coverColor, setCoverColor] = useState<LearnBookCoverColor>("burgundy");
   const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [uploading, setUploading] = useState(false);
+
+  const firstFile = queue[0]?.file;
+  const previewTitle = firstFile ? firstFile.name.replace(/\.[^.]+$/, "") : "Class document";
+  const previewKind = firstFile ? previewKindForClassFile(firstFile.name) : "PDF";
 
   const onDrop = (accepted: File[], rejected: FileRejection[]) => {
     for (const bad of rejected) {
@@ -402,7 +416,7 @@ export function ClassUploadDialog({
       next[index] = { ...item, status: "uploading", error: undefined };
       setQueue([...next]);
       try {
-        await uploadDocument.mutateAsync({ classId, file: item.file });
+        await uploadDocument.mutateAsync({ classId, file: item.file, coverStyle, coverColor });
         next[index] = { ...item, status: "done" };
         succeeded++;
       } catch (error) {
@@ -427,7 +441,7 @@ export function ClassUploadDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Add files to class</DialogTitle>
           <DialogDescription>
@@ -438,19 +452,18 @@ export function ClassUploadDialog({
         <div
           {...getRootProps()}
           className={cn(
-            "flex cursor-pointer flex-col items-center justify-center gap-2 border border-dashed p-8 text-center transition-colors",
+            "flex cursor-pointer flex-col items-start gap-1 border border-dashed p-5 text-left transition-colors",
             isDragActive ? "border-primary bg-primary/5" : "border-border hover:border-primary/60",
             uploading && "pointer-events-none opacity-60",
           )}
         >
           <input {...getInputProps()} />
-          <FileUp className="h-6 w-6 text-primary" />
           <p className="text-sm font-semibold">Drop files here, or click to pick</p>
           <p className="text-xs text-muted-foreground">PDF, DOCX, TXT, MD · up to 25 MB</p>
         </div>
 
         {queue.length > 0 && (
-          <ul className="max-h-48 space-y-2 overflow-y-auto">
+          <ul className="max-h-40 space-y-2 overflow-y-auto">
             {queue.map((item, index) => (
               <li key={`${item.file.name}-${index}`} className="flex items-center gap-2 border px-3 py-2 text-xs">
                 <div className="min-w-0 flex-1">
@@ -483,6 +496,17 @@ export function ClassUploadDialog({
           </ul>
         )}
 
+        <BookCoverPicker
+          coverStyle={coverStyle}
+          coverColor={coverColor}
+          onStyleChange={setCoverStyle}
+          onColorChange={setCoverColor}
+          previewTitle={previewTitle}
+          previewKindLabel={previewKind}
+          woodTone={woodTone}
+          disabled={uploading}
+        />
+
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => handleClose(false)} disabled={uploading}>
             Cancel
@@ -504,34 +528,36 @@ export function ClassUploadDialog({
 
 // ================================================================ new class note
 
-const noteSchema = z.object({
-  title: z
-    .string()
-    .trim()
-    .min(1, "Please give the note a title.")
-    .max(LEARN_DOCUMENT_TITLE_MAX_LENGTH, `A title can be at most ${LEARN_DOCUMENT_TITLE_MAX_LENGTH} characters.`),
-});
-type NoteFormValues = z.infer<typeof noteSchema>;
-
 export function ClassNewNoteDialog({
   open,
   onOpenChange,
   classId,
+  woodTone = "walnut",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   classId: string;
+  woodTone?: LearnShelfWoodTone;
 }) {
   const router = useRouter();
   const createNote = useCreateClassNote();
-  const form = useForm<NoteFormValues>({
-    resolver: zodResolver(noteSchema) as Resolver<NoteFormValues>,
+  const [coverStyle, setCoverStyle] = useState<LearnBookCoverStyle>("realistic");
+  const [coverColor, setCoverColor] = useState<LearnBookCoverColor>("burgundy");
+  const form = useForm<DocumentTitleFormValues>({
+    resolver: zodResolver(documentTitleSchema) as Resolver<DocumentTitleFormValues>,
     defaultValues: { title: "" },
   });
+  const titleVal = useWatch({ control: form.control, name: "title" }) ?? "";
 
-  const onSubmit = async (values: NoteFormValues) => {
+  const onSubmit = async (values: DocumentTitleFormValues) => {
     try {
-      const result = await createNote.mutateAsync({ classId, title: values.title, html: "" });
+      const result = await createNote.mutateAsync({
+        classId,
+        title: values.title,
+        html: "",
+        coverStyle,
+        coverColor,
+      });
       toast.success("Note created.");
       onOpenChange(false);
       form.reset();
@@ -543,7 +569,7 @@ export function ClassNewNoteDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>New class note</DialogTitle>
           <DialogDescription>
@@ -557,7 +583,10 @@ export function ClassNewNoteDialog({
               name="title"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Title</FormLabel>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormLabel>Title</FormLabel>
+                    <FieldCounter count={titleVal.length} max={LEARN_DOCUMENT_TITLE_MAX_LENGTH} />
+                  </div>
                   <FormControl>
                     <Input
                       {...field}
@@ -570,13 +599,23 @@ export function ClassNewNoteDialog({
                 </FormItem>
               )}
             />
+            <BookCoverPicker
+              coverStyle={coverStyle}
+              coverColor={coverColor}
+              onStyleChange={setCoverStyle}
+              onColorChange={setCoverColor}
+              previewTitle={titleVal || "Week 1 syllabus"}
+              previewKindLabel="Note"
+              woodTone={woodTone}
+              disabled={createNote.isPending}
+            />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
               <Button type="submit" disabled={createNote.isPending} className="font-bold">
                 {createNote.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Create & write
+                Create &amp; write
               </Button>
             </DialogFooter>
           </form>
@@ -641,22 +680,17 @@ export function CopyFromLibraryDialog({
         <div className="max-h-72 space-y-2 overflow-y-auto">
           {isLoading && Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}
           {!isLoading && documents.length === 0 && (
-            <div className="flex flex-col items-center gap-2 border border-dashed p-8 text-center">
-              <Library className="h-5 w-5 text-muted-foreground" />
+            <div className="flex flex-col items-start gap-2 border border-dashed p-6 text-left">
               <p className="text-xs text-muted-foreground">
                 {q ? "No documents match your search." : "Your personal library is empty."}
               </p>
             </div>
           )}
           {documents.map((doc) => {
-            const Icon = KIND_ICONS[doc.kind];
             const isCopying = copyingId === doc.id;
             const isCopied = copiedIds.includes(doc.id);
             return (
               <div key={doc.id} className="flex items-center gap-3 border bg-card p-3">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center bg-primary/15 text-primary">
-                  <Icon className="h-4 w-4" />
-                </span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold" title={doc.title}>
                     {doc.title}
@@ -698,15 +732,6 @@ export function CopyFromLibraryDialog({
 
 // ================================================================ rename class document
 
-const renameSchema = z.object({
-  title: z
-    .string()
-    .trim()
-    .min(1, "Please give it a title.")
-    .max(LEARN_DOCUMENT_TITLE_MAX_LENGTH, `A title can be at most ${LEARN_DOCUMENT_TITLE_MAX_LENGTH} characters.`),
-});
-type RenameFormValues = z.infer<typeof renameSchema>;
-
 export function ClassRenameDocumentDialog({
   open,
   onOpenChange,
@@ -719,12 +744,13 @@ export function ClassRenameDocumentDialog({
   document: LearnDocumentSummary;
 }) {
   const updateDoc = useUpdateClassDocument();
-  const form = useForm<RenameFormValues>({
-    resolver: zodResolver(renameSchema) as Resolver<RenameFormValues>,
+  const form = useForm<DocumentTitleFormValues>({
+    resolver: zodResolver(documentTitleSchema) as Resolver<DocumentTitleFormValues>,
     values: { title: document.title },
   });
+  const titleVal = useWatch({ control: form.control, name: "title" }) ?? "";
 
-  const onSubmit = async (values: RenameFormValues) => {
+  const onSubmit = async (values: DocumentTitleFormValues) => {
     try {
       await updateDoc.mutateAsync({ classId, documentId: document.id, title: values.title });
       toast.success("Renamed.");
@@ -747,7 +773,10 @@ export function ClassRenameDocumentDialog({
               name="title"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Title</FormLabel>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormLabel>Title</FormLabel>
+                    <FieldCounter count={titleVal.length} max={LEARN_DOCUMENT_TITLE_MAX_LENGTH} />
+                  </div>
                   <FormControl>
                     <Input {...field} maxLength={LEARN_DOCUMENT_TITLE_MAX_LENGTH} autoFocus />
                   </FormControl>

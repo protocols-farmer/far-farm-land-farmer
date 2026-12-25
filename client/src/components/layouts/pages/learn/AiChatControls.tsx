@@ -7,21 +7,28 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useForm, useWatch, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import toast from "react-hot-toast";
-import { BookPlus, KeyRound, Loader2, MoreVertical, Pencil, Search, Trash2 } from "lucide-react";
+import { Loader2, MoreVertical, Search } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
 import { useDocuments } from "@/lib/features/learn/learnQueries";
 import { useAiSettings, useDeleteAiChat, useUpdateAiChat } from "@/lib/features/learn/learnAiQueries";
 import {
+  LEARN_AI_CHAT_TITLE_MAX_LENGTH,
   LEARN_AI_CONTEXT_DOCUMENTS_MAX,
   LEARN_AI_PROVIDER_LABELS,
+  LEARN_KIND_LABELS,
   type LearnAiChat,
   type LearnAiProvider,
 } from "@/lib/features/learn/learnTypes";
+import { aiChatTitleSchema, type AiChatTitleFormValues } from "@/lib/features/learn/learnSchema";
+import FieldCounter from "@/components/shared/FieldCounter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import {
   Select,
   SelectContent,
@@ -47,7 +54,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { KIND_ICONS } from "./LearnLibrary";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
 
 // ---------------------------------------------------------------- a chat's model
@@ -93,14 +99,14 @@ export function AiModelPicker({ chat, className }: { chat: LearnAiChat; classNam
       <SelectContent align="end">
         {withKeys.map((item) => (
           <SelectGroup key={item}>
-            <SelectLabel className="text-[11px] font-bold uppercase tracking-wider text-primary">
+            <SelectLabel className="text-xs font-bold text-primary">
               {LEARN_AI_PROVIDER_LABELS[item]}
             </SelectLabel>
             {settings.providers[item].models.map((option) => (
               <SelectItem key={option.id} value={`${item}:${option.id}`} className="text-xs">
                 {option.label}
                 {option.isDefault && (
-                  <span className="ml-1.5 bg-primary/15 px-1 py-px text-[10px] font-bold uppercase text-primary">Default</span>
+                  <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">Default</span>
                 )}
               </SelectItem>
             ))}
@@ -116,7 +122,6 @@ export function AiNeedsKey({ compact = false }: { compact?: boolean }) {
   if (compact) {
     return (
       <div className="flex items-center gap-2 border-b bg-primary/5 px-3 py-2 text-xs" data-testid="ai-needs-key">
-        <KeyRound className="h-4 w-4 shrink-0 text-primary" />
         <p className="min-w-0 flex-1 text-muted-foreground">Add your Gemini or Claude key to ask questions.</p>
         <Button asChild size="sm" variant="outline" className="h-7 shrink-0 text-xs font-bold">
           <Link href="/learn/settings">Add a key</Link>
@@ -125,8 +130,7 @@ export function AiNeedsKey({ compact = false }: { compact?: boolean }) {
     );
   }
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center" data-testid="ai-needs-key">
-      <KeyRound className="h-8 w-8 text-primary" />
+    <div className="flex flex-1 flex-col items-start justify-center gap-3 p-6 text-left" data-testid="ai-needs-key">
       <div className="max-w-sm space-y-1">
         <p className="text-sm font-bold">Add your AI key</p>
         <p className="text-xs text-muted-foreground">
@@ -163,11 +167,10 @@ export function AiChatMenu({ chat, onDeleted }: { chat: LearnAiChat; onDeleted: 
       <Button
         variant="ghost"
         size="sm"
-        className="h-8 shrink-0 gap-1.5 px-2 text-xs font-bold"
+        className="h-8 shrink-0 px-2 text-xs font-bold tabular-nums"
         onClick={() => setDialog("documents")}
         title="Other documents this chat reads"
       >
-        <BookPlus className="h-3.5 w-3.5" />
         <span>
           {chat.contextDocuments.length}/{LEARN_AI_CONTEXT_DOCUMENTS_MAX}
         </span>
@@ -180,15 +183,11 @@ export function AiChatMenu({ chat, onDeleted }: { chat: LearnAiChat; onDeleted: 
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onClick={() => setDialog("rename")}>
-            <Pencil className="mr-2 h-4 w-4" /> Rename chat
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => setDialog("documents")}>
-            <BookPlus className="mr-2 h-4 w-4" /> Documents it reads
-          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => setDialog("rename")}>Rename chat</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => setDialog("documents")}>Documents it reads</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => setDialog("delete")} className="text-destructive focus:text-destructive">
-            <Trash2 className="mr-2 h-4 w-4" /> Delete chat
+            Delete chat
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -210,13 +209,15 @@ export function AiChatMenu({ chat, onDeleted }: { chat: LearnAiChat; onDeleted: 
 
 function RenameChatDialog({ chat, onClose }: { chat: LearnAiChat; onClose: () => void }) {
   const update = useUpdateAiChat();
-  const [title, setTitle] = useState(chat.title);
+  const form = useForm<AiChatTitleFormValues>({
+    resolver: zodResolver(aiChatTitleSchema) as Resolver<AiChatTitleFormValues>,
+    values: { title: chat.title },
+  });
+  const titleVal = useWatch({ control: form.control, name: "title" }) ?? "";
 
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!title.trim()) return;
+  const onSubmit = async (values: AiChatTitleFormValues) => {
     try {
-      await update.mutateAsync({ chatId: chat.id, title: title.trim() });
+      await update.mutateAsync({ chatId: chat.id, title: values.title });
       toast.success("Chat renamed.");
       onClose();
     } catch (error) {
@@ -231,18 +232,40 @@ function RenameChatDialog({ chat, onClose }: { chat: LearnAiChat; onClose: () =>
           <DialogTitle>Rename chat</DialogTitle>
           <DialogDescription>A name helps you find this chat again.</DialogDescription>
         </DialogHeader>
-        <form onSubmit={submit} className="space-y-4">
-          <Input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={100} aria-label="Chat name" autoFocus />
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={update.isPending || !title.trim()} className="font-bold">
-              {update.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Save
-            </Button>
-          </DialogFooter>
-        </form>
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <FormField
+              control={form.control}
+              name="title"
+              render={({ field }) => (
+                <FormItem>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormLabel>Chat name</FormLabel>
+                    <FieldCounter count={titleVal.length} max={LEARN_AI_CHAT_TITLE_MAX_LENGTH} />
+                  </div>
+                  <FormControl>
+                    <Input
+                      {...field}
+                      maxLength={LEARN_AI_CHAT_TITLE_MAX_LENGTH}
+                      aria-label="Chat name"
+                      autoFocus
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={update.isPending || !titleVal.trim()} className="font-bold">
+                {update.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Save
+              </Button>
+            </DialogFooter>
+          </form>
+        </Form>
       </DialogContent>
     </Dialog>
   );
@@ -302,10 +325,9 @@ function ContextDocumentsDialog({ chat, onClose }: { chat: LearnAiChat; onClose:
             </li>
           )}
           {!isLoading && shown.length === 0 && (
-            <li className="px-3 py-6 text-center text-sm text-muted-foreground">No documents found.</li>
+            <li className="px-3 py-4 text-left text-sm text-muted-foreground">No documents found.</li>
           )}
           {shown.map((document) => {
-            const Icon = KIND_ICONS[document.kind];
             const checked = chosen.includes(document.id);
             const disabled = !checked && full;
             return (
@@ -317,8 +339,8 @@ function ContextDocumentsDialog({ chat, onClose }: { chat: LearnAiChat; onClose:
                   )}
                 >
                   <Checkbox checked={checked} disabled={disabled} onCheckedChange={() => toggle(document.id)} />
-                  <Icon className="h-4 w-4 shrink-0 text-primary" />
                   <span className="min-w-0 flex-1 truncate">{document.title}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{LEARN_KIND_LABELS[document.kind]}</span>
                 </label>
               </li>
             );
