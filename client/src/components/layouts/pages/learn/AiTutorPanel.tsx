@@ -8,7 +8,7 @@
 
 import { useState } from "react";
 import toast from "react-hot-toast";
-import { Loader2, MessageSquarePlus, Plus, Sparkles, X } from "lucide-react";
+import { Loader2, Plus, X } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
 import { useAiChat, useAiChats, useAiSettings, useCreateAiChat } from "@/lib/features/learn/learnAiQueries";
@@ -51,9 +51,6 @@ export default function AiTutorPanel({
     <div className="flex h-full min-h-0 flex-col" data-testid="ai-tutor">
       <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center bg-primary/15 text-primary">
-            <Sparkles className="h-4 w-4" />
-          </span>
           <h2 className="text-sm font-bold">AI tutor</h2>
         </div>
         <div className="flex items-center gap-1">
@@ -72,8 +69,7 @@ export default function AiTutorPanel({
       ) : chatId === null && noKey ? (
         <AiNeedsKey />
       ) : chatId === null ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          <MessageSquarePlus className="h-8 w-8 text-primary" />
+        <div className="flex flex-1 flex-col items-start justify-center gap-3 p-6 text-left">
           <div className="space-y-1">
             <p className="text-sm font-bold">Ask about &ldquo;{documentTitle}&rdquo;</p>
             <p className="text-xs text-muted-foreground">

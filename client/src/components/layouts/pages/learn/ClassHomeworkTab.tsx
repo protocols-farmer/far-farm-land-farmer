@@ -7,32 +7,28 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useForm, useWatch, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { format } from "date-fns";
 import toast from "react-hot-toast";
-import {
-  AlertCircle,
-  Calendar,
-  CheckCircle2,
-  ClipboardList,
-  Clock,
-  Loader2,
-  Plus,
-  Timer,
-} from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
 import { useClassHomeworks, useCreateHomework } from "@/lib/features/learn/learnHomeworkQueries";
 import {
   formatLateDuration,
   LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS,
+  LEARN_HOMEWORK_TITLE_MAX_LENGTH,
   type LearnHomeworkSummary,
 } from "@/lib/features/learn/learnTypes";
+import { homeworkTitleFormSchema, type HomeworkTitleFormValues } from "@/lib/features/learn/learnSchema";
+import FieldCounter from "@/components/shared/FieldCounter";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import {
   Dialog,
   DialogContent,
@@ -119,43 +115,24 @@ function HomeworkCard({
         </span>
       </div>
 
-      <div className="flex items-start gap-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center bg-primary/15 text-primary">
-          <ClipboardList className="h-5 w-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <Link href={href} className="line-clamp-2 break-words text-base font-semibold hover:text-primary hover:underline">
-            <span className="absolute inset-0" aria-hidden />
-            {homework.title}
-          </Link>
-          {homework.instructions && (
-            <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{homework.instructions}</p>
-          )}
-        </div>
+      <div className="min-w-0">
+        <Link href={href} className="line-clamp-2 break-words text-base font-semibold hover:text-primary hover:underline">
+          <span className="absolute inset-0" aria-hidden />
+          {homework.title}
+        </Link>
+        {homework.instructions && (
+          <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{homework.instructions}</p>
+        )}
       </div>
 
       <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-muted-foreground">
-        {homework.dueAt && (
-          <span className="inline-flex items-center gap-1">
-            <Calendar className="h-3.5 w-3.5" />
-            Due {format(new Date(homework.dueAt), "MMM d, HH:mm")}
-          </span>
-        )}
+        {homework.dueAt && <span>Due {format(new Date(homework.dueAt), "MMM d, HH:mm")}</span>}
         {homework.closesAt && homework.closesAt !== homework.dueAt && (
-          <span className="inline-flex items-center gap-1">
-            <Clock className="h-3.5 w-3.5" />
-            Closes {format(new Date(homework.closesAt), "MMM d, HH:mm")}
-          </span>
+          <span>Closes {format(new Date(homework.closesAt), "MMM d, HH:mm")}</span>
         )}
-        {homework.timeLimitMinutes !== null && (
-          <span className="inline-flex items-center gap-1">
-            <Timer className="h-3.5 w-3.5" />
-            {homework.timeLimitMinutes} min timer
-          </span>
-        )}
+        {homework.timeLimitMinutes !== null && <span>{homework.timeLimitMinutes} min timer</span>}
         {isOwner && homework.status === "published" && (
-          <span className="ml-auto inline-flex items-center gap-1 font-medium">
-            <CheckCircle2 className="h-3.5 w-3.5 text-primary" />
+          <span className="ml-auto font-medium text-primary">
             {homework.gradedCount + homework.submittedCount + homework.appealedCount}/{homework.totalStudents} turned in
           </span>
         )}
@@ -169,19 +146,21 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
   const { data, isLoading, isError, refetch } = useClassHomeworks(classId);
   const createHomework = useCreateHomework();
   const [newOpen, setNewOpen] = useState(false);
-  const [newTitle, setNewTitle] = useState("");
+
+  const form = useForm<HomeworkTitleFormValues>({
+    resolver: zodResolver(homeworkTitleFormSchema) as Resolver<HomeworkTitleFormValues>,
+    defaultValues: { title: "" },
+  });
+  const titleVal = useWatch({ control: form.control, name: "title" }) ?? "";
 
   const homeworks = data?.data.homeworks ?? [];
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = newTitle.trim();
-    if (!title) return;
+  const onSubmit = async (values: HomeworkTitleFormValues) => {
     try {
-      const res = await createHomework.mutateAsync({ classId, title });
+      const res = await createHomework.mutateAsync({ classId, title: values.title });
       toast.success("Draft created.");
       setNewOpen(false);
-      setNewTitle("");
+      form.reset();
       router.push(`/learn/classes/${classId}/homework/${res.data.homework.id}`);
     } catch (err) {
       toast.error(getErrorMessage(err, "We couldn't create the homework."));
@@ -196,7 +175,6 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
             Build homework as a draft, then publish when ready. Questions lock once published.
           </p>
           <Button size="sm" onClick={() => setNewOpen(true)} className="shrink-0 font-bold">
-            <Plus className="mr-1.5 h-3.5 w-3.5" />
             New homework
           </Button>
         </div>
@@ -213,16 +191,14 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
           ))}
         </div>
       ) : isError ? (
-        <div className="flex flex-col items-center gap-3 border border-dashed bg-muted/20 p-10 text-center">
-          <AlertCircle className="h-5 w-5 text-muted-foreground" />
+        <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/20 p-8 text-left">
           <p className="text-sm font-semibold">We couldn&apos;t load the homework list.</p>
-          <Button variant="outline" size="sm" onClick={() => void refetch()} className="font-bold">
+          <Button variant="outline" size="sm" onClick={() => void refetch()} className="mt-1 font-bold">
             Retry
           </Button>
         </div>
       ) : homeworks.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-3 border border-dashed bg-muted/15 p-12 text-center">
-          <ClipboardList className="h-6 w-6 text-muted-foreground" />
+        <div className="flex flex-col items-start gap-3 border border-dashed bg-muted/15 p-8 text-left">
           <div className="space-y-1">
             <p className="font-semibold">No homework yet</p>
             <p className="max-w-sm text-xs text-muted-foreground">
@@ -233,7 +209,6 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
           </div>
           {isOwner && (
             <Button size="sm" onClick={() => setNewOpen(true)} className="mt-1 font-bold">
-              <Plus className="mr-1.5 h-3.5 w-3.5" />
               Create homework
             </Button>
           )}
@@ -251,31 +226,44 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
           <DialogHeader>
             <DialogTitle>New homework draft</DialogTitle>
             <DialogDescription>
-              Start with a title — you&apos;ll add questions, deadlines, and an optional timer next before publishing.
+              Start with a title, then add questions, deadlines, and an optional timer before publishing.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={(e) => void handleCreate(e)} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="new-hw-title">Title</Label>
-              <Input
-                id="new-hw-title"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="e.g. Week 2 Soil Lab Quiz"
-                maxLength={150}
-                autoFocus
+          <Form {...form}>
+            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+              <FormField
+                control={form.control}
+                name="title"
+                render={({ field }) => (
+                  <FormItem>
+                    <div className="flex items-center justify-between gap-2">
+                      <FormLabel htmlFor="new-hw-title">Title</FormLabel>
+                      <FieldCounter count={titleVal.length} max={LEARN_HOMEWORK_TITLE_MAX_LENGTH} />
+                    </div>
+                    <FormControl>
+                      <Input
+                        id="new-hw-title"
+                        {...field}
+                        placeholder="e.g. Week 2 Soil Lab Quiz"
+                        maxLength={LEARN_HOMEWORK_TITLE_MAX_LENGTH}
+                        autoFocus
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
               />
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setNewOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={createHomework.isPending || !newTitle.trim()} className="font-bold">
-                {createHomework.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Create draft
-              </Button>
-            </DialogFooter>
-          </form>
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setNewOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={createHomework.isPending || !titleVal.trim()} className="font-bold">
+                  {createHomework.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Create draft
+                </Button>
+              </DialogFooter>
+            </form>
+          </Form>
         </DialogContent>
       </Dialog>
     </section>

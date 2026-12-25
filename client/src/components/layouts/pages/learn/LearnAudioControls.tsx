@@ -41,11 +41,14 @@ import {
   LEARN_AUDIO_ENGINE_LABELS,
   LEARN_DOCUMENT_TITLE_MAX_LENGTH,
   LEARN_STT_AUDIO_MAX_BYTES,
+  LEARN_STT_LANGUAGE_MAX_LENGTH,
   LEARN_TTS_TEXT_MAX_LENGTH,
   type LearnAudioEngine,
   type LearnDocument,
   type LearnShelf,
 } from "@/lib/features/learn/learnTypes";
+import { voiceNoteFormSchema } from "@/lib/features/learn/learnSchema";
+import FieldCounter from "@/components/shared/FieldCounter";
 import { useCreateNote } from "@/lib/features/learn/learnQueries";
 import { useCreateClassNote } from "@/lib/features/learn/learnClassesQueries";
 
@@ -244,10 +247,7 @@ export function DocumentListenBar({
       data-testid="document-listen-bar"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1.5 font-bold text-primary">
-          <Volume2 className="h-3.5 w-3.5" />
-          Listen
-        </span>
+        <span className="font-bold text-primary">Listen</span>
 
         {/* Engine picker (always shows both Browser Free & Gemini AI) */}
         <Select
@@ -341,46 +341,68 @@ export function DocumentListenBar({
           </SelectContent>
         </Select>
 
-        {/* Controls */}
-        <Button
-          type="button"
-          size="sm"
-          variant="default"
-          disabled={generating || loadingPage}
-          onClick={() => void handlePlay(pageNumber)}
-          className="h-7 px-2.5 text-xs font-bold"
-        >
-          {generating || loadingPage ? (
-            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Play className="mr-1 h-3.5 w-3.5" />
-          )}
-          {generating ? "Generating..." : engine === "gemini" ? "Generate & play" : "Play"}
-        </Button>
-
-        {engine === "browser" && browserState !== "idle" && (
+        {/* Controls: single Play/Pause toggle for Browser Free + Stop when active */}
+        {engine === "browser" ? (
           <>
             <Button
               type="button"
-              size="icon"
-              variant="outline"
-              className="h-7 w-7"
-              onClick={handlePauseResumeBrowser}
-              aria-label={browserState === "speaking" ? "Pause" : "Resume"}
+              size="sm"
+              variant="default"
+              disabled={loadingPage}
+              onClick={() => {
+                if (browserState === "idle") {
+                  void handlePlay(pageNumber);
+                } else {
+                  handlePauseResumeBrowser();
+                }
+              }}
+              className="h-7 px-2.5 text-xs font-bold"
+              aria-label={
+                browserState === "speaking"
+                  ? "Pause"
+                  : browserState === "paused"
+                    ? "Resume"
+                    : "Play"
+              }
             >
-              {browserState === "speaking" ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              {loadingPage ? (
+                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+              ) : browserState === "speaking" ? (
+                <Pause className="mr-1 h-3.5 w-3.5" />
+              ) : (
+                <Play className="mr-1 h-3.5 w-3.5" />
+              )}
+              {browserState === "speaking" ? "Pause" : browserState === "paused" ? "Resume" : "Play"}
             </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="outline"
-              className="h-7 w-7"
-              onClick={stopAll}
-              aria-label="Stop listening"
-            >
-              <Square className="h-3 w-3 fill-current" />
-            </Button>
+            {browserState !== "idle" && (
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="h-7 w-7"
+                onClick={stopAll}
+                aria-label="Stop listening"
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </Button>
+            )}
           </>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            disabled={generating || loadingPage}
+            onClick={() => void handlePlay(pageNumber)}
+            className="h-7 px-2.5 text-xs font-bold"
+          >
+            {generating || loadingPage ? (
+              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="mr-1 h-3.5 w-3.5" />
+            )}
+            {generating ? "Generating..." : "Generate & play"}
+          </Button>
         )}
       </div>
 
@@ -890,12 +912,13 @@ export function VoiceNoteDialog({
 
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanTitle = title.trim() || "Voice note";
-    const cleanTranscript = transcript.trim();
-    if (!cleanTranscript) {
-      toast.error("Record, upload audio, or type some text before saving.");
+    const parsed = voiceNoteFormSchema.safeParse({ title, language, transcript });
+    if (!parsed.success) {
+      toast.error(parsed.error.issues[0]?.message ?? "Please check your voice note fields.");
       return;
     }
+    const cleanTitle = parsed.data.title || "Voice note";
+    const cleanTranscript = parsed.data.transcript;
     const html = transcriptToNoteHtml(cleanTranscript);
     try {
       if (classId) {
@@ -1035,9 +1058,12 @@ export function VoiceNoteDialog({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <Label htmlFor="voice-note-title" className="text-xs">
-                Note title
-              </Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="voice-note-title" className="text-xs">
+                  Note title
+                </Label>
+                <FieldCounter count={title.length} max={LEARN_DOCUMENT_TITLE_MAX_LENGTH} />
+              </div>
               <Input
                 id="voice-note-title"
                 value={title}
@@ -1066,15 +1092,18 @@ export function VoiceNoteDialog({
               </div>
             ) : (
               <div className="space-y-1">
-                <Label htmlFor="voice-note-lang" className="text-xs">
-                  Language hint (optional)
-                </Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="voice-note-lang" className="text-xs">
+                    Language hint (optional)
+                  </Label>
+                  <FieldCounter count={language.length} max={LEARN_STT_LANGUAGE_MAX_LENGTH} />
+                </div>
                 <Input
                   id="voice-note-lang"
                   value={language}
                   onChange={(e) => setLanguage(e.target.value)}
                   placeholder="e.g. English, French"
-                  maxLength={40}
+                  maxLength={LEARN_STT_LANGUAGE_MAX_LENGTH}
                 />
               </div>
             )}

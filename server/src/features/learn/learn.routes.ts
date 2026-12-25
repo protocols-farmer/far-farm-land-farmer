@@ -12,6 +12,8 @@ import {
   getDocumentController,
   listDocumentsController,
   listShelvesController,
+  recordDocumentShareController,
+  recordShelfShareController,
   reorderDocumentController,
   shareDocumentController,
   shareShelfController,
@@ -37,6 +39,7 @@ import {
 import {
   acceptClassInviteController,
   approveClassRequestController,
+  banClassMemberController,
   cancelClassInviteController,
   classDocumentFileController,
   copyDocumentToClassController,
@@ -57,6 +60,7 @@ import {
   previewClassJoinController,
   removeClassMemberController,
   reorderClassDocumentController,
+  unbanClassMemberController,
   updateClassController,
   updateClassDocumentController,
   updateClassJoinLinkController,
@@ -66,10 +70,12 @@ import {
   appealHomeworkController,
   createHomeworkController,
   deleteHomeworkController,
+  deleteHomeworkQuestionFileController,
   getHomeworkController,
   getHomeworkSubmissionController,
   gradeHomeworkController,
   homeworkAnswerFileController,
+  homeworkQuestionFileController,
   listHomeworksController,
   publishHomeworkController,
   resolveHomeworkAppealController,
@@ -78,6 +84,7 @@ import {
   submitHomeworkController,
   updateHomeworkController,
   uploadHomeworkAnswerFileController,
+  uploadHomeworkQuestionFileController,
 } from "./learn.homework.controller.ts";
 import {
   aiGradeAllController,
@@ -109,6 +116,7 @@ learnRouter.post("/shelves", requireAuth, requireVerifiedEmail, createShelfContr
 learnRouter.patch("/shelves/:shelfId", requireAuth, updateShelfController);
 learnRouter.delete("/shelves/:shelfId", requireAuth, deleteShelfController);
 learnRouter.post("/shelves/:shelfId/share", requireAuth, requireVerifiedEmail, shareShelfController);
+learnRouter.post("/shelves/:shelfId/shares", requireAuth, recordShelfShareController);
 learnRouter.post("/shelves/:shelfId/documents", requireAuth, requireVerifiedEmail, uploadDocumentController);
 learnRouter.post("/shelves/:shelfId/notes", requireAuth, requireVerifiedEmail, createNoteController);
 
@@ -119,6 +127,7 @@ learnRouter.patch("/documents/:documentId", requireAuth, updateDocumentControlle
 learnRouter.put("/documents/:documentId/position", requireAuth, reorderDocumentController);
 learnRouter.delete("/documents/:documentId", requireAuth, deleteDocumentController);
 learnRouter.post("/documents/:documentId/share", requireAuth, requireVerifiedEmail, shareDocumentController);
+learnRouter.post("/documents/:documentId/shares", requireAuth, recordDocumentShareController);
 learnRouter.post("/documents/:documentId/editable-copy", requireAuth, requireVerifiedEmail, editableCopyController);
 learnRouter.get("/documents/:documentId/file", requireAuth, documentFileController);
 learnRouter.get("/documents/:documentId/pages/:pageNumber", requireAuth, getDocumentPageTextController);
@@ -164,6 +173,8 @@ learnRouter.post(
 learnRouter.post("/classes/:classId/requests/:requestId/decline", requireAuth, declineClassRequestController);
 learnRouter.post("/classes/:classId/leave", requireAuth, leaveClassController);
 learnRouter.delete("/classes/:classId/members/:userId", requireAuth, removeClassMemberController);
+learnRouter.post("/classes/:classId/bans/:userId", requireAuth, requireVerifiedEmail, banClassMemberController);
+learnRouter.delete("/classes/:classId/bans/:userId", requireAuth, unbanClassMemberController);
 
 // Class shelf & documents
 learnRouter.get("/classes/:classId/documents", requireAuth, listClassDocumentsController);
@@ -188,6 +199,23 @@ learnRouter.post(
   publishHomeworkController,
 );
 learnRouter.delete("/classes/:classId/homeworks/:homeworkId", requireAuth, deleteHomeworkController);
+learnRouter.post(
+  "/classes/:classId/homeworks/:homeworkId/question-file",
+  requireAuth,
+  requireVerifiedEmail,
+  uploadHomeworkQuestionFileController,
+);
+learnRouter.delete(
+  "/classes/:classId/homeworks/:homeworkId/question-file",
+  requireAuth,
+  requireVerifiedEmail,
+  deleteHomeworkQuestionFileController,
+);
+learnRouter.get(
+  "/classes/:classId/homeworks/:homeworkId/question-file/file",
+  requireAuth,
+  homeworkQuestionFileController,
+);
 learnRouter.post(
   "/classes/:classId/homeworks/:homeworkId/start",
   requireAuth,

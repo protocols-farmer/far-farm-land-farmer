@@ -21,16 +21,26 @@ import {
 
 import { getErrorMessage } from "@/lib/api/client";
 import {
+  homeworkQuestionFileUrl,
   useDeleteHomework,
+  useDeleteHomeworkQuestionFile,
   usePublishHomework,
   useUpdateHomework,
+  useUploadHomeworkQuestionFile,
 } from "@/lib/features/learn/learnHomeworkQueries";
 import {
+  formatBytes,
+  LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH,
   LEARN_HOMEWORK_KIND_LABELS,
+  LEARN_HOMEWORK_OPTION_MAX_LENGTH,
+  LEARN_HOMEWORK_PROMPT_MAX_LENGTH,
+  LEARN_HOMEWORK_TITLE_MAX_LENGTH,
   type LearnHomeworkDetail,
   type LearnHomeworkQuestionInput,
   type LearnHomeworkQuestionKind,
 } from "@/lib/features/learn/learnTypes";
+import { DateTimePicker } from "@/components/shared/DatePicker";
+import FieldCounter from "@/components/shared/FieldCounter";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -90,6 +100,8 @@ export default function HomeworkDraftEditor({
   const updateHomework = useUpdateHomework();
   const publishHomework = usePublishHomework();
   const deleteHomework = useDeleteHomework();
+  const uploadQuestionFile = useUploadHomeworkQuestionFile();
+  const deleteQuestionFile = useDeleteHomeworkQuestionFile();
 
   const [title, setTitle] = useState(homework.title);
   const [instructions, setInstructions] = useState(homework.instructions);
@@ -216,6 +228,24 @@ export default function HomeworkDraftEditor({
     }
   };
 
+  const handleUploadQuestionSheet = async (file: File) => {
+    try {
+      await uploadQuestionFile.mutateAsync({ classId, homeworkId: homework.id, file });
+      toast.success(`Attached "${file.name}".`);
+    } catch (err) {
+      toast.error(getErrorMessage(err, "We couldn't attach that question sheet."));
+    }
+  };
+
+  const handleRemoveQuestionSheet = async () => {
+    try {
+      await deleteQuestionFile.mutateAsync({ classId, homeworkId: homework.id });
+      toast.success("Question sheet removed.");
+    } catch (err) {
+      toast.error(getErrorMessage(err, "We couldn't remove the question sheet."));
+    }
+  };
+
   const addQuestion = (kind: LearnHomeworkQuestionKind) => {
     setQuestions((prev) => [
       ...prev,
@@ -333,38 +363,56 @@ export default function HomeworkDraftEditor({
       {/* Settings card */}
       <Card className="space-y-4 border bg-card p-5">
         <div className="space-y-2">
-          <Label htmlFor="hw-title">Title</Label>
-          <Input id="hw-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={150} />
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="hw-title">Title</Label>
+            <FieldCounter count={title.length} max={LEARN_HOMEWORK_TITLE_MAX_LENGTH} />
+          </div>
+          <Input
+            id="hw-title"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={LEARN_HOMEWORK_TITLE_MAX_LENGTH}
+          />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="hw-instructions">Instructions (optional)</Label>
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="hw-instructions">Instructions (optional)</Label>
+            <FieldCounter count={instructions.length} max={LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH} />
+          </div>
           <Textarea
             id="hw-instructions"
             rows={3}
             value={instructions}
             onChange={(e) => setInstructions(e.target.value)}
             placeholder="Guidelines, reading references, or notes for participants..."
-            maxLength={5000}
+            maxLength={LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH}
           />
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div className="space-y-1.5">
             <Label htmlFor="hw-due">Due date (optional)</Label>
-            <Input
+            <DateTimePicker
               id="hw-due"
-              type="datetime-local"
               value={dueLocal}
-              onChange={(e) => setDueLocal(e.target.value)}
+              onChange={setDueLocal}
+              defaultTime="23:59"
+              placeholder="Pick due date & time"
+              aria-label="Due date (optional)"
+              clearable
             />
             <p className="text-[11px] text-muted-foreground">Submissions after this are tagged late.</p>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="hw-closes">Late close date (optional)</Label>
-            <Input
+            <DateTimePicker
               id="hw-closes"
-              type="datetime-local"
               value={closesLocal}
-              onChange={(e) => setClosesLocal(e.target.value)}
+              onChange={setClosesLocal}
+              minDate={dueLocal ? dueLocal.slice(0, 10) : undefined}
+              defaultTime="23:59"
+              placeholder="Pick close date & time"
+              aria-label="Late close date (optional)"
+              clearable
             />
             <p className="text-[11px] text-muted-foreground">Hard cutoff after which nobody can submit.</p>
           </div>
@@ -382,12 +430,84 @@ export default function HomeworkDraftEditor({
             <p className="text-[11px] text-muted-foreground">Starts on the server when they click Start.</p>
           </div>
         </div>
+
+        {/* Optional teacher question sheet file */}
+        <div className="space-y-2 border-t pt-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <Label htmlFor="hw-question-sheet">Question sheet file (optional)</Label>
+              <p className="text-xs text-muted-foreground">
+                Attach a PDF, Word (.docx), text, or Markdown file containing questions or readings. Students can open it
+                while taking this homework, and AI grading reads it alongside your answer sheet.
+              </p>
+            </div>
+          </div>
+
+          {homework.questionFile ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 border bg-muted/20 px-3 py-2.5 text-sm"
+              data-testid="hw-draft-question-sheet"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold">{homework.questionFile.fileName}</p>
+                <p className="text-xs text-muted-foreground">
+                  {formatBytes(homework.questionFile.fileSizeBytes)}
+                  {homework.questionFile.hasText ? " · Text extracted for AI" : " · File only"}
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <Button asChild type="button" size="sm" variant="outline" className="h-8 text-xs font-bold">
+                  <a
+                    href={homeworkQuestionFileUrl(classId, homework.id)}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open file
+                  </a>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={deleteQuestionFile.isPending}
+                  onClick={() => void handleRemoveQuestionSheet()}
+                  className="h-8 text-xs font-bold text-destructive hover:text-destructive"
+                >
+                  {deleteQuestionFile.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                  Remove
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex items-center gap-2">
+            <Input
+              id="hw-question-sheet"
+              type="file"
+              accept=".pdf,.docx,.txt,.md,.markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown"
+              disabled={uploadQuestionFile.isPending}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  void handleUploadQuestionSheet(file);
+                  e.target.value = "";
+                }
+              }}
+              className="max-w-sm text-xs"
+            />
+            {uploadQuestionFile.isPending && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Uploading...
+              </span>
+            )}
+          </div>
+        </div>
       </Card>
 
       {/* Questions */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-muted-foreground">
+          <h2 className="text-sm font-bold text-muted-foreground">
             Questions ({questions.length})
           </h2>
           <div className="flex flex-wrap gap-1.5">
@@ -400,15 +520,14 @@ export default function HomeworkDraftEditor({
                 onClick={() => addQuestion(kind)}
                 className="h-8 text-xs font-bold"
               >
-                <Plus className="mr-1 h-3.5 w-3.5" />
-                {LEARN_HOMEWORK_KIND_LABELS[kind]}
+                + {LEARN_HOMEWORK_KIND_LABELS[kind]}
               </Button>
             ))}
           </div>
         </div>
 
         {questions.length === 0 ? (
-          <div className="border border-dashed bg-muted/15 p-10 text-center text-sm text-muted-foreground">
+          <div className="border border-dashed bg-muted/15 p-8 text-left text-sm text-muted-foreground">
             Add at least one question above before publishing.
           </div>
         ) : (
@@ -495,11 +614,15 @@ export default function HomeworkDraftEditor({
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor={`prompt-${q.localId}`}>Question</Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor={`prompt-${q.localId}`}>Question</Label>
+                    <FieldCounter count={q.prompt.length} max={LEARN_HOMEWORK_PROMPT_MAX_LENGTH} />
+                  </div>
                   <Textarea
                     id={`prompt-${q.localId}`}
                     rows={2}
                     value={q.prompt}
+                    maxLength={LEARN_HOMEWORK_PROMPT_MAX_LENGTH}
                     onChange={(e) => updateQuestion(q.localId, (cur) => ({ ...cur, prompt: e.target.value }))}
                     placeholder="Write the question..."
                   />
@@ -552,6 +675,7 @@ export default function HomeworkDraftEditor({
                             />
                             <Input
                               value={opt}
+                              maxLength={LEARN_HOMEWORK_OPTION_MAX_LENGTH}
                               onChange={(e) =>
                                 updateQuestion(q.localId, (cur) => ({
                                   ...cur,
@@ -560,6 +684,11 @@ export default function HomeworkDraftEditor({
                               }
                               placeholder={`Option ${optIdx + 1}`}
                               className="h-9 text-sm"
+                            />
+                            <FieldCounter
+                              count={opt.length}
+                              max={LEARN_HOMEWORK_OPTION_MAX_LENGTH}
+                              className="shrink-0"
                             />
                             {q.options.length > 2 && (
                               <Button

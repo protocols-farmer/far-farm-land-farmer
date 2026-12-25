@@ -334,13 +334,6 @@ export default function CreatePostPage() {
         </Tabs>
 
         <form onSubmit={(e) => e.preventDefault()} className="space-y-8">
-            {formError && (
-              <Alert variant="destructive">
-                <AlertTitle>Error</AlertTitle>
-                <AlertDescription>{formError}</AlertDescription>
-              </Alert>
-            )}
-
             {mode === "preview" && (
               <PostPreview
                 category={(values.category as string) ?? ""}
@@ -539,6 +532,13 @@ export default function CreatePostPage() {
                 <AlertDescription>
                   Taking you to your post...
                 </AlertDescription>
+              </Alert>
+            )}
+
+            {formError && (
+              <Alert variant="destructive">
+                <AlertTitle>Error</AlertTitle>
+                <AlertDescription>{formError}</AlertDescription>
               </Alert>
             )}
 

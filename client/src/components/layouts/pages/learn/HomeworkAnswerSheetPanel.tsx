@@ -37,10 +37,14 @@ import {
 import {
   formatBytes,
   LEARN_AI_PROVIDER_LABELS,
+  LEARN_HOMEWORK_CRITERIA_MAX_LENGTH,
+  LEARN_HOMEWORK_GRADING_NOTES_MAX_LENGTH,
   LEARN_HOMEWORK_KIND_LABELS,
+  LEARN_HOMEWORK_MODEL_ANSWER_MAX_LENGTH,
   type LearnAiProvider,
   type LearnHomeworkDetail,
 } from "@/lib/features/learn/learnTypes";
+import FieldCounter from "@/components/shared/FieldCounter";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -114,14 +118,14 @@ export function GradingAiModelSelect({
       <SelectContent align="end">
         {withKeys.map((prov) => (
           <SelectGroup key={prov}>
-            <SelectLabel className="text-[11px] font-bold uppercase tracking-wider text-primary">
+            <SelectLabel className="text-xs font-bold text-primary">
               {LEARN_AI_PROVIDER_LABELS[prov]}
             </SelectLabel>
             {settings.providers[prov].models.map((opt) => (
               <SelectItem key={opt.id} value={`${prov}:${opt.id}`} className="text-xs">
                 {opt.label}
                 {opt.isDefault && (
-                  <span className="ml-1.5 bg-primary/15 px-1 py-px text-[10px] font-bold uppercase text-primary">
+                  <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
                     Default
                   </span>
                 )}
@@ -316,14 +320,17 @@ export default function HomeworkAnswerSheetPanel({
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="hw-grading-notes">Overall grading notes (teacher &amp; AI only)</Label>
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="hw-grading-notes">Overall grading notes (teacher &amp; AI only)</Label>
+            <FieldCounter count={gradingNotes.length} max={LEARN_HOMEWORK_GRADING_NOTES_MAX_LENGTH} />
+          </div>
           <Textarea
             id="hw-grading-notes"
             rows={2}
             value={gradingNotes}
             onChange={(e) => setGradingNotes(e.target.value)}
             placeholder="General instructions for grading this assignment (e.g. accept equivalent phrasing, award partial credit for clear method)..."
-            maxLength={5000}
+            maxLength={LEARN_HOMEWORK_GRADING_NOTES_MAX_LENGTH}
           />
         </div>
       </Card>
@@ -372,7 +379,7 @@ export default function HomeworkAnswerSheetPanel({
           </div>
 
           {homework.referenceFiles.length === 0 ? (
-            <p className="border border-dashed bg-muted/15 p-4 text-center text-xs text-muted-foreground">
+            <p className="border border-dashed bg-muted/15 p-4 text-left text-xs text-muted-foreground">
               No private grading documents uploaded yet.
             </p>
           ) : (
@@ -425,7 +432,7 @@ export default function HomeworkAnswerSheetPanel({
           </div>
 
           {classDocs.length === 0 ? (
-            <p className="border border-dashed bg-muted/15 p-4 text-center text-xs text-muted-foreground">
+            <p className="border border-dashed bg-muted/15 p-4 text-left text-xs text-muted-foreground">
               No documents on this class shelf yet.
             </p>
           ) : (
@@ -473,12 +480,16 @@ export default function HomeworkAnswerSheetPanel({
 
               <div className="grid grid-cols-1 gap-3 border-t pt-3 md:grid-cols-2">
                 <div className="space-y-1">
-                  <Label htmlFor={`rubric-ans-${q.id}`} className="text-xs">
-                    Model answer / explanation
-                  </Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor={`rubric-ans-${q.id}`} className="text-xs">
+                      Model answer / explanation
+                    </Label>
+                    <FieldCounter count={entry.modelAnswer.length} max={LEARN_HOMEWORK_MODEL_ANSWER_MAX_LENGTH} />
+                  </div>
                   <Textarea
                     id={`rubric-ans-${q.id}`}
                     rows={3}
+                    maxLength={LEARN_HOMEWORK_MODEL_ANSWER_MAX_LENGTH}
                     value={entry.modelAnswer}
                     onChange={(e) =>
                       setRubricsByQ((prev) => ({
@@ -495,12 +506,16 @@ export default function HomeworkAnswerSheetPanel({
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor={`rubric-crit-${q.id}`} className="text-xs">
-                    Grading criteria (private)
-                  </Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor={`rubric-crit-${q.id}`} className="text-xs">
+                      Grading criteria (private)
+                    </Label>
+                    <FieldCounter count={entry.gradingCriteria.length} max={LEARN_HOMEWORK_CRITERIA_MAX_LENGTH} />
+                  </div>
                   <Textarea
                     id={`rubric-crit-${q.id}`}
                     rows={3}
+                    maxLength={LEARN_HOMEWORK_CRITERIA_MAX_LENGTH}
                     value={entry.gradingCriteria}
                     onChange={(e) =>
                       setRubricsByQ((prev) => ({

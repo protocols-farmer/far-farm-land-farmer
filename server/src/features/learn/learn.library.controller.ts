@@ -54,6 +54,8 @@ import {
   listShelves,
   readDocumentFile,
   readShared,
+  recordDocumentShare,
+  recordShelfShare,
   reorderDocument,
   readSharedDocument,
   setDocumentSharing,
@@ -65,6 +67,7 @@ import {
 import {
   LEARN_FILE_FIELD,
   LEARN_FILE_MAX_BYTES,
+  LEARN_SHARE_DEDUPE_SECONDS,
   LEARN_UPLOAD_FIELD_MAX_BYTES,
   LEARN_UPLOAD_FIELDS_MAX_COUNT,
 } from "./learn.types.ts";
@@ -395,6 +398,8 @@ export const uploadDocumentController = async (req: Request, res: Response): Pro
       buffer: file.buffer,
       originalName: originalName,
       title: title,
+      coverStyle: fields.data.coverStyle,
+      coverColor: fields.data.coverColor,
     });
   } catch (err) {
     process.stderr.write(`[LEARN_UPLOAD] Uploading to shelf ${shelfId.data} for ${authUser.userId} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
@@ -465,7 +470,12 @@ export const createNoteController = async (req: Request, res: Response): Promise
   }
   let result;
   try {
-    result = await createNote(authUser.userId, shelfId.data, { title: parsed.data.title, html: parsed.data.html });
+    result = await createNote(authUser.userId, shelfId.data, {
+      title: parsed.data.title,
+      html: parsed.data.html,
+      coverStyle: parsed.data.coverStyle,
+      coverColor: parsed.data.coverColor,
+    });
   } catch (err) {
     process.stderr.write(`[LEARN_NOTE_CREATE] Creating a note in shelf ${shelfId.data} for ${authUser.userId} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
     internalError(res, "We couldn't create the note. Please try again.");
@@ -914,4 +924,93 @@ export const sharedDocumentFileController = async (req: Request, res: Response):
     process.stderr.write(`[LEARN_SHARED_FILE] Sending ${file.publicId} to ${authUser.userId} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
     res.destroy();
   }
+};
+
+
+// ===========================================================================
+// POST /learn/shelves/:shelfId/shares
+// ===========================================================================
+export const recordShelfShareController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const shelfId = learnIdSchema.safeParse(req.params["shelfId"]);
+  if (!shelfId.success) {
+    shelfNotFound(res);
+    return;
+  }
+  const dedupeKey = `${REDIS_KEY_PREFIX}learn-shelf-share:${shelfId.data}:user:${authUser.userId}`;
+  let countIt = false;
+  try {
+    countIt = await redis.setIfNotExistsWithExpiry(dedupeKey, "1", LEARN_SHARE_DEDUPE_SECONDS);
+  } catch (err) {
+    process.stderr.write(`[LEARN_SHELF_SHARE_COUNT] Share de-duplication unavailable for shelf ${shelfId.data} (${authUser.userId}) (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
+    countIt = false;
+  }
+  let result;
+  try {
+    result = await recordShelfShare(shelfId.data, countIt);
+  } catch (err) {
+    process.stderr.write(`[LEARN_SHELF_SHARE_COUNT] Recording share for shelf ${shelfId.data} (${authUser.userId}) failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
+    internalError(res, "We couldn't record that share. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    if (countIt) {
+      try {
+        await redis.del(dedupeKey);
+      } catch (err) {
+        process.stderr.write(`[LEARN_SHELF_SHARE_COUNT] Clearing unused dedupe key ${dedupeKey} failed: ${inspect(err, { depth: null })}\n`);
+      }
+    }
+    shelfNotFound(res);
+    return;
+  }
+  res.status(200).json({ data: { sharesCount: result.sharesCount } });
+};
+
+// ===========================================================================
+// POST /learn/documents/:documentId/shares
+// ===========================================================================
+export const recordDocumentShareController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const documentId = learnIdSchema.safeParse(req.params["documentId"]);
+  if (!documentId.success) {
+    documentNotFound(res);
+    return;
+  }
+  const dedupeKey = `${REDIS_KEY_PREFIX}learn-doc-share:${documentId.data}:user:${authUser.userId}`;
+  let countIt = false;
+  try {
+    countIt = await redis.setIfNotExistsWithExpiry(dedupeKey, "1", LEARN_SHARE_DEDUPE_SECONDS);
+  } catch (err) {
+    process.stderr.write(`[LEARN_DOCUMENT_SHARE_COUNT] Share de-duplication unavailable for document ${documentId.data} (${authUser.userId}) (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
+    countIt = false;
+  }
+  let result;
+  try {
+    result = await recordDocumentShare(documentId.data, countIt);
+  } catch (err) {
+    process.stderr.write(`[LEARN_DOCUMENT_SHARE_COUNT] Recording share for document ${documentId.data} (${authUser.userId}) failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
+    internalError(res, "We couldn't record that share. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    if (countIt) {
+      try {
+        await redis.del(dedupeKey);
+      } catch (err) {
+        process.stderr.write(`[LEARN_DOCUMENT_SHARE_COUNT] Clearing unused dedupe key ${dedupeKey} failed: ${inspect(err, { depth: null })}\n`);
+      }
+    }
+    documentNotFound(res);
+    return;
+  }
+  res.status(200).json({ data: { sharesCount: result.sharesCount } });
 };

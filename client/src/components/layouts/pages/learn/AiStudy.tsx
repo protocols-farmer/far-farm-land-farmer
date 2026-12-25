@@ -9,7 +9,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { formatDistanceToNow } from "date-fns";
 import toast from "react-hot-toast";
-import { ArrowLeft, Compass, Loader2, MessageSquarePlus, Plus, Sparkles } from "lucide-react";
+import { ArrowLeft, Loader2 } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
 import {
@@ -76,11 +76,11 @@ export default function AiStudy() {
       >
         <div className="flex items-center justify-between gap-2 border-b px-4 py-3">
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-primary">Learn</p>
+            <p className="text-xs font-semibold text-primary">Learn</p>
             <h1 className="text-lg font-bold">Ask AI</h1>
           </div>
           <Button size="sm" onClick={() => void startChat()} disabled={createChat.isPending} className="font-bold">
-            {createChat.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Plus className="mr-1.5 h-4 w-4" />}
+            {createChat.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
             New chat
           </Button>
         </div>
@@ -102,10 +102,15 @@ export default function AiStudy() {
               aria-current={item.id === chatId ? "true" : undefined}
             >
               <span className="flex w-full items-center gap-1.5 text-sm font-semibold">
-                {item.appContext && (
-                  <Compass className="h-3.5 w-3.5 shrink-0 text-primary" aria-label="Whole-app assistant" />
-                )}
                 <span className="truncate">{item.title}</span>
+                {item.appContext && (
+                  <span
+                    className="shrink-0 bg-primary/15 px-1.5 py-px text-[10px] font-semibold text-primary"
+                    aria-label="Whole-app assistant"
+                  >
+                    App
+                  </span>
+                )}
               </span>
               <span className="text-[11px] text-muted-foreground">
                 {formatDistanceToNow(new Date(item.updatedAt), { addSuffix: true })}
@@ -122,9 +127,6 @@ export default function AiStudy() {
               <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 md:hidden" onClick={() => open(null)} aria-label="Back to the chats">
                 <ArrowLeft className="h-4 w-4" />
               </Button>
-              <span className="hidden h-8 w-8 shrink-0 items-center justify-center bg-primary/15 text-primary sm:flex">
-                {chat.appContext ? <Compass className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
-              </span>
               <div className="min-w-0 flex-1">
                 <h2 className="truncate text-sm font-bold md:text-base" title={chat.title}>
                   {chat.title}
@@ -141,7 +143,6 @@ export default function AiStudy() {
                 className="flex shrink-0 items-center gap-2 border bg-muted/30 px-2.5 py-1"
                 title="Give this AI live awareness of Far Farm Land features, your shelves, classes, homework, and public posts/opportunities"
               >
-                <Compass className="h-3.5 w-3.5 text-primary" aria-hidden />
                 <Label htmlFor="whole-app-mode-switch" className="cursor-pointer text-xs font-bold">
                   Whole-app
                 </Label>
@@ -173,7 +174,7 @@ export default function AiStudy() {
             </div>
           </>
         ) : chatId && isError ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+          <div className="flex flex-1 flex-col items-start justify-center gap-3 p-8 text-left">
             <h2 className="text-lg font-bold">We couldn&apos;t open this chat</h2>
             <p className="text-sm text-muted-foreground">It may have been deleted.</p>
             <Button variant="outline" onClick={() => open(null)} className="font-bold">
@@ -187,8 +188,7 @@ export default function AiStudy() {
         ) : noKey ? (
           <AiNeedsKey />
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-            <MessageSquarePlus className="h-10 w-10 text-primary" />
+          <div className="flex flex-1 flex-col items-start justify-center gap-3 p-8 text-left">
             <h2 className="text-xl font-bold">Ask the AI anything</h2>
             <p className="max-w-md text-sm text-muted-foreground">
               Start a chat, and give it up to 5 documents from your library to read. To ask about one document, open it
@@ -198,7 +198,7 @@ export default function AiStudy() {
               </Link>
               .
             </p>
-            <div className="flex flex-wrap justify-center gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button onClick={() => void startChat(false)} disabled={createChat.isPending} className="font-bold">
                 {createChat.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Start a chat
@@ -209,7 +209,6 @@ export default function AiStudy() {
                 disabled={createChat.isPending}
                 className="font-bold"
               >
-                <Compass className="mr-2 h-4 w-4 text-primary" />
                 Ask about Far Farm Land
               </Button>
             </div>

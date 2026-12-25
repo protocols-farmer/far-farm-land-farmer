@@ -20,6 +20,7 @@ import {
 } from "@/lib/features/projectUpdate/journeyQueries";
 
 import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/shared/DatePicker";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -184,18 +185,18 @@ export default function ProjectUpdateForm({
           <FormField
             control={form.control}
             name="date"
-            render={({ field }) => (
+            render={({ field, fieldState }) => (
               <FormItem>
-                <FormLabel>
+                <FormLabel htmlFor="project-update-date">
                   Log date <span className="text-destructive font-bold">*</span>
                 </FormLabel>
-                <FormControl>
-                  <Input placeholder="YYYY-MM-DD"
-                    type="date"
-                    {...field}
-                    className="border"
-                  />
-                </FormControl>
+                <DatePicker
+                  id="project-update-date"
+                  value={field.value ?? ""}
+                  onChange={field.onChange}
+                  placeholder="Pick a log date"
+                  aria-invalid={Boolean(fieldState.error)}
+                />
                 <FormMessage className="text-xs font-bold" />
               </FormItem>
             )}

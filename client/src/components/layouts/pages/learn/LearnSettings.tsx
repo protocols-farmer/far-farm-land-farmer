@@ -9,7 +9,7 @@
 import { useState } from "react";
 import { format } from "date-fns";
 import toast from "react-hot-toast";
-import { ExternalLink, KeyRound, Loader2, Mic, Trash2, Volume2 } from "lucide-react";
+import { ExternalLink, Loader2, Trash2 } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
 import {
@@ -20,12 +20,15 @@ import {
 } from "@/lib/features/learn/learnAiQueries";
 import {
   LEARN_AI_KEY_LINKS,
+  LEARN_AI_KEY_MAX_LENGTH,
   LEARN_AI_PROVIDER_LABELS,
   LEARN_AUDIO_ENGINE_LABELS,
   type LearnAiProvider,
   type LearnAiSettings,
   type LearnAudioEngine,
 } from "@/lib/features/learn/learnTypes";
+import { aiKeyFormSchema } from "@/lib/features/learn/learnSchema";
+import FieldCounter from "@/components/shared/FieldCounter";
 import { Page, PageHeader } from "@/components/shared/Page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -102,10 +105,14 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!key.trim()) return;
+    const parsed = aiKeyFormSchema.safeParse({ key });
+    if (!parsed.success) {
+      setProblem(parsed.error.issues[0]?.message ?? "Please paste a valid key.");
+      return;
+    }
     setProblem(null);
     try {
-      await saveKey.mutateAsync({ provider, key: key.trim() });
+      await saveKey.mutateAsync({ provider, key: parsed.data.key });
       toast.success(`${name} key saved.`);
       setKey("");
       setEditing(false);
@@ -128,10 +135,7 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
     <section className="space-y-3 border bg-background/50 p-4 shadow-sm" aria-label={`${name} key`}>
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div className="min-w-0 space-y-0.5">
-          <p className="flex items-center gap-2 font-bold">
-            <KeyRound className="h-4 w-4 text-primary" />
-            {name}
-          </p>
+          <p className="font-bold">{name}</p>
           <p className="text-sm text-muted-foreground" data-testid={`${provider}-key-status`}>
             {info.hasKey
               ? `Key saved: …${info.keyHint}${info.keySavedAt ? `, ${format(new Date(info.keySavedAt), "d MMM yyyy")}` : ""}`
@@ -158,9 +162,12 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
 
       {showForm && (
         <form onSubmit={submit} className="space-y-2">
-          <Label htmlFor={`${provider}-key`} className="text-xs font-semibold">
-            Your {name} API key
-          </Label>
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor={`${provider}-key`} className="text-xs font-semibold">
+              Your {name} API key
+            </Label>
+            <FieldCounter count={key.length} max={LEARN_AI_KEY_MAX_LENGTH} />
+          </div>
           <div className="flex flex-col gap-2 sm:flex-row">
             <Input
               id={`${provider}-key`}
@@ -173,7 +180,7 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
                 setProblem(null);
               }}
               placeholder="Paste your key"
-              maxLength={500}
+              maxLength={LEARN_AI_KEY_MAX_LENGTH}
               aria-invalid={problem !== null}
               className="font-mono"
             />
@@ -306,7 +313,7 @@ function DefaultsCard({ settings }: { settings: LearnAiSettings }) {
                     <SelectItem key={option.id} value={option.id}>
                       {option.label}
                       {option.isDefault && (
-                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[10px] font-bold uppercase text-primary">
+                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
                           Default
                         </span>
                       )}
@@ -360,8 +367,7 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
         <div className="space-y-3 border bg-background/50 p-4 shadow-sm">
           <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
             <div className="space-y-0.5">
-              <p className="flex items-center gap-2 text-sm font-bold" id="tts-engine-label">
-                <Volume2 className="h-4 w-4 text-primary" />
+              <p className="text-sm font-bold" id="tts-engine-label">
                 Read aloud (Text-to-Speech)
               </p>
               <p className="text-xs text-muted-foreground">Used when listening to documents and AI tutor answers.</p>
@@ -407,7 +413,7 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
                     <SelectItem key={opt.id} value={opt.id} className="text-xs">
                       {opt.label}
                       {opt.isDefault && (
-                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[10px] font-bold uppercase text-primary">
+                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
                           Default
                         </span>
                       )}
@@ -432,7 +438,7 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
                     <SelectItem key={v.id} value={v.id} className="text-xs">
                       {v.label} · {v.description}
                       {v.isDefault && (
-                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[10px] font-bold uppercase text-primary">
+                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
                           Default
                         </span>
                       )}
@@ -448,8 +454,7 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
         <div className="space-y-3 border bg-background/50 p-4 shadow-sm">
           <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
             <div className="space-y-0.5">
-              <p className="flex items-center gap-2 text-sm font-bold" id="stt-engine-label">
-                <Mic className="h-4 w-4 text-primary" />
+              <p className="text-sm font-bold" id="stt-engine-label">
                 Voice notes &amp; dictation (Speech-to-Text)
               </p>
               <p className="text-xs text-muted-foreground">
@@ -497,7 +502,7 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
                     <SelectItem key={opt.id} value={opt.id} className="text-xs">
                       {opt.label}
                       {opt.isDefault && (
-                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[10px] font-bold uppercase text-primary">
+                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
                           Default
                         </span>
                       )}

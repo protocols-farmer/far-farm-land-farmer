@@ -46,6 +46,7 @@ import type {
   LearnAiSettingsView,
   LearnAiSource,
   LearnAudioEngine,
+  LearnViewMode,
 } from "./learn.types.ts";
 
 // The columns a chat summary is built from (with learn_documents d LEFT JOINed on the
@@ -111,6 +112,7 @@ type SettingsRow = {
   tts_voice: string | null;
   stt_engine: LearnAudioEngine | null;
   stt_model: string | null;
+  library_view_mode: LearnViewMode | null;
   keys: { provider: LearnAiProvider; hint: string; savedAt: string }[];
 };
 
@@ -119,7 +121,7 @@ const readSettingsRow = async (userId: string): Promise<SettingsRow> => {
   try {
     found = await pool.query<SettingsRow>(
       `SELECT s.provider, s.gemini_model, s.claude_model,
-              s.tts_engine, s.tts_model, s.tts_voice, s.stt_engine, s.stt_model,
+              s.tts_engine, s.tts_model, s.tts_voice, s.stt_engine, s.stt_model, s.library_view_mode,
               COALESCE((SELECT json_agg(json_build_object('provider', k.provider, 'hint', k.key_hint, 'savedAt', k.updated_at))
                           FROM learn_ai_keys k WHERE k.user_id = $1), '[]'::json) AS keys
          FROM (SELECT $1::uuid AS user_id) me
@@ -182,6 +184,9 @@ const settingsView = (row: SettingsRow): LearnAiSettingsView => {
   const sttModel =
     row.stt_model !== null && isGeminiSttModel(row.stt_model) ? row.stt_model : geminiDefaultSttModel();
 
+  const libraryViewMode: LearnViewMode =
+    row.library_view_mode === "bookshelf" ? "bookshelf" : "grid";
+
   return {
     provider: provider,
     providers: { gemini: gemini, claude: claude },
@@ -195,6 +200,7 @@ const settingsView = (row: SettingsRow): LearnAiSettingsView => {
       sttModel: sttModel,
       sttModels: geminiSttModelOptions(),
     },
+    libraryViewMode: libraryViewMode,
   };
 };
 
@@ -281,6 +287,7 @@ export const updateAiSettings = async (
     ttsVoice?: string | undefined;
     sttEngine?: LearnAudioEngine | undefined;
     sttModel?: string | undefined;
+    libraryViewMode?: LearnViewMode | undefined;
   },
 ): Promise<UpdateAiSettingsResult> => {
   if (input.geminiModel !== undefined && !isAiModel("gemini", input.geminiModel)) {
@@ -317,8 +324,8 @@ export const updateAiSettings = async (
   try {
     await pool.query(
       `INSERT INTO learn_ai_settings
-         (user_id, provider, gemini_model, claude_model, tts_engine, tts_model, tts_voice, stt_engine, stt_model)
-       VALUES ($1, COALESCE($2, 'gemini'), $3, $4, COALESCE($5, 'browser'), $6, $7, COALESCE($8, 'browser'), $9)
+         (user_id, provider, gemini_model, claude_model, tts_engine, tts_model, tts_voice, stt_engine, stt_model, library_view_mode)
+       VALUES ($1, COALESCE($2, 'gemini'), $3, $4, COALESCE($5, 'browser'), $6, $7, COALESCE($8, 'browser'), $9, COALESCE($10, 'grid'))
        ON CONFLICT (user_id) DO UPDATE
          SET provider = COALESCE($2, learn_ai_settings.provider),
              gemini_model = COALESCE($3, learn_ai_settings.gemini_model),
@@ -328,6 +335,7 @@ export const updateAiSettings = async (
              tts_voice = COALESCE($7, learn_ai_settings.tts_voice),
              stt_engine = COALESCE($8, learn_ai_settings.stt_engine),
              stt_model = COALESCE($9, learn_ai_settings.stt_model),
+             library_view_mode = COALESCE($10, learn_ai_settings.library_view_mode),
              updated_at = now()`,
       [
         userId,
@@ -339,6 +347,7 @@ export const updateAiSettings = async (
         input.ttsVoice ?? null,
         input.sttEngine ?? null,
         input.sttModel ?? null,
+        input.libraryViewMode ?? null,
       ],
     );
   } catch (err) {

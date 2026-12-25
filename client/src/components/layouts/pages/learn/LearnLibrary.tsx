@@ -11,27 +11,18 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { formatDistanceToNowStrict } from "date-fns";
 import toast from "react-hot-toast";
 import {
-  BookOpen,
   FileText,
   FileType2,
   FolderPlus,
-  Library,
-  Link2,
-  Mic,
   MoreVertical,
   NotebookPen,
-  Paintbrush,
-  Pencil,
-  Plus,
   Search,
-  Share2,
-  Trash2,
-  Upload,
   X,
 } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
 import { useDebounce } from "@/hooks/useDebounce";
+import { useAiSettings, useUpdateAiSettings } from "@/lib/features/learn/learnAiQueries";
 import {
   useDeleteDocument,
   useDeleteShelf,
@@ -82,7 +73,7 @@ import {
   ViewModeToggle,
   type BookshelfDragState,
   type LearnViewMode,
-} from "./BookshelfView";
+} from "./bookshelf";
 
 export const KIND_ICONS: Record<LearnDocumentKind, typeof FileText> = {
   pdf: FileType2,
@@ -92,7 +83,13 @@ export const KIND_ICONS: Record<LearnDocumentKind, typeof FileText> = {
   note: NotebookPen,
 };
 
-type ShareTarget = { kind: "shelf" | "document"; id: string; name: string; shareToken: string | null };
+type ShareTarget = {
+  kind: "shelf" | "document";
+  id: string;
+  name: string;
+  shareToken: string | null;
+  sharesCount: number;
+};
 
 function DocumentCard({
   document,
@@ -111,7 +108,6 @@ function DocumentCard({
   onCopy: () => void;
   onDelete: () => void;
 }) {
-  const Icon = KIND_ICONS[document.kind];
   const href = `/learn/doc/${document.id}${document.match ? `?page=${document.match.pageNumber}` : ""}`;
   return (
     <Card className="group relative flex flex-col gap-3 border bg-card p-4 transition-colors hover:border-primary/60">
@@ -121,17 +117,14 @@ function DocumentCard({
         <FlourishOrnate className="-bottom-2 -right-2 rotate-90 z-20" />
         <FlourishOrnate className="-bottom-2 -left-2 rotate-180 z-20" />
       </div>
-      <div className="flex items-start gap-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center bg-primary/15 text-primary">
-          <Icon className="h-5 w-5" />
-        </span>
-        <div className="min-w-0 flex-1">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
           <Link href={href} className="line-clamp-2 break-words font-semibold hover:text-primary hover:underline">
             {/* The whole card opens the document. */}
             <span className="absolute inset-0" aria-hidden />
             {document.title}
           </Link>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {LEARN_KIND_LABELS[document.kind]}
             {document.pageCount > 0 && ` · ${document.pageCount} ${document.pageCount === 1 ? "page" : "pages"}`}
             {document.sizeBytes > 0 && ` · ${formatBytes(document.sizeBytes)}`}
@@ -144,26 +137,16 @@ function DocumentCard({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={onCustomize}>
-              <Paintbrush className="mr-2 h-4 w-4" /> Customize cover
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={onRename}>
-              <Pencil className="mr-2 h-4 w-4" /> Rename
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={onMove}>
-              <Library className="mr-2 h-4 w-4" /> Move to shelf
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={onShare}>
-              <Share2 className="mr-2 h-4 w-4" /> Share
-            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onCustomize}>Customize cover</DropdownMenuItem>
+            <DropdownMenuItem onClick={onRename}>Rename</DropdownMenuItem>
+            <DropdownMenuItem onClick={onMove}>Move to shelf</DropdownMenuItem>
+            <DropdownMenuItem onClick={onShare}>Share</DropdownMenuItem>
             {document.kind !== "note" && (
-              <DropdownMenuItem onClick={onCopy}>
-                <NotebookPen className="mr-2 h-4 w-4" /> Make an editable copy
-              </DropdownMenuItem>
+              <DropdownMenuItem onClick={onCopy}>Make an editable copy</DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={onDelete} className="text-destructive focus:text-destructive">
-              <Trash2 className="mr-2 h-4 w-4" /> Delete
+              Delete
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -178,8 +161,8 @@ function DocumentCard({
       <div className="mt-auto flex items-center justify-between gap-2 text-xs text-muted-foreground">
         <span>Updated {formatDistanceToNowStrict(new Date(document.updatedAt), { addSuffix: true })}</span>
         {document.shareToken && (
-          <span className="flex items-center gap-1 font-medium text-primary">
-            <Link2 className="h-3.5 w-3.5" /> Shared
+          <span className="font-medium text-primary tabular-nums">
+            {document.sharesCount > 0 ? `Shared · ${document.sharesCount}` : "Shared"}
           </span>
         )}
       </div>
@@ -237,17 +220,23 @@ export default function LearnLibrary() {
   const [deleteDocTarget, setDeleteDocTarget] = useState<LearnSearchHit | null>(null);
   const [deleteShelfTarget, setDeleteShelfTarget] = useState<LearnShelf | null>(null);
 
-  const [viewMode, setViewMode] = useState<LearnViewMode>(() => {
-    if (typeof window === "undefined") return "grid";
-    return window.localStorage.getItem("ff_learn_view_mode") === "bookshelf" ? "bookshelf" : "grid";
-  });
+  const { data: aiSettingsData } = useAiSettings();
+  const updateAiSettings = useUpdateAiSettings();
+  const [optimisticViewMode, setOptimisticViewMode] = useState<LearnViewMode | null>(null);
+  const viewMode: LearnViewMode =
+    optimisticViewMode ?? aiSettingsData?.data.settings.libraryViewMode ?? "grid";
   const [dragState, setDragState] = useState<BookshelfDragState>({ draggingDocId: null, sourceShelfId: null });
 
   const changeViewMode = (next: LearnViewMode) => {
-    setViewMode(next);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem("ff_learn_view_mode", next);
-    }
+    if (next === viewMode) return;
+    setOptimisticViewMode(next);
+    updateAiSettings.mutate(
+      { libraryViewMode: next },
+      {
+        onSettled: () => setOptimisticViewMode(null),
+        onError: (error) => toast.error(getErrorMessage(error, "We couldn't save your view preference.")),
+      },
+    );
   };
 
   const deleteDocument = useDeleteDocument();
@@ -342,7 +331,6 @@ export default function LearnLibrary() {
               shelfId === null ? "bg-accent font-semibold text-foreground" : "text-muted-foreground",
             )}
           >
-            <BookOpen className="h-4 w-4 shrink-0" />
             <span className="flex-1 truncate">All documents</span>
             {usage && <span className="text-xs tabular-nums">{usage.documentCount}</span>}
           </button>
@@ -365,11 +353,17 @@ export default function LearnLibrary() {
                 )}
                 aria-current={shelfId === shelf.id ? "true" : undefined}
               >
-                <Library className="h-4 w-4 shrink-0" />
                 <span className="flex-1 truncate" title={shelf.name}>
                   {shelf.name}
                 </span>
-                {shelf.shareToken && <Link2 className="h-3.5 w-3.5 shrink-0 text-primary" aria-label="Shared" />}
+                {shelf.shareToken && (
+                  <span
+                    className="shrink-0 text-[11px] font-medium text-primary tabular-nums"
+                    aria-label="Shared"
+                  >
+                    {shelf.sharesCount > 0 ? `Shared · ${shelf.sharesCount}` : "Shared"}
+                  </span>
+                )}
                 <span className="text-xs tabular-nums">{shelf.documentCount}</span>
               </button>
               <DropdownMenu>
@@ -379,17 +373,23 @@ export default function LearnLibrary() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setShelfDialog({ shelf })}>
-                    <Pencil className="mr-2 h-4 w-4" /> Edit shelf
-                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setShelfDialog({ shelf })}>Edit shelf</DropdownMenuItem>
                   <DropdownMenuItem
-                    onClick={() => setShareTarget({ kind: "shelf", id: shelf.id, name: shelf.name, shareToken: shelf.shareToken })}
+                    onClick={() =>
+                      setShareTarget({
+                        kind: "shelf",
+                        id: shelf.id,
+                        name: shelf.name,
+                        shareToken: shelf.shareToken,
+                        sharesCount: shelf.sharesCount,
+                      })
+                    }
                   >
-                    <Share2 className="mr-2 h-4 w-4" /> Share shelf
+                    Share shelf
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => setDeleteShelfTarget(shelf)} className="text-destructive focus:text-destructive">
-                    <Trash2 className="mr-2 h-4 w-4" /> Delete shelf
+                    Delete shelf
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -427,13 +427,13 @@ export default function LearnLibrary() {
             {hasShelves && (
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button variant="outline" onClick={() => setVoiceNoteOpen(true)} className="font-bold">
-                  <Mic className="mr-2 h-4 w-4 text-primary" /> Voice note
+                  Voice note
                 </Button>
                 <Button variant="outline" onClick={() => setNoteOpen(true)} className="font-bold">
-                  <NotebookPen className="mr-2 h-4 w-4" /> New note
+                  New note
                 </Button>
                 <Button onClick={() => setUploadOpen(true)} className="font-bold">
-                  <Upload className="mr-2 h-4 w-4" /> Add files
+                  Add files
                 </Button>
               </div>
             )}
@@ -467,18 +467,24 @@ export default function LearnLibrary() {
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem onClick={() => setShelfDialog({ shelf: activeShelf })}>
-                      <Pencil className="mr-2 h-4 w-4" /> Edit shelf
+                      Edit shelf
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onClick={() =>
-                        setShareTarget({ kind: "shelf", id: activeShelf.id, name: activeShelf.name, shareToken: activeShelf.shareToken })
+                        setShareTarget({
+                          kind: "shelf",
+                          id: activeShelf.id,
+                          name: activeShelf.name,
+                          shareToken: activeShelf.shareToken,
+                          sharesCount: activeShelf.sharesCount,
+                        })
                       }
                     >
-                      <Share2 className="mr-2 h-4 w-4" /> Share shelf
+                      Share shelf
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onClick={() => setDeleteShelfTarget(activeShelf)} className="text-destructive focus:text-destructive">
-                      <Trash2 className="mr-2 h-4 w-4" /> Delete shelf
+                      Delete shelf
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -487,18 +493,15 @@ export default function LearnLibrary() {
           )}
 
           {shelvesError ? (
-            <div className="flex flex-col items-center justify-center border border-dashed bg-muted/20 p-12">
+            <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/20 p-8 text-left">
               <h3 className="font-bold">Connection error</h3>
-              <p className="mt-1 text-xs font-medium text-muted-foreground">We couldn&apos;t load your library.</p>
-              <Button onClick={() => refetchShelves()} variant="outline" size="sm" className="mt-4 text-xs font-bold">
+              <p className="text-xs font-medium text-muted-foreground">We couldn&apos;t load your library.</p>
+              <Button onClick={() => refetchShelves()} variant="outline" size="sm" className="mt-2 text-xs font-bold">
                 Try again
               </Button>
             </div>
           ) : !shelvesLoading && !hasShelves ? (
-            <div className="flex flex-col items-center gap-4 border border-dashed bg-muted/20 p-12 text-center">
-              <span className="flex h-12 w-12 items-center justify-center bg-primary/15 text-primary">
-                <Library className="h-6 w-6" />
-              </span>
+            <div className="flex flex-col items-start gap-4 border border-dashed bg-muted/20 p-8 text-left">
               <div className="space-y-1">
                 <h3 className="text-lg font-semibold">Start with a shelf</h3>
                 <p className="max-w-md text-sm text-muted-foreground">
@@ -506,7 +509,7 @@ export default function LearnLibrary() {
                 </p>
               </div>
               <Button onClick={() => setShelfDialog({ shelf: null })} className="font-bold">
-                <Plus className="mr-2 h-4 w-4" /> Create your first shelf
+                Create your first shelf
               </Button>
             </div>
           ) : (
@@ -591,6 +594,7 @@ export default function LearnLibrary() {
                             id: shelf.id,
                             name: shelf.name,
                             shareToken: shelf.shareToken,
+                            sharesCount: shelf.sharesCount,
                           })
                         }
                         onAddFile={() => {
@@ -607,6 +611,7 @@ export default function LearnLibrary() {
                               id: doc.id,
                               name: doc.title,
                               shareToken: doc.shareToken,
+                              sharesCount: doc.sharesCount,
                             }),
                           onCopy: (doc) => void makeCopy(doc),
                           onDelete: (doc) => setDeleteDocTarget(doc),
@@ -615,21 +620,21 @@ export default function LearnLibrary() {
                     );
                   })}
                   {q && documents.length === 0 && (
-                    <div className="flex flex-col items-center gap-3 border border-dashed bg-muted/20 p-12 text-center">
+                    <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/20 p-8 text-left">
                       <h3 className="font-semibold">Nothing matches</h3>
                       <p className="text-sm text-muted-foreground">Try other words.</p>
                     </div>
                   )}
                 </div>
               ) : documents.length === 0 ? (
-                <div className="flex flex-col items-center gap-3 border border-dashed bg-muted/20 p-12 text-center">
+                <div className="flex flex-col items-start gap-3 border border-dashed bg-muted/20 p-8 text-left">
                   <h3 className="font-semibold">{q ? "Nothing matches" : "This shelf is empty"}</h3>
                   <p className="text-sm text-muted-foreground">
                     {q ? "Try other words." : "Add files or write a note to fill it."}
                   </p>
                   {!q && (
                     <Button onClick={() => setUploadOpen(true)} variant="outline" className="font-bold">
-                      <Upload className="mr-2 h-4 w-4" /> Add files
+                      Add files
                     </Button>
                   )}
                 </div>
@@ -643,7 +648,13 @@ export default function LearnLibrary() {
                       onRename={() => setRenameTarget(document)}
                       onMove={() => setMoveTarget(document)}
                       onShare={() =>
-                        setShareTarget({ kind: "document", id: document.id, name: document.title, shareToken: document.shareToken })
+                        setShareTarget({
+                          kind: "document",
+                          id: document.id,
+                          name: document.title,
+                          shareToken: document.shareToken,
+                          sharesCount: document.sharesCount,
+                        })
                       }
                       onCopy={() => void makeCopy(document)}
                       onDelete={() => setDeleteDocTarget(document)}
@@ -683,6 +694,7 @@ export default function LearnLibrary() {
           open
           onOpenChange={(open) => !open && setCustomizeTarget(null)}
           document={customizeTarget}
+          woodTone={shelves.find((s) => s.id === customizeTarget.shelfId)?.woodTone ?? "walnut"}
           pending={updateDocument.isPending}
           onSave={saveCover}
         />

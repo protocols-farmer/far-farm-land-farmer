@@ -30,11 +30,11 @@ export const LEARN_DOCUMENTS_MAX_PER_USER = 500;
 // Everything one member keeps in Cloudinary (PDF and Word files).
 export const LEARN_STORAGE_MAX_BYTES_PER_USER = 500 * 1024 * 1024;
 
-// Uploads (multipart): one file, and an optional title.
+// Uploads (multipart): one file, and optional title / coverStyle / coverColor fields.
 export const LEARN_FILE_FIELD = "file";
 export const LEARN_FILE_MAX_BYTES = 25 * 1024 * 1024;
 export const LEARN_TEXT_FILE_MAX_BYTES = 2 * 1024 * 1024;
-export const LEARN_UPLOAD_FIELDS_MAX_COUNT = 1;
+export const LEARN_UPLOAD_FIELDS_MAX_COUNT = 4;
 export const LEARN_UPLOAD_FIELD_MAX_BYTES = 1024;
 export const LEARN_PDF_MAX_PAGES = 2000;
 export const LEARN_FILE_NAME_MAX_LENGTH = 200;
@@ -51,6 +51,8 @@ export const LEARN_SEARCH_RESULTS_LIMIT = 50;
 export const LEARN_FILES_SUBFOLDER = "learn";
 // The share link's secret: 24 random bytes, base64url (32 characters).
 export const LEARN_SHARE_TOKEN_BYTES = 24;
+// Same sharer counts once per shelf/document per this many seconds (matching Posts).
+export const LEARN_SHARE_DEDUPE_SECONDS = 60;
 
 export const LEARN_SHELF_WOOD_TONES = ["walnut", "oak", "mahogany", "ebony"] as const;
 export type LearnShelfWoodTone = (typeof LEARN_SHELF_WOOD_TONES)[number];
@@ -66,6 +68,9 @@ export type LearnShelfDecoration = (typeof LEARN_SHELF_DECORATIONS)[number];
 
 export const LEARN_BOOK_COVER_STYLES = ["realistic", "minimal", "artistic"] as const;
 export type LearnBookCoverStyle = (typeof LEARN_BOOK_COVER_STYLES)[number];
+
+export const LEARN_VIEW_MODES = ["grid", "bookshelf"] as const;
+export type LearnViewMode = (typeof LEARN_VIEW_MODES)[number];
 
 export const LEARN_BOOK_COVER_COLORS = [
   "burgundy",
@@ -89,6 +94,7 @@ export type LearnShelfView = {
   documentCount: number;
   /** The secret part of the share link, or null when the shelf isn't shared. */
   shareToken: string | null;
+  sharesCount: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -112,6 +118,7 @@ export type LearnDocumentSummary = {
   coverColor: LearnBookCoverColor;
   shelfOrder: number;
   shareToken: string | null;
+  sharesCount: number;
   lastOpenedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -154,6 +161,7 @@ export type LearnSharedView =
         description: string;
         woodTone: LearnShelfWoodTone;
         decoration: LearnShelfDecoration;
+        sharesCount: number;
       };
       documents: LearnDocumentSummary[];
     }
@@ -234,6 +242,7 @@ export type LearnAiSettingsView = {
   provider: LearnAiProvider | null;
   providers: Record<LearnAiProvider, LearnAiProviderInfo>;
   audio: LearnAudioSettingsView;
+  libraryViewMode: LearnViewMode;
 };
 
 // An earlier message of a chat, as the AI is given it.
@@ -287,6 +296,7 @@ export type LearnClassInviteKind = (typeof LEARN_CLASS_INVITE_KINDS)[number];
 
 export const LEARN_CLASS_NAME_MAX_LENGTH = 80;
 export const LEARN_CLASS_DESCRIPTION_MAX_LENGTH = 500;
+export const LEARN_CLASS_BAN_REASON_MAX_LENGTH = 300;
 export const LEARN_CLASSES_MAX_OWNED_PER_USER = 50;
 export const LEARN_CLASS_MAX_MEMBERS = 200;
 export const LEARN_CLASS_JOIN_TOKEN_BYTES = 24;
@@ -348,12 +358,21 @@ export type LearnClassView = {
   updatedAt: string;
 };
 
+export type LearnClassBanView = {
+  userId: string;
+  reason: string;
+  createdAt: string;
+  user: LearnClassUserSnippet;
+};
+
 export type LearnClassDetailView = LearnClassView & {
   members: LearnClassMemberView[];
   /** Owner only; empty for participants. */
   pendingInvites: LearnClassInviteView[];
   /** Owner only; empty for participants. */
   pendingRequests: LearnClassInviteView[];
+  /** Owner only; empty for participants. */
+  bannedMembers: LearnClassBanView[];
 };
 
 export type LearnClassJoinPreview = {
@@ -364,6 +383,7 @@ export type LearnClassJoinPreview = {
   memberCount: number;
   requiresApproval: boolean;
   alreadyMember: boolean;
+  isBanned: boolean;
   pendingStatus: LearnClassInviteKind | null;
 };
 
@@ -413,6 +433,13 @@ export const LEARN_HOMEWORK_REF_FILES_MAX = 5;
 export const LEARN_HOMEWORK_REF_SUBFOLDER = "learn-homework-ref";
 export const LEARN_HOMEWORK_AI_CONTEXT_MAX_CHARS = 50000;
 export const LEARN_HOMEWORK_AI_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+
+export type LearnHomeworkQuestionFileView = {
+  fileName: string;
+  fileSizeBytes: number;
+  fileMimeType: string;
+  hasText: boolean;
+};
 
 export type LearnHomeworkReferenceFileView = {
   id: string;
@@ -528,6 +555,8 @@ export type LearnHomeworkSummaryView = {
 
 export type LearnHomeworkDetailView = LearnHomeworkSummaryView & {
   showModelAnswersAfterGrading: boolean;
+  /** Optional teacher-uploaded question sheet (PDF/DOCX/TXT/MD), visible to students once published. */
+  questionFile: LearnHomeworkQuestionFileView | null;
   /** Owner only (empty string for participants). */
   gradingNotes: string;
   /** Owner only: class shelf docs attached as reference for AI grading. */

@@ -43,6 +43,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import FieldCounter from "@/components/shared/FieldCounter";
 import { DictateButton, SpeakTextButton } from "./LearnAudioControls";
 
 // Answers are Markdown; raw HTML in them is escaped, and the result sanitized again.
@@ -226,8 +227,8 @@ function Composer({
 
   return (
     <div className="shrink-0 border-t bg-card/60 p-3">
-      {(context.currentPage !== undefined || context.selection || image) && (
-        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-xs">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
           {context.currentPage !== undefined && (
             <button
               type="button"
@@ -274,7 +275,8 @@ function Composer({
             </span>
           )}
         </div>
-      )}
+        <FieldCounter count={text.length} max={LEARN_AI_QUESTION_MAX_LENGTH} className="ml-auto" />
+      </div>
       <div className="flex items-end gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -330,6 +332,7 @@ function Composer({
           }}
           placeholder={disabledReason ?? placeholder}
           disabled={disabledReason !== null}
+          maxLength={LEARN_AI_QUESTION_MAX_LENGTH}
           rows={1}
           className="max-h-40 min-h-9 resize-none text-sm"
           aria-label="Your question"
@@ -358,9 +361,7 @@ function Composer({
         )}
       </div>
       {tooLong && (
-        <p className="mt-1 text-xs text-destructive">
-          {text.length} / {LEARN_AI_QUESTION_MAX_LENGTH} characters: please shorten the question.
-        </p>
+        <p className="mt-1 text-xs text-destructive">Please shorten the question.</p>
       )}
     </div>
   );
@@ -472,10 +473,10 @@ function AiMessages({
         </div>
       )}
       {!loading && messages.length === 0 && !pending && (
-        <div className="space-y-4 py-6 text-center">
+        <div className="space-y-4 py-6 text-left">
           <p className="text-sm text-muted-foreground">{emptyHint}</p>
           {starterPrompts && starterPrompts.length > 0 && onPickStarterPrompt && (
-            <div className="mx-auto flex max-w-xl flex-wrap justify-center gap-2">
+            <div className="flex max-w-xl flex-wrap gap-2">
               {starterPrompts.map((prompt) => (
                 <Button
                   key={prompt}

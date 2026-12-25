@@ -144,13 +144,6 @@ export default function UpdateForm({ existingUpdate }: { existingUpdate?: AppUpd
   return (
     <Card className="p-4 sm:p-6">
       <form onSubmit={handleSubmit(onSubmit, () => setMode("write"))} className="space-y-8" noValidate>
-        {formError && (
-          <Alert variant="destructive">
-            <AlertTitle className="font-bold">Couldn&apos;t save</AlertTitle>
-            <AlertDescription>{formError}</AlertDescription>
-          </Alert>
-        )}
-
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <Label htmlFor="title">Title</Label>
@@ -254,6 +247,13 @@ export default function UpdateForm({ existingUpdate }: { existingUpdate?: AppUpd
                 ))}
               </ul>
             </AlertDescription>
+          </Alert>
+        )}
+
+        {formError && (
+          <Alert variant="destructive">
+            <AlertTitle className="font-bold">Couldn&apos;t save</AlertTitle>
+            <AlertDescription>{formError}</AlertDescription>
           </Alert>
         )}
 

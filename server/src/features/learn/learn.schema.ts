@@ -10,6 +10,7 @@ import {
   LEARN_AUDIO_ENGINES,
   LEARN_BOOK_COVER_COLORS,
   LEARN_BOOK_COVER_STYLES,
+  LEARN_CLASS_BAN_REASON_MAX_LENGTH,
   LEARN_CLASS_DESCRIPTION_MAX_LENGTH,
   LEARN_CLASS_NAME_MAX_LENGTH,
   LEARN_DOCUMENT_TITLE_MAX_LENGTH,
@@ -40,6 +41,7 @@ import {
   LEARN_SHELF_WOOD_TONES,
   LEARN_STT_LANGUAGE_MAX_LENGTH,
   LEARN_TTS_TEXT_MAX_LENGTH,
+  LEARN_VIEW_MODES,
 } from "./learn.types.ts";
 
 export const learnIdSchema = z.uuid({ error: "That link isn't valid." });
@@ -138,7 +140,7 @@ export const listDocumentsQuerySchema = z.strictObject({
     .optional(),
 });
 
-// POST /learn/shelves/:shelfId/documents (multipart text field next to the file).
+// POST /learn/shelves/:shelfId/documents (multipart text fields next to the file).
 export const uploadDocumentFieldsSchema = z.strictObject({
   // "" or missing = the file's name.
   title: z
@@ -155,6 +157,8 @@ export const uploadDocumentFieldsSchema = z.strictObject({
         }),
     )
     .optional(),
+  coverStyle: z.enum(LEARN_BOOK_COVER_STYLES, { error: "Pick a book cover style." }).optional(),
+  coverColor: z.enum(LEARN_BOOK_COVER_COLORS, { error: "Pick a book cover color." }).optional(),
 });
 
 // POST /learn/shelves/:shelfId/notes
@@ -177,6 +181,8 @@ export const createNoteSchema = z.strictObject({
     .string()
     .max(LEARN_NOTE_HTML_MAX_LENGTH, { error: "The note is too long." })
     .default(""),
+  coverStyle: z.enum(LEARN_BOOK_COVER_STYLES, { error: "Pick a book cover style." }).optional(),
+  coverColor: z.enum(LEARN_BOOK_COVER_COLORS, { error: "Pick a book cover color." }).optional(),
 });
 
 // PATCH /learn/documents/:documentId (at least one field). html only for notes.
@@ -230,7 +236,7 @@ const aiModelIdSchema = z
   .min(1, { error: "Pick a model from the list." })
   .max(100, { error: "Pick a model from the list." });
 
-// PATCH /learn/ai/settings: the default AI, default text models, and audio preferences.
+// PATCH /learn/ai/settings: the default AI, default text models, audio, and library layout preferences.
 export const aiSettingsSchema = z
   .strictObject({
     provider: z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini or Claude." }).optional(),
@@ -241,6 +247,7 @@ export const aiSettingsSchema = z
     ttsVoice: aiModelIdSchema.optional(),
     sttEngine: z.enum(LEARN_AUDIO_ENGINES, { error: "Pick Browser or Gemini transcription." }).optional(),
     sttModel: aiModelIdSchema.optional(),
+    libraryViewMode: z.enum(LEARN_VIEW_MODES, { error: "Pick Grid or Bookshelf view." }).optional(),
   })
   .refine(
     (value) =>
@@ -251,7 +258,8 @@ export const aiSettingsSchema = z
       value.ttsModel !== undefined ||
       value.ttsVoice !== undefined ||
       value.sttEngine !== undefined ||
-      value.sttModel !== undefined,
+      value.sttModel !== undefined ||
+      value.libraryViewMode !== undefined,
     { error: "Nothing to change." },
   );
 
@@ -449,6 +457,20 @@ export const inviteToClassSchema = z.strictObject({
         .min(1, { error: "Enter the username to invite." })
         .max(30, { error: "That username isn't valid." }),
     ),
+});
+
+// POST /learn/classes/:classId/bans/:userId
+export const banClassMemberSchema = z.strictObject({
+  reason: z
+    .string()
+    .trim()
+    .max(LEARN_CLASS_BAN_REASON_MAX_LENGTH, {
+      error: `A ban reason can be at most ${LEARN_CLASS_BAN_REASON_MAX_LENGTH} characters.`,
+    })
+    .refine((value) => !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value), {
+      error: "The reason contains a character we can't save.",
+    })
+    .default(""),
 });
 
 // GET /learn/classes/:classId/documents?q=

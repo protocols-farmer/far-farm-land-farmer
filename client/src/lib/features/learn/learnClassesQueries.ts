@@ -8,6 +8,7 @@ import type {
   LearnBookCoverColor,
   LearnBookCoverStyle,
   LearnClass,
+  LearnClassBan,
   LearnClassDetail,
   LearnClassInvite,
   LearnClassJoinPreview,
@@ -283,6 +284,35 @@ export const useRemoveClassMember = () => {
   });
 };
 
+export const useBanClassMember = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ classId, userId, reason }: { classId: string; userId: string; reason?: string }) =>
+      apiRequest<{ data: { ban: LearnClassBan } }>(
+        `/learn/classes/${id(classId)}/bans/${id(userId)}`,
+        { method: "POST", json: { reason: reason ?? "" } },
+      ),
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
+      queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(args.classId) });
+    },
+  });
+};
+
+export const useUnbanClassMember = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ classId, userId }: { classId: string; userId: string }) =>
+      apiRequest<{ data: { unbanned: true } }>(
+        `/learn/classes/${id(classId)}/bans/${id(userId)}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(args.classId) });
+    },
+  });
+};
+
 // ================================================================ class shelf documents
 
 export const useClassDocuments = (classId: string, q: string) =>
@@ -303,9 +333,23 @@ export const useClassDocuments = (classId: string, q: string) =>
 export const useUploadClassDocument = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ classId, file, title }: { classId: string; file: File; title?: string }) => {
+    mutationFn: ({
+      classId,
+      file,
+      title,
+      coverStyle,
+      coverColor,
+    }: {
+      classId: string;
+      file: File;
+      title?: string;
+      coverStyle?: LearnBookCoverStyle;
+      coverColor?: LearnBookCoverColor;
+    }) => {
       const formData = new FormData();
       if (title) formData.append("title", title);
+      if (coverStyle) formData.append("coverStyle", coverStyle);
+      if (coverColor) formData.append("coverColor", coverColor);
       formData.append("file", file, file.name);
       return apiRequest<{ data: { document: LearnDocumentSummary } }>(
         `/learn/classes/${id(classId)}/documents`,
@@ -324,10 +368,27 @@ export const useUploadClassDocument = () => {
 export const useCreateClassNote = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ classId, title, html }: { classId: string; title: string; html: string }) =>
+    mutationFn: ({
+      classId,
+      title,
+      html,
+      coverStyle,
+      coverColor,
+    }: {
+      classId: string;
+      title: string;
+      html: string;
+      coverStyle?: LearnBookCoverStyle;
+      coverColor?: LearnBookCoverColor;
+    }) =>
       apiRequest<{ data: { document: LearnDocumentSummary } }>(`/learn/classes/${id(classId)}/notes`, {
         method: "POST",
-        json: { title, html },
+        json: {
+          title,
+          html,
+          ...(coverStyle ? { coverStyle } : {}),
+          ...(coverColor ? { coverColor } : {}),
+        },
       }),
     onSuccess: (_data, args) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.documentsAll(args.classId) });

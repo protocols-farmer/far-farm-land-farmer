@@ -7,7 +7,13 @@ import LearnGate from "@/components/layouts/learn/LearnGate";
 
 export default function LearnLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-dvh flex-col overflow-hidden">
+    <div
+      className="flex flex-col overflow-hidden"
+      style={{
+        height:
+          "calc(100dvh - var(--maintenance-banner-h, 0px) - var(--announcement-banner-h, 0px) - var(--verification-banner-h, 0px))",
+      }}
+    >
       <LearnTopBar />
       <main className="flex min-h-0 flex-1 flex-col">
         <LearnGate>{children}</LearnGate>

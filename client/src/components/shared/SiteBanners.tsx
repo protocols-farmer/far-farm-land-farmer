@@ -1,7 +1,7 @@
 //src/components/shared/SiteBanners.tsx
 "use client";
 
-import React, { useSyncExternalStore } from "react";
+import React, { useEffect, useRef, useSyncExternalStore } from "react";
 import { X } from "lucide-react";
 import { useMe } from "@/lib/features/auth/authQueries";
 import { ADMIN_ROLES, type SiteSettings } from "@/lib/features/site/siteQueries";
@@ -66,25 +66,82 @@ export default function SiteBanners({ site }: { site: SiteSettings }) {
   const showAnnouncement =
     announcement !== null && dismissedAt !== undefined && dismissedAt !== announcement.publishedAt;
 
+  const maintenanceRef = useRef<HTMLDivElement | null>(null);
+  const announcementRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!site.maintenance.enabled || !maintenanceRef.current) {
+      root.style.setProperty("--maintenance-banner-h", "0px");
+      return;
+    }
+    const el = maintenanceRef.current;
+    const sync = () => {
+      root.style.setProperty(
+        "--maintenance-banner-h",
+        `${Math.ceil(el.getBoundingClientRect().height)}px`,
+      );
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      root.style.setProperty("--maintenance-banner-h", "0px");
+    };
+  }, [site.maintenance.enabled, site.maintenance.message, isAdmin]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!showAnnouncement || !announcement || !announcementRef.current) {
+      root.style.setProperty("--announcement-banner-h", "0px");
+      return;
+    }
+    const el = announcementRef.current;
+    const sync = () => {
+      root.style.setProperty(
+        "--announcement-banner-h",
+        `${Math.ceil(el.getBoundingClientRect().height)}px`,
+      );
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      root.style.setProperty("--announcement-banner-h", "0px");
+    };
+  }, [showAnnouncement, announcement]);
+
   return (
     <>
       {site.maintenance.enabled && (
-        <div role="status" className="border-b border-orange-500/50 bg-orange-500/10 px-4 py-2">
-          <div className="mx-auto flex max-w-6xl flex-col gap-0.5 text-sm">
-            <p className="font-semibold text-foreground">
-              {isAdmin
-                ? "Maintenance mode is on. Members can only look around; you can still make changes."
-                : "Far Farm Land is under maintenance. You can look around, but changes are paused for now."}
-            </p>
-            {site.maintenance.message && (
-              <p className="text-muted-foreground">{site.maintenance.message}</p>
-            )}
+        <div
+          ref={maintenanceRef}
+          role="status"
+          className="sticky top-0 z-50 border-b border-orange-500/50 bg-background"
+        >
+          <div className="bg-orange-500/10 px-4 py-2">
+            <div className="mx-auto flex max-w-6xl flex-col gap-0.5 text-sm">
+              <p className="font-semibold text-foreground">
+                {isAdmin
+                  ? "Maintenance mode is on. Members can only look around; you can still make changes."
+                  : "Far Farm Land is under maintenance. You can look around, but changes are paused for now."}
+              </p>
+              {site.maintenance.message && (
+                <p className="text-muted-foreground">{site.maintenance.message}</p>
+              )}
+            </div>
           </div>
         </div>
       )}
 
       {showAnnouncement && announcement && (
-        <div role="status" className={cn("border-b px-4 py-2", TONE_CLASSES[announcement.tone])}>
+        <div
+          ref={announcementRef}
+          role="status"
+          className={cn("border-b px-4 py-2", TONE_CLASSES[announcement.tone])}
+        >
           <div className="mx-auto flex max-w-6xl items-start justify-between gap-3">
             <p className="text-sm text-foreground">
               {announcement.message}

@@ -101,6 +101,20 @@ export const useShareShelf = () => {
   });
 };
 
+export const useRecordShelfShare = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (shelfId: string) =>
+      apiRequest<{ data: { sharesCount: number } }>(`/learn/shelves/${id(shelfId)}/shares`, {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: learnKeys.shelves });
+      queryClient.invalidateQueries({ queryKey: ["learn", "shared"] });
+    },
+  });
+};
+
 // ================================================================ documents
 
 export const useDocuments = (shelfId: string | null, q: string) =>
@@ -128,10 +142,24 @@ const refreshLibrary = (queryClient: ReturnType<typeof useQueryClient>) => {
 export const useUploadDocument = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ shelfId, file, title }: { shelfId: string; file: File; title?: string }) => {
+    mutationFn: ({
+      shelfId,
+      file,
+      title,
+      coverStyle,
+      coverColor,
+    }: {
+      shelfId: string;
+      file: File;
+      title?: string;
+      coverStyle?: LearnBookCoverStyle;
+      coverColor?: LearnBookCoverColor;
+    }) => {
       const formData = new FormData();
-      // The title goes first: the server reads the form in order.
+      // Text fields go first: the server reads the form in order.
       if (title) formData.append("title", title);
+      if (coverStyle) formData.append("coverStyle", coverStyle);
+      if (coverColor) formData.append("coverColor", coverColor);
       formData.append("file", file, file.name);
       return apiRequest<{ data: { document: LearnDocumentSummary } }>(`/learn/shelves/${id(shelfId)}/documents`, {
         method: "POST",
@@ -145,10 +173,27 @@ export const useUploadDocument = () => {
 export const useCreateNote = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ shelfId, title, html }: { shelfId: string; title: string; html: string }) =>
+    mutationFn: ({
+      shelfId,
+      title,
+      html,
+      coverStyle,
+      coverColor,
+    }: {
+      shelfId: string;
+      title: string;
+      html: string;
+      coverStyle?: LearnBookCoverStyle;
+      coverColor?: LearnBookCoverColor;
+    }) =>
       apiRequest<{ data: { document: LearnDocumentSummary } }>(`/learn/shelves/${id(shelfId)}/notes`, {
         method: "POST",
-        json: { title, html },
+        json: {
+          title,
+          html,
+          ...(coverStyle ? { coverStyle } : {}),
+          ...(coverColor ? { coverColor } : {}),
+        },
       }),
     onSuccess: () => refreshLibrary(queryClient),
   });
@@ -234,6 +279,21 @@ export const useShareDocument = () => {
     onSuccess: (_data, args) => {
       queryClient.invalidateQueries({ queryKey: learnKeys.documentLists });
       queryClient.invalidateQueries({ queryKey: learnKeys.document(args.documentId) });
+    },
+  });
+};
+
+export const useRecordDocumentShare = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (documentId: string) =>
+      apiRequest<{ data: { sharesCount: number } }>(`/learn/documents/${id(documentId)}/shares`, {
+        method: "POST",
+      }),
+    onSuccess: (_data, documentId) => {
+      queryClient.invalidateQueries({ queryKey: learnKeys.documentLists });
+      queryClient.invalidateQueries({ queryKey: learnKeys.document(documentId) });
+      queryClient.invalidateQueries({ queryKey: ["learn", "shared"] });
     },
   });
 };

@@ -29,6 +29,7 @@ import { getErrorMessage } from "@/lib/api/client";
 import { useAiSettings } from "@/lib/features/learn/learnAiQueries";
 import {
   homeworkAnswerFileUrl,
+  homeworkQuestionFileUrl,
   useAiGradeAllSubmissions,
   useAiGradeSubmission,
   useApproveAllAiDrafts,
@@ -41,12 +42,16 @@ import {
   formatBytes,
   formatLateDuration,
   LEARN_AI_PROVIDER_LABELS,
+  LEARN_HOMEWORK_APPEAL_MAX_LENGTH,
+  LEARN_HOMEWORK_FEEDBACK_MAX_LENGTH,
   LEARN_HOMEWORK_KIND_LABELS,
+  LEARN_HOMEWORK_OVERALL_FEEDBACK_MAX_LENGTH,
   LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS,
   type LearnHomeworkDetail,
   type LearnHomeworkQuestion,
   type LearnHomeworkSubmissionDetail,
 } from "@/lib/features/learn/learnTypes";
+import FieldCounter from "@/components/shared/FieldCounter";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -320,10 +325,7 @@ function SubmissionGradingPanel({
       {/* Appeal callout */}
       {submission.appealMessage && (
         <Card className="space-y-2 border border-destructive/40 bg-destructive/5 p-4">
-          <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-destructive">
-            <Flag className="h-3.5 w-3.5" />
-            Student appeal
-          </p>
+          <p className="text-xs font-bold text-destructive">Student appeal</p>
           <p className="whitespace-pre-wrap text-sm">{submission.appealMessage}</p>
         </Card>
       )}
@@ -443,12 +445,19 @@ function SubmissionGradingPanel({
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor={`grade-fb-${q.id}`} className="text-xs">
-                    Feedback (optional)
-                  </Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor={`grade-fb-${q.id}`} className="text-xs">
+                      Feedback (optional)
+                    </Label>
+                    <FieldCounter
+                      count={(feedbackByQ[q.id] ?? "").length}
+                      max={LEARN_HOMEWORK_FEEDBACK_MAX_LENGTH}
+                    />
+                  </div>
                   <Input
                     id={`grade-fb-${q.id}`}
                     disabled={!canEditScores}
+                    maxLength={LEARN_HOMEWORK_FEEDBACK_MAX_LENGTH}
                     value={feedbackByQ[q.id] ?? ""}
                     onChange={(e) => setFeedbackByQ((prev) => ({ ...prev, [q.id]: e.target.value }))}
                     placeholder="Comment on this answer..."
@@ -464,11 +473,15 @@ function SubmissionGradingPanel({
       {/* Overall feedback & submit button */}
       <Card className="space-y-4 border bg-card p-5">
         <div className="space-y-1.5">
-          <Label htmlFor="hw-overall-fb">Overall feedback (optional)</Label>
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="hw-overall-fb">Overall feedback (optional)</Label>
+            <FieldCounter count={overallFeedback.length} max={LEARN_HOMEWORK_OVERALL_FEEDBACK_MAX_LENGTH} />
+          </div>
           <Textarea
             id="hw-overall-fb"
             rows={3}
             disabled={!canEditScores}
+            maxLength={LEARN_HOMEWORK_OVERALL_FEEDBACK_MAX_LENGTH}
             value={overallFeedback}
             onChange={(e) => setOverallFeedback(e.target.value)}
             placeholder="General notes for the student..."
@@ -477,10 +490,14 @@ function SubmissionGradingPanel({
 
         {isAppealed && (
           <div className="space-y-1.5">
-            <Label htmlFor="hw-resolution-note">Resolution note</Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="hw-resolution-note">Resolution note</Label>
+              <FieldCounter count={resolutionNote.length} max={LEARN_HOMEWORK_APPEAL_MAX_LENGTH} />
+            </div>
             <Textarea
               id="hw-resolution-note"
               rows={2}
+              maxLength={LEARN_HOMEWORK_APPEAL_MAX_LENGTH}
               value={resolutionNote}
               onChange={(e) => setResolutionNote(e.target.value)}
               placeholder="Explain your final decision on the appeal..."
@@ -712,7 +729,7 @@ export default function HomeworkGradeView({
 
       {subTab === "submissions" &&
         (homework.studentRows.length === 0 ? (
-          <div className="border border-dashed bg-muted/15 p-10 text-center text-sm text-muted-foreground">
+          <div className="border border-dashed bg-muted/15 p-8 text-left text-sm text-muted-foreground">
             No participants in this class yet. Invite members from the Members tab.
           </div>
         ) : (
@@ -863,6 +880,27 @@ export default function HomeworkGradeView({
 
       {subTab === "questions" && (
         <div className="space-y-4">
+          {homework.questionFile && (
+            <Card
+              className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4"
+              data-testid="hw-owner-question-sheet"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-muted-foreground">Attached question sheet</p>
+                <p className="truncate text-sm font-semibold">{homework.questionFile.fileName}</p>
+                <p className="text-xs text-muted-foreground">
+                  {formatBytes(homework.questionFile.fileSizeBytes)}
+                  {homework.questionFile.hasText ? " · Text extracted for AI" : " · File only"}
+                </p>
+              </div>
+              <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
+                <a href={homeworkQuestionFileUrl(classId, homework.id)} target="_blank" rel="noreferrer">
+                  <Download className="mr-1.5 h-3.5 w-3.5" />
+                  Open question sheet
+                </a>
+              </Button>
+            </Card>
+          )}
           {homework.questions.map((q) => (
             <Card key={q.id} className="space-y-3 border bg-card p-5">
               <div className="flex items-center justify-between gap-2 text-xs">
