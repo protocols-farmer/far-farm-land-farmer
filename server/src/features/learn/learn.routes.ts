@@ -31,6 +31,7 @@ import {
   getAiChatController,
   getAiSettingsController,
   listAiChatsController,
+  refreshAiKeyModelsController,
   removeAiKeyController,
   saveAiKeyController,
   updateAiChatController,
@@ -141,6 +142,7 @@ learnRouter.get("/shared/:token/documents/:documentId/file", requireAuth, shared
 learnRouter.get("/ai/settings", requireAuth, getAiSettingsController);
 learnRouter.patch("/ai/settings", requireAuth, updateAiSettingsController);
 learnRouter.put("/ai/keys/:provider", requireAuth, requireVerifiedEmail, saveAiKeyController);
+learnRouter.post("/ai/keys/:provider/refresh", requireAuth, requireVerifiedEmail, refreshAiKeyModelsController);
 learnRouter.delete("/ai/keys/:provider", requireAuth, removeAiKeyController);
 learnRouter.get("/ai/chats", requireAuth, listAiChatsController);
 learnRouter.post("/ai/chats", requireAuth, requireVerifiedEmail, createAiChatController);

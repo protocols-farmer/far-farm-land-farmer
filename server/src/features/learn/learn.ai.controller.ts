@@ -51,6 +51,7 @@ import {
   getAiSettings,
   listAiChats,
   prepareAiQuestion,
+  refreshAiKeyModels,
   removeAiKey,
   saveAiAnswer,
   saveAiKey,
@@ -82,11 +83,15 @@ const documentNotFound = (res: Response): void => {
   res.status(404).json({ error: { code: "DOCUMENT_NOT_FOUND", message: "We couldn't find that document." } });
 };
 
-const PROVIDER_NAMES: Record<LearnAiProvider, string> = { gemini: "Gemini", claude: "Claude" };
+const PROVIDER_NAMES: Record<LearnAiProvider, string> = {
+  gemini: "Gemini",
+  claude: "Claude",
+  openai: "OpenAI",
+};
 
 // No key for that AI (null: no key at all): the member adds one in Learn settings.
 const noKey = (res: Response, provider: LearnAiProvider | null): void => {
-  let message = "Add your Gemini or Claude key in Learn settings to use the AI.";
+  let message = "Add your Gemini, Claude, or OpenAI key in Learn settings to use the AI.";
   if (provider !== null) {
     message = `Add your ${PROVIDER_NAMES[provider]} key in Learn settings, or pick another AI.`;
   }
@@ -218,7 +223,7 @@ export const saveAiKeyController = async (req: Request, res: Response): Promise<
   }
   const provider = aiProviderParamSchema.safeParse(req.params["provider"]);
   if (!provider.success) {
-    res.status(404).json({ error: { code: "AI_NOT_FOUND", message: "Learn works with Gemini and Claude only." } });
+    res.status(404).json({ error: { code: "AI_NOT_FOUND", message: "Learn works with Gemini, Claude, and OpenAI." } });
     return;
   }
   const parsed = aiKeySchema.safeParse(req.body);
@@ -226,9 +231,7 @@ export const saveAiKeyController = async (req: Request, res: Response): Promise<
     validationFailed(res, "Please check your key.", parsed.error);
     return;
   }
-  // One small call to the AI with the key: a wrong key, or (Claude) an account without
-  // credit, is caught now rather than at the first question. Its error is logged where
-  // it happens (learn/gemini, learn/claude).
+  // Check the key with its provider and sync live models at the same time.
   let check;
   try {
     check = await checkAiKey(provider.data, parsed.data.key);
@@ -245,13 +248,86 @@ export const saveAiKeyController = async (req: Request, res: Response): Promise<
   }
   let settings;
   try {
-    settings = await saveAiKey(authUser.userId, provider.data, parsed.data.key);
+    settings = await saveAiKey(authUser.userId, provider.data, parsed.data.key, check.syncedModels);
   } catch (err) {
     process.stderr.write(`[LEARN_AI_KEYS] Saving a ${provider.data} key of ${authUser.userId} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
     internalError(res, "We couldn't save your key. Please try again.");
     return;
   }
   res.status(200).json({ data: { settings: settings } });
+};
+
+// ===========================================================================
+// POST /learn/ai/keys/:provider/refresh
+// ===========================================================================
+export const refreshAiKeyModelsController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  let accountLimit;
+  try {
+    accountLimit = await redis.incrementInFixedWindow(
+      `${REDIS_KEY_PREFIX}rl:learn-ai-key:account:${authUser.userId}`,
+      LEARN_AI_KEY_LIMIT_WINDOW_SECONDS,
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_AI_KEY_REFRESH] Rate limit check failed for user ${authUser.userId} (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    res.status(503).json({
+      error: { code: "SERVICE_UNAVAILABLE", message: "This is temporarily unavailable. Please try again in a minute." },
+    });
+    return;
+  }
+  if (accountLimit.count > LEARN_AI_KEY_LIMIT_PER_ACCOUNT) {
+    res.setHeader("Retry-After", String(accountLimit.ttlSeconds));
+    res.status(429).json({
+      error: {
+        code: "RATE_LIMITED",
+        message: "You've refreshed AI models too many times in a short window. Please wait a bit and try again.",
+        retryAfterSeconds: accountLimit.ttlSeconds,
+      },
+    });
+    return;
+  }
+  const provider = aiProviderParamSchema.safeParse(req.params["provider"]);
+  if (!provider.success) {
+    res.status(404).json({ error: { code: "AI_NOT_FOUND", message: "Learn works with Gemini, Claude, and OpenAI." } });
+    return;
+  }
+  let result;
+  try {
+    result = await refreshAiKeyModels(authUser.userId, provider.data);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_AI_KEY_REFRESH] Refreshing ${provider.data} models for ${authUser.userId} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't refresh models right now. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    res.status(404).json({ error: { code: "AI_KEY_NOT_FOUND", message: "There's no saved key for that AI." } });
+    return;
+  }
+  if (result.outcome === "key_unreadable") {
+    res.status(409).json({
+      error: {
+        code: "AI_KEY_UNREADABLE",
+        message: `Your saved ${PROVIDER_NAMES[provider.data]} key couldn't be read. Please add it again in Learn settings.`,
+        provider: provider.data,
+      },
+    });
+    return;
+  }
+  if (result.outcome === "key_refused") {
+    res.status(422).json({
+      error: { code: "AI_KEY_REFUSED", message: result.problem.message, reason: result.problem.code },
+    });
+    return;
+  }
+  res.status(200).json({ data: { settings: result.settings } });
 };
 
 // ===========================================================================
@@ -265,7 +341,7 @@ export const removeAiKeyController = async (req: Request, res: Response): Promis
   }
   const provider = aiProviderParamSchema.safeParse(req.params["provider"]);
   if (!provider.success) {
-    res.status(404).json({ error: { code: "AI_NOT_FOUND", message: "Learn works with Gemini and Claude only." } });
+    res.status(404).json({ error: { code: "AI_NOT_FOUND", message: "Learn works with Gemini, Claude, and OpenAI." } });
     return;
   }
   let result;

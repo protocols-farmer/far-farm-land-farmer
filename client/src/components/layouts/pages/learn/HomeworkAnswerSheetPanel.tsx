@@ -52,17 +52,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { ModelPicker } from "./ModelPicker";
 
-const AI_PROVIDERS: LearnAiProvider[] = ["gemini", "claude"];
+const AI_PROVIDERS: LearnAiProvider[] = ["gemini", "claude", "openai"];
 const MAX_CONTEXT_DOCS = 5;
 const MAX_REF_FILES = 5;
 
@@ -103,38 +95,26 @@ export function GradingAiModelSelect({
   }
   const selectValue = `${effectiveProvider}:${effectiveModel}`;
 
+  const groups = withKeys.map((prov) => ({
+    key: prov,
+    label: LEARN_AI_PROVIDER_LABELS[prov],
+    valuePrefix: `${prov}:`,
+    options: settings.providers[prov].models,
+  }));
+
   return (
-    <Select
+    <ModelPicker
       value={selectValue}
+      groups={groups}
       onValueChange={(raw) => {
         const [prov, ...rest] = raw.split(":");
         onChange({ provider: prov as LearnAiProvider, model: rest.join(":") });
       }}
+      placeholder="Pick a model"
+      ariaLabel="AI grading model"
       disabled={disabled}
-    >
-      <SelectTrigger className="h-8 w-auto max-w-[14rem] gap-1.5 text-xs font-semibold" aria-label="AI grading model">
-        <SelectValue placeholder="Pick a model" />
-      </SelectTrigger>
-      <SelectContent align="end">
-        {withKeys.map((prov) => (
-          <SelectGroup key={prov}>
-            <SelectLabel className="text-xs font-bold text-primary">
-              {LEARN_AI_PROVIDER_LABELS[prov]}
-            </SelectLabel>
-            {settings.providers[prov].models.map((opt) => (
-              <SelectItem key={opt.id} value={`${prov}:${opt.id}`} className="text-xs">
-                {opt.label}
-                {opt.isDefault && (
-                  <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
-                    Default
-                  </span>
-                )}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        ))}
-      </SelectContent>
-    </Select>
+      className="h-8 w-auto max-w-[14rem] gap-1.5 text-xs font-semibold"
+    />
   );
 }
 
@@ -169,7 +149,7 @@ export default function HomeworkAnswerSheetPanel({
 
   const aiSettings = aiSettingsData?.data.settings;
   const hasAnyAiKey = aiSettings
-    ? aiSettings.providers.gemini.hasKey || aiSettings.providers.claude.hasKey
+    ? aiSettings.providers.gemini.hasKey || aiSettings.providers.claude.hasKey || aiSettings.providers.openai.hasKey
     : false;
   const classDocs = classDocsData?.data.documents ?? [];
 

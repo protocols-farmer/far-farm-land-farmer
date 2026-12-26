@@ -80,7 +80,11 @@ try {
   await geminiRow.getByLabel("Your Gemini API key").fill("test-wrong-0000");
   await geminiRow.getByRole("button", { name: "Save key" }).click();
   check("a refused key shows the AI's reason", await shows(geminiRow.getByRole("alert").getByText(/isn't valid/)));
-  check("the key box hides what's typed", (await geminiRow.getByLabel("Your Gemini API key").getAttribute("type")) === "password");
+  check(
+    "the key box hides what's typed without triggering password managers",
+    ((await geminiRow.getByLabel("Your Gemini API key").getAttribute("class")) ?? "").includes("mask-secret") &&
+      (await geminiRow.getByLabel("Your Gemini API key").getAttribute("data-lpignore")) === "true",
+  );
   await geminiRow.getByLabel("Your Gemini API key").fill("test-gemini-key-G7h8");
   await geminiRow.getByRole("button", { name: "Save key" }).click();
   check("a good key is saved; only its last 4 characters show", await shows(p.getByTestId("gemini-key-status").getByText(/Key saved: …G7h8/)) && (await p.getByText("test-gemini-key-G7h8").count()) === 0);

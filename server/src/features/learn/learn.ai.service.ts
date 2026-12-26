@@ -16,17 +16,23 @@ import { buildWholeAppContext } from "./learn.ai.appcontext.ts";
 import {
   aiDefaultModel,
   aiModelOptions,
+  checkAiKey,
   geminiDefaultSttModel,
   geminiDefaultTtsModel,
   geminiDefaultTtsVoice,
   geminiSttModelOptions,
   geminiTtsModelOptions,
   geminiTtsVoiceOptions,
-  isAiModel,
-  isGeminiSttModel,
-  isGeminiTtsModel,
   isGeminiTtsVoice,
+  isOpenAiTtsVoice,
+  openaiDefaultSttModel,
+  openaiDefaultTtsModel,
+  openaiDefaultTtsVoice,
+  openaiSttModelOptions,
+  openaiTtsModelOptions,
+  openaiTtsVoiceOptions,
 } from "./learn.ai.providers.ts";
+import type { AiProblem } from "./learn.ai.providers.ts";
 import {
   LEARN_AI_CONTEXT_MAX_CHARS,
   LEARN_AI_DEFAULT_CHAT_TITLE,
@@ -41,10 +47,12 @@ import type {
   LearnAiContextDocument,
   LearnAiHistoryMessage,
   LearnAiMessageView,
+  LearnAiModelOption,
   LearnAiProvider,
   LearnAiProviderInfo,
   LearnAiSettingsView,
   LearnAiSource,
+  LearnAiSyncedModels,
   LearnAudioEngine,
   LearnViewMode,
 } from "./learn.types.ts";
@@ -103,26 +111,45 @@ const decryptAiKey = (userId: string, provider: LearnAiProvider, stored: string)
   }
 };
 
+type StoredKeyRow = {
+  provider: LearnAiProvider;
+  hint: string;
+  savedAt: string;
+  syncedModels: unknown;
+  modelsSyncedAt: string | null;
+};
+
 type SettingsRow = {
   provider: LearnAiProvider | null;
   gemini_model: string | null;
   claude_model: string | null;
+  openai_model: string | null;
   tts_engine: LearnAudioEngine | null;
   tts_model: string | null;
   tts_voice: string | null;
+  openai_tts_model: string | null;
+  openai_tts_voice: string | null;
   stt_engine: LearnAudioEngine | null;
   stt_model: string | null;
+  openai_stt_model: string | null;
   library_view_mode: LearnViewMode | null;
-  keys: { provider: LearnAiProvider; hint: string; savedAt: string }[];
+  keys: StoredKeyRow[];
 };
 
 const readSettingsRow = async (userId: string): Promise<SettingsRow> => {
   let found;
   try {
     found = await pool.query<SettingsRow>(
-      `SELECT s.provider, s.gemini_model, s.claude_model,
-              s.tts_engine, s.tts_model, s.tts_voice, s.stt_engine, s.stt_model, s.library_view_mode,
-              COALESCE((SELECT json_agg(json_build_object('provider', k.provider, 'hint', k.key_hint, 'savedAt', k.updated_at))
+      `SELECT s.provider, s.gemini_model, s.claude_model, s.openai_model,
+              s.tts_engine, s.tts_model, s.tts_voice, s.openai_tts_model, s.openai_tts_voice,
+              s.stt_engine, s.stt_model, s.openai_stt_model, s.library_view_mode,
+              COALESCE((SELECT json_agg(json_build_object(
+                  'provider', k.provider,
+                  'hint', k.key_hint,
+                  'savedAt', k.updated_at,
+                  'syncedModels', k.synced_models,
+                  'modelsSyncedAt', k.models_synced_at
+                ))
                           FROM learn_ai_keys k WHERE k.user_id = $1), '[]'::json) AS keys
          FROM (SELECT $1::uuid AS user_id) me
          LEFT JOIN learn_ai_settings s ON s.user_id = me.user_id`,
@@ -139,66 +166,154 @@ const readSettingsRow = async (userId: string): Promise<SettingsRow> => {
   return row;
 };
 
-// The member's default model for an AI: their saved choice while it's still in the list.
-const memberModel = (provider: LearnAiProvider, saved: string | null): string => {
-  if (saved !== null && isAiModel(provider, saved)) {
+const parseSyncedBucket = (raw: unknown, bucket: "chat" | "tts" | "stt"): LearnAiModelOption[] => {
+  if (typeof raw !== "object" || raw === null) {
+    return [];
+  }
+  const candidate = (raw as Record<string, unknown>)[bucket];
+  if (!Array.isArray(candidate)) {
+    return [];
+  }
+  const items: LearnAiModelOption[] = [];
+  for (const entry of candidate) {
+    if (
+      typeof entry === "object" &&
+      entry !== null &&
+      typeof (entry as Record<string, unknown>)["id"] === "string" &&
+      typeof (entry as Record<string, unknown>)["label"] === "string"
+    ) {
+      const id = ((entry as Record<string, unknown>)["id"] as string).trim();
+      const label = ((entry as Record<string, unknown>)["label"] as string).trim();
+      const isDefault = (entry as Record<string, unknown>)["isDefault"] === true;
+      if (id !== "" && label !== "") {
+        items.push({ id: id, label: label, isDefault: isDefault });
+      }
+    }
+  }
+  return items;
+};
+
+const pickEffectiveModel = (saved: string | null, options: LearnAiModelOption[], fallback: string): string => {
+  if (saved !== null && options.some((option) => option.id === saved)) {
     return saved;
   }
-  return aiDefaultModel(provider);
+  const markedDefault = options.find((option) => option.isDefault);
+  if (markedDefault !== undefined) {
+    return markedDefault.id;
+  }
+  return options[0]?.id ?? fallback;
 };
 
 const settingsView = (row: SettingsRow): LearnAiSettingsView => {
   const geminiKey = row.keys.find((key) => key.provider === "gemini");
   const claudeKey = row.keys.find((key) => key.provider === "claude");
+  const openaiKey = row.keys.find((key) => key.provider === "openai");
+
+  const geminiSyncedChat = parseSyncedBucket(geminiKey?.syncedModels, "chat");
+  const geminiModels = geminiSyncedChat.length > 0 ? geminiSyncedChat : aiModelOptions("gemini");
+  const claudeSyncedChat = parseSyncedBucket(claudeKey?.syncedModels, "chat");
+  const claudeModels = claudeSyncedChat.length > 0 ? claudeSyncedChat : aiModelOptions("claude");
+  const openaiSyncedChat = parseSyncedBucket(openaiKey?.syncedModels, "chat");
+  const openaiModels = openaiSyncedChat.length > 0 ? openaiSyncedChat : aiModelOptions("openai");
+
   const gemini: LearnAiProviderInfo = {
     hasKey: geminiKey !== undefined,
     keyHint: geminiKey?.hint ?? null,
     keySavedAt: geminiKey?.savedAt ?? null,
-    model: memberModel("gemini", row.gemini_model),
-    models: aiModelOptions("gemini"),
+    modelsSyncedAt: geminiKey?.modelsSyncedAt ?? null,
+    model: pickEffectiveModel(row.gemini_model, geminiModels, aiDefaultModel("gemini")),
+    models: geminiModels,
   };
   const claude: LearnAiProviderInfo = {
     hasKey: claudeKey !== undefined,
     keyHint: claudeKey?.hint ?? null,
     keySavedAt: claudeKey?.savedAt ?? null,
-    model: memberModel("claude", row.claude_model),
-    models: aiModelOptions("claude"),
+    modelsSyncedAt: claudeKey?.modelsSyncedAt ?? null,
+    model: pickEffectiveModel(row.claude_model, claudeModels, aiDefaultModel("claude")),
+    models: claudeModels,
   };
-  // The saved choice if it has a key; else the AI that has one; else none.
+  const openai: LearnAiProviderInfo = {
+    hasKey: openaiKey !== undefined,
+    keyHint: openaiKey?.hint ?? null,
+    keySavedAt: openaiKey?.savedAt ?? null,
+    modelsSyncedAt: openaiKey?.modelsSyncedAt ?? null,
+    model: pickEffectiveModel(row.openai_model, openaiModels, aiDefaultModel("openai")),
+    models: openaiModels,
+  };
+
+  // The saved choice if it has a key; else the first provider that has one; else none.
   let provider: LearnAiProvider | null = null;
   if (row.provider === "gemini" && gemini.hasKey) {
     provider = "gemini";
   } else if (row.provider === "claude" && claude.hasKey) {
     provider = "claude";
+  } else if (row.provider === "openai" && openai.hasKey) {
+    provider = "openai";
   } else if (gemini.hasKey) {
     provider = "gemini";
   } else if (claude.hasKey) {
     provider = "claude";
+  } else if (openai.hasKey) {
+    provider = "openai";
   }
-  const ttsEngine: LearnAudioEngine = row.tts_engine === "gemini" && gemini.hasKey ? "gemini" : "browser";
-  const sttEngine: LearnAudioEngine = row.stt_engine === "gemini" && gemini.hasKey ? "gemini" : "browser";
-  const ttsModel =
-    row.tts_model !== null && isGeminiTtsModel(row.tts_model) ? row.tts_model : geminiDefaultTtsModel();
+
+  let ttsEngine: LearnAudioEngine = "browser";
+  if (row.tts_engine === "gemini" && gemini.hasKey) {
+    ttsEngine = "gemini";
+  } else if (row.tts_engine === "openai" && openai.hasKey) {
+    ttsEngine = "openai";
+  }
+
+  let sttEngine: LearnAudioEngine = "browser";
+  if (row.stt_engine === "gemini" && gemini.hasKey) {
+    sttEngine = "gemini";
+  } else if (row.stt_engine === "openai" && openai.hasKey) {
+    sttEngine = "openai";
+  }
+
+  const geminiSyncedTts = parseSyncedBucket(geminiKey?.syncedModels, "tts");
+  const geminiTtsModels = geminiSyncedTts.length > 0 ? geminiSyncedTts : geminiTtsModelOptions();
+  const geminiSyncedStt = parseSyncedBucket(geminiKey?.syncedModels, "stt");
+  const geminiSttModels = geminiSyncedStt.length > 0 ? geminiSyncedStt : geminiSttModelOptions();
+
+  const openaiSyncedTts = parseSyncedBucket(openaiKey?.syncedModels, "tts");
+  const openaiTtsModels = openaiSyncedTts.length > 0 ? openaiSyncedTts : openaiTtsModelOptions();
+  const openaiSyncedStt = parseSyncedBucket(openaiKey?.syncedModels, "stt");
+  const openaiSttModels = openaiSyncedStt.length > 0 ? openaiSyncedStt : openaiSttModelOptions();
+
+  const ttsModel = pickEffectiveModel(row.tts_model, geminiTtsModels, geminiDefaultTtsModel());
   const ttsVoice =
     row.tts_voice !== null && isGeminiTtsVoice(row.tts_voice) ? row.tts_voice : geminiDefaultTtsVoice();
-  const sttModel =
-    row.stt_model !== null && isGeminiSttModel(row.stt_model) ? row.stt_model : geminiDefaultSttModel();
+  const sttModel = pickEffectiveModel(row.stt_model, geminiSttModels, geminiDefaultSttModel());
+
+  const openaiTtsModel = pickEffectiveModel(row.openai_tts_model, openaiTtsModels, openaiDefaultTtsModel());
+  const openaiTtsVoice =
+    row.openai_tts_voice !== null && isOpenAiTtsVoice(row.openai_tts_voice)
+      ? row.openai_tts_voice
+      : openaiDefaultTtsVoice();
+  const openaiSttModel = pickEffectiveModel(row.openai_stt_model, openaiSttModels, openaiDefaultSttModel());
 
   const libraryViewMode: LearnViewMode =
     row.library_view_mode === "bookshelf" ? "bookshelf" : "grid";
 
   return {
     provider: provider,
-    providers: { gemini: gemini, claude: claude },
+    providers: { gemini: gemini, claude: claude, openai: openai },
     audio: {
       ttsEngine: ttsEngine,
       ttsModel: ttsModel,
       ttsVoice: ttsVoice,
-      ttsModels: geminiTtsModelOptions(),
+      ttsModels: geminiTtsModels,
       ttsVoices: geminiTtsVoiceOptions(),
+      openaiTtsModel: openaiTtsModel,
+      openaiTtsVoice: openaiTtsVoice,
+      openaiTtsModels: openaiTtsModels,
+      openaiTtsVoices: openaiTtsVoiceOptions(),
       sttEngine: sttEngine,
       sttModel: sttModel,
-      sttModels: geminiSttModelOptions(),
+      sttModels: geminiSttModels,
+      openaiSttModel: openaiSttModel,
+      openaiSttModels: openaiSttModels,
     },
     libraryViewMode: libraryViewMode,
   };
@@ -234,14 +349,14 @@ export const resolveMemberAiCredential = async (
     return { outcome: "no_key", provider: null };
   }
 
-  const providerInfo = provider === "gemini" ? view.providers.gemini : view.providers.claude;
+  const providerInfo = view.providers[provider];
   if (!providerInfo.hasKey) {
     return { outcome: "no_key", provider: provider };
   }
 
   let model = providerInfo.model;
   if (requestedModel !== undefined) {
-    if (!isAiModel(provider, requestedModel)) {
+    if (!providerInfo.models.some((option) => option.id === requestedModel)) {
       return { outcome: "invalid_model" };
     }
     model = requestedModel;
@@ -282,71 +397,99 @@ export const updateAiSettings = async (
     provider?: LearnAiProvider | undefined;
     geminiModel?: string | undefined;
     claudeModel?: string | undefined;
+    openaiModel?: string | undefined;
     ttsEngine?: LearnAudioEngine | undefined;
     ttsModel?: string | undefined;
     ttsVoice?: string | undefined;
+    openaiTtsModel?: string | undefined;
+    openaiTtsVoice?: string | undefined;
     sttEngine?: LearnAudioEngine | undefined;
     sttModel?: string | undefined;
+    openaiSttModel?: string | undefined;
     libraryViewMode?: LearnViewMode | undefined;
   },
 ): Promise<UpdateAiSettingsResult> => {
-  if (input.geminiModel !== undefined && !isAiModel("gemini", input.geminiModel)) {
+  const beforeRow = await readSettingsRow(userId);
+  const before = settingsView(beforeRow);
+
+  if (input.geminiModel !== undefined && !before.providers.gemini.models.some((m) => m.id === input.geminiModel)) {
     return { outcome: "unknown_model", provider: "gemini" };
   }
-  if (input.claudeModel !== undefined && !isAiModel("claude", input.claudeModel)) {
+  if (input.claudeModel !== undefined && !before.providers.claude.models.some((m) => m.id === input.claudeModel)) {
     return { outcome: "unknown_model", provider: "claude" };
   }
-  if (input.ttsModel !== undefined && !isGeminiTtsModel(input.ttsModel)) {
+  if (input.openaiModel !== undefined && !before.providers.openai.models.some((m) => m.id === input.openaiModel)) {
+    return { outcome: "unknown_model", provider: "openai" };
+  }
+  if (input.ttsModel !== undefined && !before.audio.ttsModels.some((m) => m.id === input.ttsModel)) {
     return { outcome: "unknown_model", provider: "gemini" };
   }
-  if (input.sttModel !== undefined && !isGeminiSttModel(input.sttModel)) {
+  if (input.sttModel !== undefined && !before.audio.sttModels.some((m) => m.id === input.sttModel)) {
     return { outcome: "unknown_model", provider: "gemini" };
+  }
+  if (input.openaiTtsModel !== undefined && !before.audio.openaiTtsModels.some((m) => m.id === input.openaiTtsModel)) {
+    return { outcome: "unknown_model", provider: "openai" };
+  }
+  if (input.openaiSttModel !== undefined && !before.audio.openaiSttModels.some((m) => m.id === input.openaiSttModel)) {
+    return { outcome: "unknown_model", provider: "openai" };
   }
   if (input.ttsVoice !== undefined && !isGeminiTtsVoice(input.ttsVoice)) {
     return { outcome: "unknown_voice" };
   }
+  if (input.openaiTtsVoice !== undefined && !isOpenAiTtsVoice(input.openaiTtsVoice)) {
+    return { outcome: "unknown_voice" };
+  }
 
-  const needsKeyCheck =
-    input.provider !== undefined || input.ttsEngine === "gemini" || input.sttEngine === "gemini";
-  if (needsKeyCheck) {
-    const before = await readSettingsRow(userId);
-    if (input.provider !== undefined && !before.keys.some((key) => key.provider === input.provider)) {
-      return { outcome: "no_key", provider: input.provider };
-    }
-    if (
-      (input.ttsEngine === "gemini" || input.sttEngine === "gemini") &&
-      !before.keys.some((key) => key.provider === "gemini")
-    ) {
-      return { outcome: "no_key", provider: "gemini" };
-    }
+  if (input.provider !== undefined && !before.providers[input.provider].hasKey) {
+    return { outcome: "no_key", provider: input.provider };
+  }
+  if ((input.ttsEngine === "gemini" || input.sttEngine === "gemini") && !before.providers.gemini.hasKey) {
+    return { outcome: "no_key", provider: "gemini" };
+  }
+  if ((input.ttsEngine === "openai" || input.sttEngine === "openai") && !before.providers.openai.hasKey) {
+    return { outcome: "no_key", provider: "openai" };
   }
 
   try {
     await pool.query(
       `INSERT INTO learn_ai_settings
-         (user_id, provider, gemini_model, claude_model, tts_engine, tts_model, tts_voice, stt_engine, stt_model, library_view_mode)
-       VALUES ($1, COALESCE($2, 'gemini'), $3, $4, COALESCE($5, 'browser'), $6, $7, COALESCE($8, 'browser'), $9, COALESCE($10, 'grid'))
+         (user_id, provider, gemini_model, claude_model, openai_model,
+          tts_engine, tts_model, tts_voice, openai_tts_model, openai_tts_voice,
+          stt_engine, stt_model, openai_stt_model, library_view_mode)
+       VALUES (
+         $1, COALESCE($2, 'gemini'), $3, $4, $5,
+         COALESCE($6, 'browser'), $7, $8, $9, $10,
+         COALESCE($11, 'browser'), $12, $13, COALESCE($14, 'grid')
+       )
        ON CONFLICT (user_id) DO UPDATE
          SET provider = COALESCE($2, learn_ai_settings.provider),
              gemini_model = COALESCE($3, learn_ai_settings.gemini_model),
              claude_model = COALESCE($4, learn_ai_settings.claude_model),
-             tts_engine = COALESCE($5, learn_ai_settings.tts_engine),
-             tts_model = COALESCE($6, learn_ai_settings.tts_model),
-             tts_voice = COALESCE($7, learn_ai_settings.tts_voice),
-             stt_engine = COALESCE($8, learn_ai_settings.stt_engine),
-             stt_model = COALESCE($9, learn_ai_settings.stt_model),
-             library_view_mode = COALESCE($10, learn_ai_settings.library_view_mode),
+             openai_model = COALESCE($5, learn_ai_settings.openai_model),
+             tts_engine = COALESCE($6, learn_ai_settings.tts_engine),
+             tts_model = COALESCE($7, learn_ai_settings.tts_model),
+             tts_voice = COALESCE($8, learn_ai_settings.tts_voice),
+             openai_tts_model = COALESCE($9, learn_ai_settings.openai_tts_model),
+             openai_tts_voice = COALESCE($10, learn_ai_settings.openai_tts_voice),
+             stt_engine = COALESCE($11, learn_ai_settings.stt_engine),
+             stt_model = COALESCE($12, learn_ai_settings.stt_model),
+             openai_stt_model = COALESCE($13, learn_ai_settings.openai_stt_model),
+             library_view_mode = COALESCE($14, learn_ai_settings.library_view_mode),
              updated_at = now()`,
       [
         userId,
         input.provider ?? null,
         input.geminiModel ?? null,
         input.claudeModel ?? null,
+        input.openaiModel ?? null,
         input.ttsEngine ?? null,
         input.ttsModel ?? null,
         input.ttsVoice ?? null,
+        input.openaiTtsModel ?? null,
+        input.openaiTtsVoice ?? null,
         input.sttEngine ?? null,
         input.sttModel ?? null,
+        input.openaiSttModel ?? null,
         input.libraryViewMode ?? null,
       ],
     );
@@ -359,21 +502,93 @@ export const updateAiSettings = async (
 };
 
 // The key was already checked with its AI (the controller does that first).
-export const saveAiKey = async (userId: string, provider: LearnAiProvider, apiKey: string): Promise<LearnAiSettingsView> => {
+export const saveAiKey = async (
+  userId: string,
+  provider: LearnAiProvider,
+  apiKey: string,
+  syncedModels: LearnAiSyncedModels,
+): Promise<LearnAiSettingsView> => {
   const encrypted = encryptAiKey(userId, provider, apiKey);
   try {
     await pool.query(
-      `INSERT INTO learn_ai_keys (user_id, provider, encrypted_key, key_hint)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO learn_ai_keys (user_id, provider, encrypted_key, key_hint, synced_models, models_synced_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, now())
        ON CONFLICT (user_id, provider) DO UPDATE
-         SET encrypted_key = EXCLUDED.encrypted_key, key_hint = EXCLUDED.key_hint, updated_at = now()`,
-      [userId, provider, encrypted, apiKey.slice(-4)],
+         SET encrypted_key = EXCLUDED.encrypted_key,
+             key_hint = EXCLUDED.key_hint,
+             synced_models = EXCLUDED.synced_models,
+             models_synced_at = now(),
+             updated_at = now()`,
+      [userId, provider, encrypted, apiKey.slice(-4), JSON.stringify(syncedModels)],
     );
   } catch (err) {
     process.stderr.write(`[LEARN_AI_KEYS] Saving the ${provider} key of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
     throw err;
   }
   return getAiSettings(userId);
+};
+
+export type RefreshAiKeyModelsResult =
+  | { outcome: "refreshed"; settings: LearnAiSettingsView }
+  | { outcome: "not_found" }
+  | { outcome: "key_unreadable" }
+  | { outcome: "key_refused"; problem: AiProblem };
+
+export const refreshAiKeyModels = async (
+  userId: string,
+  provider: LearnAiProvider,
+): Promise<RefreshAiKeyModelsResult> => {
+  let keyRow;
+  try {
+    keyRow = await pool.query<{ encrypted_key: string }>(
+      `SELECT encrypted_key FROM learn_ai_keys WHERE user_id = $1 AND provider = $2`,
+      [userId, provider],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_AI_KEYS] Reading the ${provider} key of user ${userId} to refresh models failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  const encrypted = keyRow.rows[0]?.encrypted_key;
+  if (encrypted === undefined) {
+    return { outcome: "not_found" };
+  }
+  const apiKey = decryptAiKey(userId, provider, encrypted);
+  if (apiKey === null) {
+    return { outcome: "key_unreadable" };
+  }
+
+  let check;
+  try {
+    check = await checkAiKey(provider, apiKey);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_AI_KEYS] Refreshing ${provider} models for user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  if (!check.ok) {
+    return { outcome: "key_refused", problem: check.problem };
+  }
+
+  try {
+    await pool.query(
+      `UPDATE learn_ai_keys
+          SET synced_models = $3::jsonb,
+              models_synced_at = now(),
+              updated_at = now()
+        WHERE user_id = $1 AND provider = $2`,
+      [userId, provider, JSON.stringify(check.syncedModels)],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_AI_KEYS] Saving refreshed ${provider} models for user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  const settings = await getAiSettings(userId);
+  return { outcome: "refreshed", settings: settings };
 };
 
 export const removeAiKey = async (
@@ -503,8 +718,15 @@ export const createAiChat = async (
     appContext?: boolean | undefined;
   },
 ): Promise<CreateAiChatResult> => {
-  if (input.provider !== undefined && input.model !== undefined && !isAiModel(input.provider, input.model)) {
-    return { outcome: "unknown_model", provider: input.provider };
+  let settings: LearnAiSettingsView | null = null;
+  if (input.provider !== undefined) {
+    settings = await getAiSettings(userId);
+    if (
+      input.model !== undefined &&
+      !settings.providers[input.provider].models.some((option) => option.id === input.model)
+    ) {
+      return { outcome: "unknown_model", provider: input.provider };
+    }
   }
   let checked;
   try {
@@ -538,8 +760,8 @@ export const createAiChat = async (
   if (input.provider !== undefined) {
     model = input.model ?? null;
     if (model === null) {
-      const settings = await getAiSettings(userId);
-      model = settings.providers[input.provider].model;
+      const resolvedSettings = settings ?? (await getAiSettings(userId));
+      model = resolvedSettings.providers[input.provider].model;
     }
   }
   let inserted;
@@ -589,8 +811,11 @@ export const updateAiChat = async (
     appContext?: boolean | undefined;
   },
 ): Promise<UpdateAiChatResult> => {
-  if (input.provider !== undefined && input.model !== undefined && !isAiModel(input.provider, input.model)) {
-    return { outcome: "unknown_model", provider: input.provider };
+  if (input.provider !== undefined && input.model !== undefined) {
+    const currentSettings = await getAiSettings(userId);
+    if (!currentSettings.providers[input.provider].models.some((option) => option.id === input.model)) {
+      return { outcome: "unknown_model", provider: input.provider };
+    }
   }
   let existing;
   try {
@@ -804,7 +1029,11 @@ export const prepareAiQuestion = async (
     return { outcome: "no_key", provider: provider };
   }
   let model = settings.providers[provider].model;
-  if (chat.model !== null && chat.provider === provider && isAiModel(provider, chat.model)) {
+  if (
+    chat.model !== null &&
+    chat.provider === provider &&
+    settings.providers[provider].models.some((option) => option.id === chat.model)
+  ) {
     model = chat.model;
   }
   let keyRow;

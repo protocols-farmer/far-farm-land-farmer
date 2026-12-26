@@ -239,14 +239,18 @@ const aiModelIdSchema = z
 // PATCH /learn/ai/settings: the default AI, default text models, audio, and library layout preferences.
 export const aiSettingsSchema = z
   .strictObject({
-    provider: z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini or Claude." }).optional(),
+    provider: z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini, Claude, or OpenAI." }).optional(),
     geminiModel: aiModelIdSchema.optional(),
     claudeModel: aiModelIdSchema.optional(),
-    ttsEngine: z.enum(LEARN_AUDIO_ENGINES, { error: "Pick Browser or Gemini voice." }).optional(),
+    openaiModel: aiModelIdSchema.optional(),
+    ttsEngine: z.enum(LEARN_AUDIO_ENGINES, { error: "Pick Browser, Gemini, or OpenAI voice." }).optional(),
     ttsModel: aiModelIdSchema.optional(),
     ttsVoice: aiModelIdSchema.optional(),
-    sttEngine: z.enum(LEARN_AUDIO_ENGINES, { error: "Pick Browser or Gemini transcription." }).optional(),
+    openaiTtsModel: aiModelIdSchema.optional(),
+    openaiTtsVoice: aiModelIdSchema.optional(),
+    sttEngine: z.enum(LEARN_AUDIO_ENGINES, { error: "Pick Browser, Gemini, or OpenAI transcription." }).optional(),
     sttModel: aiModelIdSchema.optional(),
+    openaiSttModel: aiModelIdSchema.optional(),
     libraryViewMode: z.enum(LEARN_VIEW_MODES, { error: "Pick Grid or Bookshelf view." }).optional(),
   })
   .refine(
@@ -254,11 +258,15 @@ export const aiSettingsSchema = z
       value.provider !== undefined ||
       value.geminiModel !== undefined ||
       value.claudeModel !== undefined ||
+      value.openaiModel !== undefined ||
       value.ttsEngine !== undefined ||
       value.ttsModel !== undefined ||
       value.ttsVoice !== undefined ||
+      value.openaiTtsModel !== undefined ||
+      value.openaiTtsVoice !== undefined ||
       value.sttEngine !== undefined ||
       value.sttModel !== undefined ||
+      value.openaiSttModel !== undefined ||
       value.libraryViewMode !== undefined,
     { error: "Nothing to change." },
   );
@@ -307,7 +315,7 @@ export const createAiChatSchema = z
   .strictObject({
     documentId: z.uuid({ error: "That document doesn't exist." }).optional(),
     title: aiChatTitleSchema.optional(),
-    provider: z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini or Claude." }).optional(),
+    provider: z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini, Claude, or OpenAI." }).optional(),
     model: aiModelIdSchema.optional(),
     appContext: z.boolean().optional(),
   })
@@ -328,7 +336,7 @@ export const updateAiChatSchema = z
       .refine((ids) => new Set(ids).size === ids.length, { error: "A document is listed twice." })
       .optional(),
     // The chat's AI and model, changed together (from the model dropdown).
-    provider: z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini or Claude." }).optional(),
+    provider: z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini, Claude, or OpenAI." }).optional(),
     model: aiModelIdSchema.optional(),
     appContext: z.boolean().optional(),
   })
@@ -867,7 +875,7 @@ export const saveHomeworkAnswerSheetSchema = z.strictObject({
 });
 
 const optionalAiChoiceFields = {
-  provider: z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini or Claude." }).optional(),
+  provider: z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini, Claude, or OpenAI." }).optional(),
   model: z.string().trim().min(1).max(100).optional(),
 };
 
@@ -903,12 +911,14 @@ export const learnTtsSchema = z.strictObject({
           error: `Read at most ${LEARN_TTS_TEXT_MAX_LENGTH} characters at a time.`,
         }),
     ),
+  engine: z.enum(["gemini", "openai"], { error: "Pick Gemini or OpenAI voice." }).optional(),
   model: aiModelIdSchema.optional(),
   voice: aiModelIdSchema.optional(),
 });
 
 // POST /learn/audio/stt (multipart text fields next to the audio file)
 export const learnSttFieldsSchema = z.strictObject({
+  engine: z.enum(["gemini", "openai"], { error: "Pick Gemini or OpenAI transcription." }).optional(),
   model: aiModelIdSchema.optional(),
   language: z
     .string()

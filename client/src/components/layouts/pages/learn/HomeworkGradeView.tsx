@@ -89,7 +89,7 @@ function SubmissionGradingPanel({
 
   const aiSettings = aiSettingsData?.data.settings;
   const hasAnyAiKey = aiSettings
-    ? aiSettings.providers.gemini.hasKey || aiSettings.providers.claude.hasKey
+    ? aiSettings.providers.gemini.hasKey || aiSettings.providers.claude.hasKey || aiSettings.providers.openai.hasKey
     : false;
 
   const hasAiDraft = submission.aiDraft !== null;
@@ -563,7 +563,7 @@ export default function HomeworkGradeView({
 
   const aiSettings = aiSettingsData?.data.settings;
   const hasAnyAiKey = aiSettings
-    ? aiSettings.providers.gemini.hasKey || aiSettings.providers.claude.hasKey
+    ? aiSettings.providers.gemini.hasKey || aiSettings.providers.claude.hasKey || aiSettings.providers.openai.hasKey
     : false;
 
   const submittedRows = homework.studentRows.filter((r) => r.submission?.status === "submitted");
