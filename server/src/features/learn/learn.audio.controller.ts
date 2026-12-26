@@ -2,15 +2,21 @@
 //
 // Learn, phase 6: Audio endpoints:
 //   GET  /learn/documents/:documentId/pages/:pageNumber   clean page text for Listen mode
-//   POST /learn/audio/tts                                 Gemini Text-to-Speech (WAV)
-//   POST /learn/audio/stt                                 Gemini Speech-to-Text (transcript)
+//   POST /learn/audio/tts                                 Gemini or OpenAI Text-to-Speech (WAV)
+//   POST /learn/audio/stt                                 Gemini or OpenAI Speech-to-Text (transcript)
 import type { Request, Response } from "express";
 import { inspect } from "node:util";
 import multer from "multer";
 import { z } from "zod";
 import { learnIdSchema, learnSttFieldsSchema, learnTtsSchema } from "./learn.schema.ts";
 import { generateLearnTts, readDocumentPageText, transcribeLearnAudio } from "./learn.audio.service.ts";
+import type { AudioAiProvider } from "./learn.audio.service.ts";
 import { LEARN_STT_AUDIO_FIELD, LEARN_STT_AUDIO_MAX_BYTES } from "./learn.types.ts";
+
+const AUDIO_PROVIDER_LABELS: Record<AudioAiProvider, string> = {
+  gemini: "Gemini",
+  openai: "OpenAI",
+};
 
 const notLoggedIn = (res: Response): void => {
   res.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Please log in to continue." } });
@@ -31,9 +37,9 @@ const sttAudioUpload = multer({
   limits: {
     fileSize: LEARN_STT_AUDIO_MAX_BYTES,
     files: 1,
-    fields: 4,
+    fields: 5,
     fieldSize: 2 * 1024,
-    parts: 5,
+    parts: 6,
   },
 }).single(LEARN_STT_AUDIO_FIELD);
 
@@ -102,27 +108,30 @@ export const learnTtsController = async (req: Request, res: Response): Promise<v
     return;
   }
 
-  if (result.outcome === "no_gemini_key") {
+  if (result.outcome === "no_key") {
+    const label = AUDIO_PROVIDER_LABELS[result.provider];
     res.status(409).json({
       error: {
         code: "AI_NO_KEY",
-        message: "Add your Gemini API key in Learn settings to use Gemini voices, or switch to Browser voice (Free).",
-        provider: "gemini",
+        message: `Add your ${label} API key in Learn settings to use ${label} voices, or switch to Browser voice (Free).`,
+        provider: result.provider,
       },
     });
     return;
   }
   if (result.outcome === "key_unreadable") {
+    const label = AUDIO_PROVIDER_LABELS[result.provider];
     res.status(409).json({
       error: {
         code: "AI_KEY_UNREADABLE",
-        message: "Your saved Gemini key couldn't be read. Please re-save it in Learn settings.",
+        message: `Your saved ${label} key couldn't be read. Please re-save it in Learn settings.`,
       },
     });
     return;
   }
   if (result.outcome === "unknown_model") {
-    res.status(400).json({ error: { code: "AI_UNKNOWN_MODEL", message: "That Gemini TTS model isn't in the list." } });
+    const label = AUDIO_PROVIDER_LABELS[result.provider];
+    res.status(400).json({ error: { code: "AI_UNKNOWN_MODEL", message: `That ${label} TTS model isn't in the list.` } });
     return;
   }
   if (result.outcome === "unknown_voice") {
@@ -130,8 +139,9 @@ export const learnTtsController = async (req: Request, res: Response): Promise<v
     return;
   }
   if (result.outcome === "empty_audio") {
+    const label = AUDIO_PROVIDER_LABELS[result.provider];
     res.status(502).json({
-      error: { code: "AUDIO_EMPTY", message: "Gemini returned no audio for that text. Try again or use Browser voice." },
+      error: { code: "AUDIO_EMPTY", message: `${label} returned no audio for that text. Try again or use Browser voice.` },
     });
     return;
   }
@@ -145,6 +155,7 @@ export const learnTtsController = async (req: Request, res: Response): Promise<v
   res.setHeader("Content-Length", String(result.wavBuffer.length));
   res.setHeader("Cache-Control", "private, no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Learn-Audio-Provider", result.provider);
   res.setHeader("X-Learn-Audio-Model", result.model);
   res.setHeader("X-Learn-Audio-Voice", result.voice);
   res.send(result.wavBuffer);
@@ -221,27 +232,32 @@ export const learnSttController = async (req: Request, res: Response): Promise<v
     return;
   }
 
-  if (result.outcome === "no_gemini_key") {
+  if (result.outcome === "no_key") {
+    const label = AUDIO_PROVIDER_LABELS[result.provider];
     res.status(409).json({
       error: {
         code: "AI_NO_KEY",
-        message: "Add your Gemini API key in Learn settings to use Gemini transcription, or switch to Browser dictation (Free).",
-        provider: "gemini",
+        message: `Add your ${label} API key in Learn settings to use ${label} transcription, or switch to Browser dictation (Free).`,
+        provider: result.provider,
       },
     });
     return;
   }
   if (result.outcome === "key_unreadable") {
+    const label = AUDIO_PROVIDER_LABELS[result.provider];
     res.status(409).json({
       error: {
         code: "AI_KEY_UNREADABLE",
-        message: "Your saved Gemini key couldn't be read. Please re-save it in Learn settings.",
+        message: `Your saved ${label} key couldn't be read. Please re-save it in Learn settings.`,
       },
     });
     return;
   }
   if (result.outcome === "unknown_model") {
-    res.status(400).json({ error: { code: "AI_UNKNOWN_MODEL", message: "That Gemini transcription model isn't in the list." } });
+    const label = AUDIO_PROVIDER_LABELS[result.provider];
+    res.status(400).json({
+      error: { code: "AI_UNKNOWN_MODEL", message: `That ${label} transcription model isn't in the list.` },
+    });
     return;
   }
   if (result.outcome === "empty_audio") {
@@ -265,6 +281,7 @@ export const learnSttController = async (req: Request, res: Response): Promise<v
   res.status(200).json({
     data: {
       text: result.text,
+      provider: result.provider,
       model: result.model,
       mimeType: result.mimeType,
       sizeBytes: result.sizeBytes,

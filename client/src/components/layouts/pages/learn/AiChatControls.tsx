@@ -30,15 +30,6 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -55,10 +46,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
+import { ModelPicker } from "./ModelPicker";
 
 // ---------------------------------------------------------------- a chat's model
 
-const PROVIDERS: LearnAiProvider[] = ["gemini", "claude"];
+const PROVIDERS: LearnAiProvider[] = ["gemini", "claude", "openai"];
 
 /** The model a chat answers with; changing it changes only this chat. */
 export function AiModelPicker({ chat, className }: { chat: LearnAiChat; className?: string }) {
@@ -91,29 +83,23 @@ export function AiModelPicker({ chat, className }: { chat: LearnAiChat; classNam
     }
   };
 
+  const groups = withKeys.map((item) => ({
+    key: item,
+    label: LEARN_AI_PROVIDER_LABELS[item],
+    valuePrefix: `${item}:`,
+    options: settings.providers[item].models,
+  }));
+
   return (
-    <Select value={value} onValueChange={(next) => void pick(next)} disabled={update.isPending}>
-      <SelectTrigger className={cn("h-8 w-auto max-w-[11rem] gap-1 text-xs font-semibold", className)} aria-label="Model">
-        <SelectValue placeholder="Pick a model" />
-      </SelectTrigger>
-      <SelectContent align="end">
-        {withKeys.map((item) => (
-          <SelectGroup key={item}>
-            <SelectLabel className="text-xs font-bold text-primary">
-              {LEARN_AI_PROVIDER_LABELS[item]}
-            </SelectLabel>
-            {settings.providers[item].models.map((option) => (
-              <SelectItem key={option.id} value={`${item}:${option.id}`} className="text-xs">
-                {option.label}
-                {option.isDefault && (
-                  <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">Default</span>
-                )}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        ))}
-      </SelectContent>
-    </Select>
+    <ModelPicker
+      value={value}
+      groups={groups}
+      onValueChange={(next) => void pick(next)}
+      placeholder="Pick a model"
+      ariaLabel="Model"
+      disabled={update.isPending}
+      className={cn("h-8 w-auto max-w-[11rem] gap-1 text-xs font-semibold", className)}
+    />
   );
 }
 
@@ -122,7 +108,7 @@ export function AiNeedsKey({ compact = false }: { compact?: boolean }) {
   if (compact) {
     return (
       <div className="flex items-center gap-2 border-b bg-primary/5 px-3 py-2 text-xs" data-testid="ai-needs-key">
-        <p className="min-w-0 flex-1 text-muted-foreground">Add your Gemini or Claude key to ask questions.</p>
+        <p className="min-w-0 flex-1 text-muted-foreground">Add your Gemini, Claude, or OpenAI key to ask questions.</p>
         <Button asChild size="sm" variant="outline" className="h-7 shrink-0 text-xs font-bold">
           <Link href="/learn/settings">Add a key</Link>
         </Button>
@@ -134,8 +120,8 @@ export function AiNeedsKey({ compact = false }: { compact?: boolean }) {
       <div className="max-w-sm space-y-1">
         <p className="text-sm font-bold">Add your AI key</p>
         <p className="text-xs text-muted-foreground">
-          Learn&apos;s AI runs on your own Gemini or Claude key, so you choose the model and your AI company bills you
-          directly. Gemini has a free plan.
+          Learn&apos;s AI runs on your own Gemini, Claude, or OpenAI key, so you choose the model and your AI company
+          bills you directly. Gemini has a free plan.
         </p>
       </div>
       <Button asChild size="sm" className="font-bold">

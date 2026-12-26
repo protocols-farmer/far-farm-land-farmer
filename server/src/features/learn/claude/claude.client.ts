@@ -41,6 +41,18 @@ export type ClaudeAnswerResult = {
   outputTokens: number | null;
 };
 
+export type ClaudeSyncedModel = {
+  id: string;
+  label: string;
+  isDefault: boolean;
+};
+
+export type ClaudeSyncedModels = {
+  chat: ClaudeSyncedModel[];
+  tts: ClaudeSyncedModel[];
+  stt: ClaudeSyncedModel[];
+};
+
 const CLAUDE_KEY_CHECK_TIMEOUT_MS = 30000;
 
 export const explainClaudeError = (err: unknown): ClaudeProblem => {
@@ -79,13 +91,43 @@ export const explainClaudeError = (err: unknown): ClaudeProblem => {
   return { code: "AI_FAILED", message: "Claude couldn't answer this question. Try again." };
 };
 
-export const checkClaudeKey = async (apiKey: string): Promise<{ ok: true } | { ok: false; problem: ClaudeProblem }> => {
+export const checkClaudeKey = async (
+  apiKey: string,
+): Promise<{ ok: true; syncedModels: ClaudeSyncedModels } | { ok: false; problem: ClaudeProblem }> => {
   const claude = new Anthropic({ apiKey: apiKey, maxRetries: 0, timeout: CLAUDE_KEY_CHECK_TIMEOUT_MS });
+  const chatRaw: { id: string; label: string }[] = [];
+  const seen = new Set<string>();
+  try {
+    const list = await claude.models.list({ limit: 100 });
+    for (const model of list.data) {
+      if (typeof model.id === "string" && model.id.trim() !== "" && !seen.has(model.id)) {
+        seen.add(model.id);
+        const label =
+          typeof model.display_name === "string" && model.display_name.trim() !== ""
+            ? model.display_name.trim()
+            : model.id;
+        chatRaw.push({ id: model.id, label: label });
+      }
+    }
+  } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_CLAUDE] Listing Claude models failed: ${detail}\n`);
+    return { ok: false, problem: explainClaudeError(err) };
+  }
+
+  let defaultChatId = "";
+  if (chatRaw.some((m) => m.id === CLAUDE_DEFAULT_MODEL)) {
+    defaultChatId = CLAUDE_DEFAULT_MODEL;
+  } else {
+    const haiku = chatRaw.find((m) => /haiku/i.test(m.id));
+    defaultChatId = haiku?.id ?? chatRaw[0]?.id ?? CLAUDE_DEFAULT_MODEL;
+  }
+
+  // Run one tiny message against the cheapest synced model so $0-credit accounts are caught on save.
   try {
     await claude.messages.create({
-      model: CLAUDE_DEFAULT_MODEL,
+      model: defaultChatId,
       max_tokens: 16,
-      output_config: { effort: "low" },
       messages: [{ role: "user", content: "Reply with the single word: ok" }],
     });
   } catch (err) {
@@ -93,13 +135,45 @@ export const checkClaudeKey = async (apiKey: string): Promise<{ ok: true } | { o
     process.stderr.write(`[LEARN_CLAUDE] Checking a Claude key failed: ${detail}\n`);
     return { ok: false, problem: explainClaudeError(err) };
   }
-  return { ok: true };
+
+  return {
+    ok: true,
+    syncedModels: {
+      chat: chatRaw.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === defaultChatId })),
+      tts: [],
+      stt: [],
+    },
+  };
 };
 
 export const streamClaudeAnswer = async (input: ClaudeAnswerInput): Promise<ClaudeAnswerResult> => {
   const settings = CLAUDE_MODELS.find((model) => model.id === input.model);
   const claude = new Anthropic({ apiKey: input.apiKey });
-  const messages: Anthropic.Beta.BetaMessageParam[] = input.history.map((message) => ({
+
+  // Anthropic requires strictly alternating user/assistant messages starting with user.
+  // Collapse consecutive same-role turns and drop any leading assistant or trailing
+  // unanswered user turn (e.g. from an earlier failed/stopped response).
+  const sanitizedHistory: { role: "user" | "assistant"; content: string }[] = [];
+  for (const message of input.history) {
+    const text = message.content.trim();
+    if (text === "") {
+      continue;
+    }
+    const prev = sanitizedHistory[sanitizedHistory.length - 1];
+    if (prev !== undefined && prev.role === message.role) {
+      prev.content = `${prev.content}\n\n${text}`;
+    } else {
+      sanitizedHistory.push({ role: message.role, content: text });
+    }
+  }
+  while (sanitizedHistory.length > 0 && sanitizedHistory[0]?.role === "assistant") {
+    sanitizedHistory.shift();
+  }
+  while (sanitizedHistory.length > 0 && sanitizedHistory[sanitizedHistory.length - 1]?.role === "user") {
+    sanitizedHistory.pop();
+  }
+
+  const messages: Anthropic.Beta.BetaMessageParam[] = sanitizedHistory.map((message) => ({
     role: message.role,
     content: message.content,
   }));
@@ -122,14 +196,16 @@ export const streamClaudeAnswer = async (input: ClaudeAnswerInput): Promise<Clau
     const request: Anthropic.Beta.MessageCreateParamsStreaming = {
       model: input.model,
       max_tokens: CLAUDE_MAX_OUTPUT_TOKENS,
-      output_config: { effort: settings?.effort ?? "medium" },
       system: [{ type: "text", text: input.systemPrompt, cache_control: { type: "ephemeral" } }],
       messages: messages,
       stream: true,
     };
-    if (settings?.serverFallback === true) {
-      request.betas = ["server-side-fallback-2026-07-01"];
-      request.fallbacks = "default";
+    if (settings !== undefined) {
+      request.output_config = { effort: settings.effort };
+      if (settings.serverFallback) {
+        request.betas = ["server-side-fallback-2026-07-01"];
+        request.fallbacks = "default";
+      }
     }
     const stream = claude.beta.messages.stream(request, { signal: input.signal });
     for await (const event of stream) {
@@ -200,14 +276,16 @@ export const generateClaudeJson = async (input: ClaudeJsonInput): Promise<Claude
     const request: Anthropic.Beta.MessageCreateParamsNonStreaming = {
       model: input.model,
       max_tokens: CLAUDE_MAX_OUTPUT_TOKENS,
-      output_config: { effort: settings?.effort ?? "medium" },
       system: [{ type: "text", text: input.systemPrompt, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content: contentBlocks }],
       stream: false,
     };
-    if (settings?.serverFallback === true) {
-      request.betas = ["server-side-fallback-2026-07-01"];
-      request.fallbacks = "default";
+    if (settings !== undefined) {
+      request.output_config = { effort: settings.effort };
+      if (settings.serverFallback) {
+        request.betas = ["server-side-fallback-2026-07-01"];
+        request.fallbacks = "default";
+      }
     }
     message = await claude.beta.messages.create(request, { signal: input.signal });
   } catch (err) {

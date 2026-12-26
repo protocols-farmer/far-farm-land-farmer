@@ -45,23 +45,37 @@ export const useUpdateAiSettings = () => {
       provider?: LearnAiProvider;
       geminiModel?: string;
       claudeModel?: string;
+      openaiModel?: string;
       ttsEngine?: LearnAudioEngine;
       ttsModel?: string;
       ttsVoice?: string;
+      openaiTtsModel?: string;
+      openaiTtsVoice?: string;
       sttEngine?: LearnAudioEngine;
       sttModel?: string;
+      openaiSttModel?: string;
       libraryViewMode?: LearnViewMode;
     }) => apiRequest<{ data: { settings: LearnAiSettings } }>("/learn/ai/settings", { method: "PATCH", json: input }),
     onSuccess: (result) => queryClient.setQueryData(aiKeys.settings, result),
   });
 };
 
-/** Saves the member's own key; the server checks it with the AI first. */
+/** Saves the member's own key; the server checks it with the AI and syncs live models first. */
 export const useSaveAiKey = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ provider, key }: { provider: LearnAiProvider; key: string }) =>
       apiRequest<{ data: { settings: LearnAiSettings } }>(`/learn/ai/keys/${provider}`, { method: "PUT", json: { key } }),
+    onSuccess: (result) => queryClient.setQueryData(aiKeys.settings, result),
+  });
+};
+
+/** Re-queries the provider's live Models API with the member's saved key. */
+export const useRefreshAiKeyModels = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (provider: LearnAiProvider) =>
+      apiRequest<{ data: { settings: LearnAiSettings } }>(`/learn/ai/keys/${provider}/refresh`, { method: "POST" }),
     onSuccess: (result) => queryClient.setQueryData(aiKeys.settings, result),
   });
 };

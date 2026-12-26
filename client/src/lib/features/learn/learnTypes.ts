@@ -173,11 +173,12 @@ export const formatBytes = (bytes: number) => {
 
 // ================================================================ the AI tutor (phase 2)
 
-export type LearnAiProvider = "gemini" | "claude";
+export type LearnAiProvider = "gemini" | "claude" | "openai";
 
 export const LEARN_AI_PROVIDER_LABELS: Record<LearnAiProvider, string> = {
   gemini: "Gemini",
   claude: "Claude",
+  openai: "OpenAI",
 };
 
 export const LEARN_AI_CONTEXT_DOCUMENTS_MAX = 5;
@@ -214,16 +215,18 @@ export interface LearnAiProviderInfo {
   hasKey: boolean;
   keyHint: string | null;
   keySavedAt: string | null;
+  modelsSyncedAt: string | null;
   /** The member's default model for new chats with this AI. */
   model: string;
   models: LearnAiModelOption[];
 }
 
-export type LearnAudioEngine = "browser" | "gemini";
+export type LearnAudioEngine = "browser" | "gemini" | "openai";
 
 export const LEARN_AUDIO_ENGINE_LABELS: Record<LearnAudioEngine, string> = {
   browser: "Browser (Free)",
   gemini: "Gemini AI",
+  openai: "OpenAI",
 };
 
 export const LEARN_TTS_TEXT_MAX_LENGTH = 4000;
@@ -242,9 +245,15 @@ export interface LearnAudioSettings {
   ttsVoice: string;
   ttsModels: LearnAiModelOption[];
   ttsVoices: LearnAudioVoiceOption[];
+  openaiTtsModel: string;
+  openaiTtsVoice: string;
+  openaiTtsModels: LearnAiModelOption[];
+  openaiTtsVoices: LearnAudioVoiceOption[];
   sttEngine: LearnAudioEngine;
   sttModel: string;
   sttModels: LearnAiModelOption[];
+  openaiSttModel: string;
+  openaiSttModels: LearnAiModelOption[];
 }
 
 export interface LearnAiSettings {
@@ -259,6 +268,7 @@ export interface LearnAiSettings {
 export const LEARN_AI_KEY_LINKS: Record<LearnAiProvider, string> = {
   gemini: "https://aistudio.google.com/apikey",
   claude: "https://platform.claude.com/settings/keys",
+  openai: "https://platform.openai.com/api-keys",
 };
 
 export interface LearnAiSource {

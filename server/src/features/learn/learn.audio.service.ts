@@ -1,17 +1,16 @@
 // src/features/learn/learn.audio.service.ts
 //
 // Learn, phase 6: Audio (Text-to-Speech & Speech-to-Text on the member's own Gemini
-// key, plus clean page-text lookup so the Document Reader can read any page aloud via
-// either free browser voices or Gemini TTS).
+// or OpenAI key, plus clean page-text lookup so the Document Reader can read any page
+// aloud via free browser voices, Gemini TTS, or OpenAI TTS).
 // Expected outcomes are RETURNED; only unexpected failures are THROWN.
 import { inspect } from "node:util";
 import { pool } from "../../db/psql.ts";
 import { getAiSettings, resolveMemberAiCredential } from "./learn.ai.service.ts";
 import {
   explainAiError,
-  isGeminiSttModel,
-  isGeminiTtsModel,
   isGeminiTtsVoice,
+  isOpenAiTtsVoice,
   synthesizeSpeech,
   transcribeAudio,
 } from "./learn.ai.providers.ts";
@@ -19,6 +18,8 @@ import type { AiProblem } from "./learn.ai.providers.ts";
 
 const AUDIO_TTS_TIMEOUT_MS = 60_000;
 const AUDIO_STT_TIMEOUT_MS = 90_000;
+
+export type AudioAiProvider = "gemini" | "openai";
 
 // ===========================================================================
 // GET /learn/documents/:documentId/pages/:pageNumber
@@ -93,46 +94,66 @@ export const readDocumentPageText = async (
 // POST /learn/audio/tts
 // ===========================================================================
 export type GenerateLearnTtsResult =
-  | { outcome: "audio"; wavBuffer: Buffer; model: string; voice: string }
-  | { outcome: "no_gemini_key" }
-  | { outcome: "key_unreadable" }
-  | { outcome: "unknown_model" }
-  | { outcome: "unknown_voice" }
-  | { outcome: "empty_audio" }
+  | { outcome: "audio"; wavBuffer: Buffer; provider: AudioAiProvider; model: string; voice: string }
+  | { outcome: "no_key"; provider: AudioAiProvider }
+  | { outcome: "key_unreadable"; provider: AudioAiProvider }
+  | { outcome: "unknown_model"; provider: AudioAiProvider }
+  | { outcome: "unknown_voice"; provider: AudioAiProvider }
+  | { outcome: "empty_audio"; provider: AudioAiProvider }
   | { outcome: "ai_problem"; problem: AiProblem };
 
 export const generateLearnTts = async (
   userId: string,
-  input: { text: string; model?: string | undefined; voice?: string | undefined },
+  input: { text: string; engine?: AudioAiProvider | undefined; model?: string | undefined; voice?: string | undefined },
 ): Promise<GenerateLearnTtsResult> => {
   const settings = await getAiSettings(userId);
-  if (!settings.providers.gemini.hasKey) {
-    return { outcome: "no_gemini_key" };
+
+  let engine: AudioAiProvider;
+  if (input.engine !== undefined) {
+    engine = input.engine;
+  } else if (settings.audio.ttsEngine === "gemini" || settings.audio.ttsEngine === "openai") {
+    engine = settings.audio.ttsEngine;
+  } else if (settings.providers.gemini.hasKey) {
+    engine = "gemini";
+  } else if (settings.providers.openai.hasKey) {
+    engine = "openai";
+  } else {
+    return { outcome: "no_key", provider: "gemini" };
   }
 
-  const model = input.model !== undefined ? input.model : settings.audio.ttsModel;
-  if (!isGeminiTtsModel(model)) {
-    return { outcome: "unknown_model" };
-  }
-  const voice = input.voice !== undefined ? input.voice : settings.audio.ttsVoice;
-  if (!isGeminiTtsVoice(voice)) {
-    return { outcome: "unknown_voice" };
+  if (!settings.providers[engine].hasKey) {
+    return { outcome: "no_key", provider: engine };
   }
 
-  const credential = await resolveMemberAiCredential(userId, "gemini");
+  const allowedModels = engine === "openai" ? settings.audio.openaiTtsModels : settings.audio.ttsModels;
+  const defaultModel = engine === "openai" ? settings.audio.openaiTtsModel : settings.audio.ttsModel;
+  const model = input.model !== undefined ? input.model : defaultModel;
+  if (!allowedModels.some((m) => m.id === model)) {
+    return { outcome: "unknown_model", provider: engine };
+  }
+
+  const defaultVoice = engine === "openai" ? settings.audio.openaiTtsVoice : settings.audio.ttsVoice;
+  const voice = input.voice !== undefined ? input.voice : defaultVoice;
+  const validVoice = engine === "openai" ? isOpenAiTtsVoice(voice) : isGeminiTtsVoice(voice);
+  if (!validVoice) {
+    return { outcome: "unknown_voice", provider: engine };
+  }
+
+  const credential = await resolveMemberAiCredential(userId, engine);
   if (credential.outcome === "no_key") {
-    return { outcome: "no_gemini_key" };
+    return { outcome: "no_key", provider: engine };
   }
   if (credential.outcome === "key_unreadable") {
-    return { outcome: "key_unreadable" };
+    return { outcome: "key_unreadable", provider: engine };
   }
   if (credential.outcome !== "ready") {
-    return { outcome: "unknown_model" };
+    return { outcome: "unknown_model", provider: engine };
   }
 
   let result;
   try {
     result = await synthesizeSpeech({
+      provider: engine,
       apiKey: credential.apiKey,
       model: model,
       voice: voice,
@@ -140,23 +161,29 @@ export const generateLearnTts = async (
       signal: AbortSignal.timeout(AUDIO_TTS_TIMEOUT_MS),
     });
   } catch (err) {
-    const problem = explainAiError("gemini", err);
+    const problem = explainAiError(engine, err);
     return { outcome: "ai_problem", problem: problem };
   }
   if (result.outcome === "empty") {
-    return { outcome: "empty_audio" };
+    return { outcome: "empty_audio", provider: engine };
   }
-  return { outcome: "audio", wavBuffer: result.wavBuffer, model: result.model, voice: voice };
+  return {
+    outcome: "audio",
+    wavBuffer: result.wavBuffer,
+    provider: engine,
+    model: result.model,
+    voice: voice,
+  };
 };
 
 // ===========================================================================
 // POST /learn/audio/stt
 // ===========================================================================
 export type TranscribeLearnAudioResult =
-  | { outcome: "transcribed"; text: string; model: string; mimeType: string; sizeBytes: number }
-  | { outcome: "no_gemini_key" }
-  | { outcome: "key_unreadable" }
-  | { outcome: "unknown_model" }
+  | { outcome: "transcribed"; text: string; provider: AudioAiProvider; model: string; mimeType: string; sizeBytes: number }
+  | { outcome: "no_key"; provider: AudioAiProvider }
+  | { outcome: "key_unreadable"; provider: AudioAiProvider }
+  | { outcome: "unknown_model"; provider: AudioAiProvider }
   | { outcome: "unsupported_audio" }
   | { outcome: "empty_audio" }
   | { outcome: "ai_problem"; problem: AiProblem };
@@ -164,20 +191,36 @@ export type TranscribeLearnAudioResult =
 export const transcribeLearnAudio = async (
   userId: string,
   file: { buffer: Buffer; originalName: string; mimeType: string },
-  input: { model?: string | undefined; language?: string | undefined },
+  input: { engine?: AudioAiProvider | undefined; model?: string | undefined; language?: string | undefined },
 ): Promise<TranscribeLearnAudioResult> => {
   if (file.buffer.length === 0) {
     return { outcome: "empty_audio" };
   }
 
   const settings = await getAiSettings(userId);
-  if (!settings.providers.gemini.hasKey) {
-    return { outcome: "no_gemini_key" };
+
+  let engine: AudioAiProvider;
+  if (input.engine !== undefined) {
+    engine = input.engine;
+  } else if (settings.audio.sttEngine === "gemini" || settings.audio.sttEngine === "openai") {
+    engine = settings.audio.sttEngine;
+  } else if (settings.providers.gemini.hasKey) {
+    engine = "gemini";
+  } else if (settings.providers.openai.hasKey) {
+    engine = "openai";
+  } else {
+    return { outcome: "no_key", provider: "gemini" };
   }
 
-  const model = input.model !== undefined ? input.model : settings.audio.sttModel;
-  if (!isGeminiSttModel(model)) {
-    return { outcome: "unknown_model" };
+  if (!settings.providers[engine].hasKey) {
+    return { outcome: "no_key", provider: engine };
+  }
+
+  const allowedModels = engine === "openai" ? settings.audio.openaiSttModels : settings.audio.sttModels;
+  const defaultModel = engine === "openai" ? settings.audio.openaiSttModel : settings.audio.sttModel;
+  const model = input.model !== undefined ? input.model : defaultModel;
+  if (!allowedModels.some((m) => m.id === model)) {
+    return { outcome: "unknown_model", provider: engine };
   }
 
   // Detect real audio format from magic bytes first, then filename / declared MIME.
@@ -224,27 +267,33 @@ export const transcribeLearnAudio = async (
     baseMime === "audio/flac" ||
     baseMime === "audio/aac"
   ) {
-    detectedMime = baseMime === "audio/mpeg" ? "audio/mp3" : baseMime === "audio/x-m4a" || baseMime === "audio/m4a" ? "audio/mp4" : baseMime;
+    detectedMime =
+      baseMime === "audio/mpeg"
+        ? "audio/mp3"
+        : baseMime === "audio/x-m4a" || baseMime === "audio/m4a"
+          ? "audio/mp4"
+          : baseMime;
   }
 
   if (detectedMime === null) {
     return { outcome: "unsupported_audio" };
   }
 
-  const credential = await resolveMemberAiCredential(userId, "gemini");
+  const credential = await resolveMemberAiCredential(userId, engine);
   if (credential.outcome === "no_key") {
-    return { outcome: "no_gemini_key" };
+    return { outcome: "no_key", provider: engine };
   }
   if (credential.outcome === "key_unreadable") {
-    return { outcome: "key_unreadable" };
+    return { outcome: "key_unreadable", provider: engine };
   }
   if (credential.outcome !== "ready") {
-    return { outcome: "unknown_model" };
+    return { outcome: "unknown_model", provider: engine };
   }
 
   let result;
   try {
     result = await transcribeAudio({
+      provider: engine,
       apiKey: credential.apiKey,
       model: model,
       mimeType: detectedMime,
@@ -253,13 +302,14 @@ export const transcribeLearnAudio = async (
       signal: AbortSignal.timeout(AUDIO_STT_TIMEOUT_MS),
     });
   } catch (err) {
-    const problem = explainAiError("gemini", err);
+    const problem = explainAiError(engine, err);
     return { outcome: "ai_problem", problem: problem };
   }
 
   return {
     outcome: "transcribed",
     text: result.text,
+    provider: engine,
     model: result.model,
     mimeType: detectedMime,
     sizeBytes: file.buffer.length,

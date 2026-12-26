@@ -170,8 +170,8 @@ export type LearnSharedView =
 // ===========================================================================
 // Phase 2: the AI tutor
 // ===========================================================================
-export type LearnAiProvider = "gemini" | "claude";
-export const LEARN_AI_PROVIDERS: readonly LearnAiProvider[] = ["gemini", "claude"];
+export type LearnAiProvider = "gemini" | "claude" | "openai";
+export const LEARN_AI_PROVIDERS: readonly LearnAiProvider[] = ["gemini", "claude", "openai"];
 
 export const LEARN_AI_CHAT_TITLE_MAX_LENGTH = 100;
 export const LEARN_AI_DEFAULT_CHAT_TITLE = "New chat";
@@ -196,22 +196,29 @@ export const LEARN_AI_CONTEXT_MAX_CHARS = 60000;
 // A pasted API key: Gemini and Claude keys are far shorter; anything longer is a mistake.
 export const LEARN_AI_KEY_MAX_LENGTH = 500;
 
-// A model a member can pick (from learn/gemini/gemini.models.ts or
-// learn/claude/claude.models.ts). isDefault: the cheap, reliable one, marked in the list.
+// A model a member can pick (live-synced from the provider's Models API when a key is
+// saved or refreshed, with fallback seeds when no key is saved yet).
 export type LearnAiModelOption = { id: string; label: string; isDefault: boolean };
+
+export type LearnAiSyncedModels = {
+  chat: LearnAiModelOption[];
+  tts: LearnAiModelOption[];
+  stt: LearnAiModelOption[];
+};
 
 export type LearnAiProviderInfo = {
   // The member saved a key for this AI (it's never sent back: only its last 4 characters).
   hasKey: boolean;
   keyHint: string | null;
   keySavedAt: string | null;
+  modelsSyncedAt: string | null;
   // The member's default model for new chats with this AI.
   model: string;
   models: LearnAiModelOption[];
 };
 
-export type LearnAudioEngine = "browser" | "gemini";
-export const LEARN_AUDIO_ENGINES: readonly LearnAudioEngine[] = ["browser", "gemini"];
+export type LearnAudioEngine = "browser" | "gemini" | "openai";
+export const LEARN_AUDIO_ENGINES: readonly LearnAudioEngine[] = ["browser", "gemini", "openai"];
 
 export const LEARN_TTS_TEXT_MAX_LENGTH = 4000;
 export const LEARN_STT_AUDIO_FIELD = "audio";
@@ -231,9 +238,15 @@ export type LearnAudioSettingsView = {
   ttsVoice: string;
   ttsModels: LearnAiModelOption[];
   ttsVoices: LearnAudioVoiceOption[];
+  openaiTtsModel: string;
+  openaiTtsVoice: string;
+  openaiTtsModels: LearnAiModelOption[];
+  openaiTtsVoices: LearnAudioVoiceOption[];
   sttEngine: LearnAudioEngine;
   sttModel: string;
   sttModels: LearnAiModelOption[];
+  openaiSttModel: string;
+  openaiSttModels: LearnAiModelOption[];
 };
 
 export type LearnAiSettingsView = {

@@ -85,6 +85,7 @@ export function DocumentListenBar({
   const { data: settingsData } = useAiSettings();
   const settings = settingsData?.data.settings;
   const hasGeminiKey = settings?.providers.gemini.hasKey ?? false;
+  const hasOpenAiKey = settings?.providers.openai.hasKey ?? false;
 
   const [engineOverride, setEngineOverride] = useState<LearnAudioEngine | null>(null);
   const [voiceOverride, setVoiceOverride] = useState<string | null>(null);
@@ -96,22 +97,33 @@ export function DocumentListenBar({
   const [browserState, setBrowserState] = useState<"idle" | "speaking" | "paused">("idle");
   const [loadingPage, setLoadingPage] = useState(false);
 
-  // Gemini audio state
+  // AI audio state (Gemini or OpenAI)
   const [generating, setGenerating] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioLabel, setAudioLabel] = useState<string>("");
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const engine: LearnAudioEngine =
-    engineOverride !== null
-      ? engineOverride === "gemini" && !hasGeminiKey
-        ? "browser"
-        : engineOverride
-      : settings?.audio.ttsEngine ?? "browser";
-  const voice = voiceOverride ?? settings?.audio.ttsVoice ?? "Kore";
-  const ttsModel = settings?.audio.ttsModel ?? "gemini-3.8-flash-lite-tts";
-  const voices = settings?.audio.ttsVoices ?? [];
+  const engine: LearnAudioEngine = (() => {
+    const candidate = engineOverride ?? settings?.audio.ttsEngine ?? "browser";
+    if (candidate === "gemini" && !hasGeminiKey) return "browser";
+    if (candidate === "openai" && !hasOpenAiKey) return "browser";
+    return candidate;
+  })();
+  const voices =
+    engine === "openai"
+      ? (settings?.audio.openaiTtsVoices ?? [])
+      : (settings?.audio.ttsVoices ?? []);
+  const defaultVoice =
+    engine === "openai"
+      ? (settings?.audio.openaiTtsVoice ?? "coral")
+      : (settings?.audio.ttsVoice ?? "Kore");
+  const voice =
+    voiceOverride && voices.some((v) => v.id === voiceOverride) ? voiceOverride : defaultVoice;
+  const ttsModel =
+    engine === "openai"
+      ? (settings?.audio.openaiTtsModel ?? "gpt-4o-mini-tts")
+      : (settings?.audio.ttsModel ?? "gemini-3.8-flash-lite-tts");
   const totalPages = Math.max(1, document.pageCount);
 
   useEffect(() => {
@@ -195,12 +207,18 @@ export function DocumentListenBar({
       return;
     }
 
-    // Gemini TTS
+    // Gemini or OpenAI TTS
     const controller = new AbortController();
     abortRef.current = controller;
     setGenerating(true);
     try {
-      const res = await requestLearnTts({ text, model: ttsModel, voice, signal: controller.signal });
+      const res = await requestLearnTts({
+        text,
+        engine: engine,
+        model: ttsModel,
+        voice,
+        signal: controller.signal,
+      });
       const nextUrl = URL.createObjectURL(res.blob);
       setAudioUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
@@ -215,7 +233,7 @@ export function DocumentListenBar({
       }, 50);
     } catch (err) {
       if (!controller.signal.aborted) {
-        toast.error(getErrorMessage(err, "We couldn't generate Gemini audio."));
+        toast.error(getErrorMessage(err, `We couldn't generate ${LEARN_AUDIO_ENGINE_LABELS[engine]} audio.`));
       }
     } finally {
       setGenerating(false);
@@ -249,11 +267,12 @@ export function DocumentListenBar({
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-bold text-primary">Listen</span>
 
-        {/* Engine picker (always shows both Browser Free & Gemini AI) */}
+        {/* Engine picker (Browser Free, Gemini AI, OpenAI) */}
         <Select
           value={engine}
           onValueChange={(val) => {
             stopAll();
+            setVoiceOverride(null);
             setEngineOverride(val as LearnAudioEngine);
           }}
         >
@@ -268,13 +287,20 @@ export function DocumentListenBar({
               {LEARN_AUDIO_ENGINE_LABELS.gemini}
               {!hasGeminiKey ? " (add Gemini key)" : ""}
             </SelectItem>
+            <SelectItem value="openai" disabled={!hasOpenAiKey} className="text-xs">
+              {LEARN_AUDIO_ENGINE_LABELS.openai}
+              {!hasOpenAiKey ? " (add OpenAI key)" : ""}
+            </SelectItem>
           </SelectContent>
         </Select>
 
-        {/* Gemini voice selector */}
-        {engine === "gemini" && voices.length > 0 && (
+        {/* AI voice selector */}
+        {(engine === "gemini" || engine === "openai") && voices.length > 0 && (
           <Select value={voice} onValueChange={setVoiceOverride}>
-            <SelectTrigger className="h-7 w-auto gap-1 px-2 text-xs font-semibold" aria-label="Gemini voice">
+            <SelectTrigger
+              className="h-7 w-auto gap-1 px-2 text-xs font-semibold"
+              aria-label={engine === "openai" ? "OpenAI voice" : "Gemini voice"}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -407,7 +433,7 @@ export function DocumentListenBar({
       </div>
 
       <div className="flex items-center gap-2">
-        {audioUrl && engine === "gemini" && (
+        {audioUrl && (engine === "gemini" || engine === "openai") && (
           <div className="flex items-center gap-2">
             <audio ref={audioRef} src={audioUrl} controls className="h-8 max-w-[220px]" aria-label={audioLabel} />
             <Button asChild size="icon" variant="ghost" className="h-7 w-7" aria-label="Download WAV audio">
@@ -471,13 +497,16 @@ export function SpeakTextButton({ text }: { text: string }) {
     if (!cleaned) return;
 
     const engine = settings?.audio.ttsEngine ?? "browser";
-    if (engine === "gemini" && settings?.providers.gemini.hasKey) {
+    const useGemini = engine === "gemini" && settings?.providers.gemini.hasKey;
+    const useOpenAi = engine === "openai" && settings?.providers.openai.hasKey;
+    if (useGemini || useOpenAi) {
       setBusy(true);
       try {
         const res = await requestLearnTts({
           text: cleaned,
-          model: settings.audio.ttsModel,
-          voice: settings.audio.ttsVoice,
+          engine: useOpenAi ? "openai" : "gemini",
+          model: useOpenAi ? settings.audio.openaiTtsModel : settings.audio.ttsModel,
+          voice: useOpenAi ? settings.audio.openaiTtsVoice : settings.audio.ttsVoice,
         });
         const nextUrl = URL.createObjectURL(res.blob);
         setAudioUrl((prev) => {
@@ -587,12 +616,17 @@ export function DictateButton({
 
   const startRecording = async () => {
     const engine = settings?.audio.sttEngine ?? "browser";
-    const useGemini = engine === "gemini" && settings?.providers.gemini.hasKey;
+    const aiEngine: "gemini" | "openai" | null =
+      engine === "gemini" && settings?.providers.gemini.hasKey
+        ? "gemini"
+        : engine === "openai" && settings?.providers.openai.hasKey
+          ? "openai"
+          : null;
 
-    if (!useGemini) {
+    if (aiEngine === null) {
       if (!isBrowserSpeechRecognitionSupported()) {
         toast.error(
-          "Live browser dictation isn't supported in this browser. Add a Gemini key in Learn settings to use Gemini transcription.",
+          "Live browser dictation isn't supported in this browser. Add a Gemini or OpenAI key in Learn settings to use AI transcription.",
         );
         return;
       }
@@ -655,7 +689,8 @@ export function DictateButton({
           const res = await requestLearnStt({
             file: blob,
             fileName: "dictation.webm",
-            model: settings?.audio.sttModel,
+            engine: aiEngine,
+            model: aiEngine === "openai" ? settings?.audio.openaiSttModel : settings?.audio.sttModel,
           });
           if (res.data.text) onTranscript(res.data.text);
         } catch (err) {
@@ -737,6 +772,8 @@ export function VoiceNoteDialog({
   const { data: settingsData } = useAiSettings();
   const settings = settingsData?.data.settings;
   const hasGeminiKey = settings?.providers.gemini.hasKey ?? false;
+  const hasOpenAiKey = settings?.providers.openai.hasKey ?? false;
+  const hasAnySttKey = hasGeminiKey || hasOpenAiKey;
 
   const createNote = useCreateNote();
   const createClassNote = useCreateClassNote();
@@ -755,14 +792,22 @@ export function VoiceNoteDialog({
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
 
-  const engine: LearnAudioEngine =
-    engineOverride !== null
-      ? engineOverride === "gemini" && !hasGeminiKey
-        ? "browser"
-        : engineOverride
-      : settings?.audio.sttEngine ?? "browser";
-  const sttModel = sttModelOverride ?? settings?.audio.sttModel ?? "gemini-3.5-transcribe";
-  const sttModels = settings?.audio.sttModels ?? [];
+  const engine: LearnAudioEngine = (() => {
+    const candidate = engineOverride ?? settings?.audio.sttEngine ?? "browser";
+    if (candidate === "gemini" && !hasGeminiKey) return "browser";
+    if (candidate === "openai" && !hasOpenAiKey) return "browser";
+    return candidate;
+  })();
+  const sttModels =
+    engine === "openai"
+      ? (settings?.audio.openaiSttModels ?? [])
+      : (settings?.audio.sttModels ?? []);
+  const defaultSttModel =
+    engine === "openai"
+      ? (settings?.audio.openaiSttModel ?? "gpt-4o-mini-transcribe")
+      : (settings?.audio.sttModel ?? "gemini-3.5-transcribe");
+  const sttModel =
+    sttModelOverride && sttModels.some((m) => m.id === sttModelOverride) ? sttModelOverride : defaultSttModel;
   const effectiveShelfId = shelfId || defaultShelfId || shelves?.[0]?.id || "";
 
   const stopMic = () => {
@@ -834,10 +879,11 @@ export function VoiceNoteDialog({
       return;
     }
 
-    if (!hasGeminiKey) {
-      toast.error("Add your Gemini API key in Learn settings first.");
+    if ((engine === "gemini" && !hasGeminiKey) || (engine === "openai" && !hasOpenAiKey)) {
+      toast.error(`Add your ${LEARN_AUDIO_ENGINE_LABELS[engine]} API key in Learn settings first.`);
       return;
     }
+    const aiEngine: "gemini" | "openai" = engine === "openai" ? "openai" : "gemini";
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       toast.error("Microphone recording isn't available here. Upload an audio file instead.");
       return;
@@ -863,6 +909,7 @@ export function VoiceNoteDialog({
           const res = await requestLearnStt({
             file: blob,
             fileName: "voice-note.webm",
+            engine: aiEngine,
             model: sttModel,
             language: language.trim() || undefined,
           });
@@ -882,20 +929,36 @@ export function VoiceNoteDialog({
   };
 
   const handleAudioFileUpload = async (file: File) => {
-    if (!hasGeminiKey) {
-      toast.error("Uploading audio files for transcription uses your Gemini key in Learn settings.");
+    if (!hasAnySttKey) {
+      toast.error("Uploading audio files for transcription uses your Gemini or OpenAI key in Learn settings.");
       return;
     }
     if (file.size > LEARN_STT_AUDIO_MAX_BYTES) {
       toast.error("Audio files can be at most 20 MB.");
       return;
     }
+    const fileEngine: "gemini" | "openai" =
+      engine === "openai" && hasOpenAiKey
+        ? "openai"
+        : engine === "gemini" && hasGeminiKey
+          ? "gemini"
+          : hasGeminiKey
+            ? "gemini"
+            : "openai";
+    const fileModel =
+      fileEngine === engine
+        ? sttModel
+        : fileEngine === "openai"
+          ? (settings?.audio.openaiSttModel ?? "gpt-4o-mini-transcribe")
+          : (settings?.audio.sttModel ?? "gemini-3.5-transcribe");
+
     setTranscribing(true);
     try {
       const res = await requestLearnStt({
         file,
         fileName: file.name,
-        model: sttModel,
+        engine: fileEngine,
+        model: fileModel,
         language: language.trim() || undefined,
       });
       appendTranscript(res.data.text);
@@ -964,6 +1027,7 @@ export function VoiceNoteDialog({
               value={engine}
               onValueChange={(val) => {
                 stopMic();
+                setSttModelOverride(null);
                 setEngineOverride(val as LearnAudioEngine);
               }}
             >
@@ -978,12 +1042,19 @@ export function VoiceNoteDialog({
                   {LEARN_AUDIO_ENGINE_LABELS.gemini}
                   {!hasGeminiKey ? " (add Gemini key)" : ""}
                 </SelectItem>
+                <SelectItem value="openai" disabled={!hasOpenAiKey} className="text-xs">
+                  {LEARN_AUDIO_ENGINE_LABELS.openai}
+                  {!hasOpenAiKey ? " (add OpenAI key)" : ""}
+                </SelectItem>
               </SelectContent>
             </Select>
 
-            {engine === "gemini" && sttModels.length > 0 && (
+            {(engine === "gemini" || engine === "openai") && sttModels.length > 0 && (
               <Select value={sttModel} onValueChange={setSttModelOverride}>
-                <SelectTrigger className="h-8 w-auto gap-1 text-xs font-semibold" aria-label="Gemini STT model">
+                <SelectTrigger
+                  className="h-8 w-auto gap-1 text-xs font-semibold"
+                  aria-label={engine === "openai" ? "OpenAI STT model" : "Gemini STT model"}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1020,9 +1091,13 @@ export function VoiceNoteDialog({
                 htmlFor="voice-note-audio-file"
                 className={cn(
                   "inline-flex h-8 cursor-pointer items-center gap-1.5 border bg-background px-2.5 text-xs font-bold transition-colors hover:bg-accent",
-                  (!hasGeminiKey || transcribing) && "cursor-not-allowed opacity-50",
+                  (!hasAnySttKey || transcribing) && "cursor-not-allowed opacity-50",
                 )}
-                title={hasGeminiKey ? "Upload audio file to transcribe with Gemini" : "Add a Gemini key in Learn settings to transcribe audio files"}
+                title={
+                  hasAnySttKey
+                    ? "Upload audio file to transcribe with AI"
+                    : "Add a Gemini or OpenAI key in Learn settings to transcribe audio files"
+                }
               >
                 {transcribing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1036,7 +1111,7 @@ export function VoiceNoteDialog({
                 type="file"
                 className="sr-only"
                 accept=".wav,.mp3,.m4a,.webm,.ogg,.oga,.flac,.aac,audio/*"
-                disabled={!hasGeminiKey || transcribing}
+                disabled={!hasAnySttKey || transcribing}
                 onChange={(e) => {
                   const picked = e.target.files?.[0];
                   if (picked) void handleAudioFileUpload(picked);
@@ -1046,11 +1121,11 @@ export function VoiceNoteDialog({
             </div>
           </div>
 
-          {!hasGeminiKey && (
+          {!hasAnySttKey && (
             <p className="text-xs text-muted-foreground">
-              Want audio file transcription or higher-accuracy Gemini speech-to-text?{" "}
+              Want audio file transcription or AI speech-to-text?{" "}
               <Link href="/learn/settings" className="font-semibold text-primary hover:underline">
-                Add your Gemini key in Learn settings
+                Add your Gemini or OpenAI key in Learn settings
               </Link>
               .
             </p>

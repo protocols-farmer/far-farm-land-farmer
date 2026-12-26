@@ -9,6 +9,25 @@
 // Questions: "[slow]" answers slowly (for stopping), "[fail]" fails after the first
 // words, "[busy]" fails at once as a busy AI, "[decline]" declines.
 
+import { CLAUDE_DEFAULT_MODEL, CLAUDE_MODELS } from "./claude/claude.models.ts";
+import {
+  GEMINI_DEFAULT_MODEL,
+  GEMINI_DEFAULT_STT_MODEL,
+  GEMINI_DEFAULT_TTS_MODEL,
+  GEMINI_MODELS,
+  GEMINI_STT_MODELS,
+  GEMINI_TTS_MODELS,
+} from "./gemini/gemini.models.ts";
+import {
+  OPENAI_DEFAULT_MODEL,
+  OPENAI_DEFAULT_STT_MODEL,
+  OPENAI_DEFAULT_TTS_MODEL,
+  OPENAI_MODELS,
+  OPENAI_STT_MODELS,
+  OPENAI_TTS_MODELS,
+} from "./openai/openai.models.ts";
+import type { LearnAiProvider, LearnAiSyncedModels } from "./learn.types.ts";
+
 export type TestAiProblem = { code: string; message: string };
 
 export class TestAiError extends Error {
@@ -19,14 +38,57 @@ export class TestAiError extends Error {
   }
 }
 
-export const checkTestKey = (apiKey: string): { ok: true } | { ok: false; problem: TestAiProblem } => {
+export const checkTestKey = (
+  provider: LearnAiProvider,
+  apiKey: string,
+): { ok: true; syncedModels: LearnAiSyncedModels } | { ok: false; problem: TestAiProblem } => {
   if (apiKey.startsWith("test-wrong")) {
     return { ok: false, problem: { code: "AI_WRONG_KEY", message: "The test AI says this key isn't valid." } };
   }
   if (apiKey.startsWith("test-nocredit")) {
     return { ok: false, problem: { code: "AI_NO_CREDIT", message: "The test AI says this account has no credit." } };
   }
-  return { ok: true };
+  const withExtra = apiKey.startsWith("test-refreshed");
+  if (provider === "gemini") {
+    const chat = GEMINI_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === GEMINI_DEFAULT_MODEL }));
+    if (withExtra) {
+      chat.push({ id: "gemini-4-helium-live", label: "Gemini 4 Helium Live", isDefault: false });
+    }
+    return {
+      ok: true,
+      syncedModels: {
+        chat: chat,
+        tts: GEMINI_TTS_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === GEMINI_DEFAULT_TTS_MODEL })),
+        stt: GEMINI_STT_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === GEMINI_DEFAULT_STT_MODEL })),
+      },
+    };
+  }
+  if (provider === "claude") {
+    const chat = CLAUDE_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === CLAUDE_DEFAULT_MODEL }));
+    if (withExtra) {
+      chat.push({ id: "claude-sonnet-5-7", label: "Claude Sonnet 5.7", isDefault: false });
+    }
+    return {
+      ok: true,
+      syncedModels: {
+        chat: chat,
+        tts: [],
+        stt: [],
+      },
+    };
+  }
+  const chat = OPENAI_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === OPENAI_DEFAULT_MODEL }));
+  if (withExtra) {
+    chat.push({ id: "gpt-5-nano", label: "GPT-5 Nano", isDefault: false });
+  }
+  return {
+    ok: true,
+    syncedModels: {
+      chat: chat,
+      tts: OPENAI_TTS_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === OPENAI_DEFAULT_TTS_MODEL })),
+      stt: OPENAI_STT_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === OPENAI_DEFAULT_STT_MODEL })),
+    },
+  };
 };
 
 export const explainTestError = (err: unknown): TestAiProblem => {

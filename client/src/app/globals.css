@@ -377,6 +377,11 @@ blockquote p {
   font-style: normal !important;
 }
 
+/* Visual masking for API keys so password managers don't treat them as login passwords. */
+.mask-secret {
+  -webkit-text-security: disc;
+}
+
 /* ---------------------------------------------------------------------------
    Archive look (home page): parchment case files, ink stamps, spotlight.
    --------------------------------------------------------------------------- */

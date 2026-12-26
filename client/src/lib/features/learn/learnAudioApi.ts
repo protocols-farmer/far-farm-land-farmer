@@ -20,16 +20,22 @@ export const fetchDocumentPageText = (documentId: string, pageNumber: number, si
 
 export const requestLearnTts = async (input: {
   text: string;
+  engine?: "gemini" | "openai";
   model?: string;
   voice?: string;
   signal?: AbortSignal;
-}): Promise<{ blob: Blob; model: string; voice: string }> => {
+}): Promise<{ blob: Blob; provider: string; model: string; voice: string }> => {
   const send = () =>
     fetch(`${API_URL}/learn/audio/tts`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: input.text, model: input.model, voice: input.voice }),
+      body: JSON.stringify({
+        text: input.text,
+        ...(input.engine ? { engine: input.engine } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.voice ? { voice: input.voice } : {}),
+      }),
       signal: input.signal,
     });
 
@@ -57,6 +63,7 @@ export const requestLearnTts = async (input: {
   const blob = await response.blob();
   return {
     blob,
+    provider: response.headers.get("X-Learn-Audio-Provider") ?? input.engine ?? "",
     model: response.headers.get("X-Learn-Audio-Model") ?? input.model ?? "",
     voice: response.headers.get("X-Learn-Audio-Voice") ?? input.voice ?? "",
   };
@@ -64,6 +71,7 @@ export const requestLearnTts = async (input: {
 
 export interface LearnSttResult {
   text: string;
+  provider?: string;
   model: string;
   mimeType: string;
   sizeBytes: number;
@@ -72,12 +80,14 @@ export interface LearnSttResult {
 export const requestLearnStt = (input: {
   file: Blob;
   fileName: string;
+  engine?: "gemini" | "openai";
   model?: string;
   language?: string;
   signal?: AbortSignal;
 }) => {
   const formData = new FormData();
   formData.append("audio", input.file, input.fileName);
+  if (input.engine) formData.append("engine", input.engine);
   if (input.model) formData.append("model", input.model);
   if (input.language && input.language.trim()) formData.append("language", input.language.trim());
   return apiRequest<{ data: LearnSttResult }>("/learn/audio/stt", {

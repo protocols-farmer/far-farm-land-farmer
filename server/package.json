@@ -54,6 +54,7 @@
     "mammoth": "1.13.1",
     "multer": "^2.5.0",
     "nodemailer": "^10.6.7",
+    "openai": "^7.82.1",
     "pg": "^8.23.1",
     "remarkable": "^2.0.1",
     "resend": "^6.44.0",
