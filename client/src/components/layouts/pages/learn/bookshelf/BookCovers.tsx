@@ -223,14 +223,14 @@ export function BookCoverArtwork({
           >
             <p
               className={cn(
-                "ff-book-serif-title ff-book-title-glow line-clamp-3 break-words font-bold leading-snug",
+                "ff-book-title-glow line-clamp-3 break-words font-bold leading-snug",
                 isPreview ? "text-base" : "text-xs",
               )}
             >
               {title}
             </p>
             <div className="ff-book-artistic-cartouche rounded-[4px] px-2 py-1 text-[10px] font-medium">
-              <p className="ff-book-serif-title truncate">
+              <p className="truncate">
                 {subtitle}
                 {shared ? " · Shared" : ""}
               </p>
@@ -294,14 +294,14 @@ export function BookCoverArtwork({
           <div className="ff-book-leather-plate rounded-[3px] px-1.5 py-2">
             <p
               className={cn(
-                "ff-book-serif-title line-clamp-3 break-words font-bold leading-snug drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]",
+                "line-clamp-3 break-words font-bold leading-snug drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]",
                 isPreview ? "text-sm" : "text-[11px] sm:text-xs",
               )}
             >
               {title}
             </p>
           </div>
-          <p className="ff-book-serif-title truncate px-1 text-[10px] italic opacity-90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+          <p className="truncate px-1 text-[10px] italic opacity-90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
             {subtitle}
             {shared ? " · Shared" : ""}
           </p>

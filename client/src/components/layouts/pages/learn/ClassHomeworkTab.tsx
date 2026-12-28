@@ -38,6 +38,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { FlourishOrnate } from "@/components/shared/flourishes";
+import { LearnInlineError } from "./LearnInlineError";
 
 function HomeworkCard({
   homework,
@@ -146,6 +147,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
   const { data, isLoading, isError, refetch } = useClassHomeworks(classId);
   const createHomework = useCreateHomework();
   const [newOpen, setNewOpen] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const form = useForm<HomeworkTitleFormValues>({
     resolver: zodResolver(homeworkTitleFormSchema) as Resolver<HomeworkTitleFormValues>,
@@ -155,7 +157,13 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
 
   const homeworks = data?.data.homeworks ?? [];
 
+  const handleOpenChange = (next: boolean) => {
+    setCreateError(null);
+    setNewOpen(next);
+  };
+
   const onSubmit = async (values: HomeworkTitleFormValues) => {
+    setCreateError(null);
     try {
       const res = await createHomework.mutateAsync({ classId, title: values.title });
       toast.success("Draft created.");
@@ -163,7 +171,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
       form.reset();
       router.push(`/learn/classes/${classId}/homework/${res.data.homework.id}`);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't create the homework."));
+      setCreateError(getErrorMessage(err, "We couldn't create the homework."));
     }
   };
 
@@ -221,7 +229,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
         </div>
       )}
 
-      <Dialog open={newOpen} onOpenChange={setNewOpen}>
+      <Dialog open={newOpen} onOpenChange={handleOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>New homework draft</DialogTitle>
@@ -253,8 +261,9 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                   </FormItem>
                 )}
               />
+              <LearnInlineError message={createError} onDismiss={() => setCreateError(null)} />
               <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setNewOpen(false)}>
+                <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                   Cancel
                 </Button>
                 <Button type="submit" disabled={createHomework.isPending || !titleVal.trim()} className="font-bold">

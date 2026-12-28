@@ -69,6 +69,78 @@ export const requestLearnTts = async (input: {
   };
 };
 
+// ---------------------------------------------------------------- In-memory TTS audio cache (LRU)
+// Keeps generated WAV blobs alive across Stop/Listen replays, page switches, voice
+// switches, and closing/reopening the Listen bar so replaying never re-spends AI tokens.
+
+const TTS_CACHE_MAX_ENTRIES = 24;
+
+export interface CachedTtsAudio {
+  url: string;
+  provider: string;
+  model: string;
+  voice: string;
+  createdAt: number;
+}
+
+const ttsAudioCache = new Map<string, CachedTtsAudio>();
+
+export const makeTtsTextCacheKey = (input: {
+  engine: "gemini" | "openai";
+  model?: string | null;
+  voice?: string | null;
+  text: string;
+}): string => `text|${input.engine}|${input.model ?? ""}|${input.voice ?? ""}|${input.text}`;
+
+export const makeTtsDocCacheKey = (input: {
+  documentId: string;
+  updatedAt?: string | null;
+  pageNumber: number;
+  selectionText?: string | null;
+  engine: "gemini" | "openai";
+  model?: string | null;
+  voice?: string | null;
+}): string => {
+  const scope = input.selectionText ? `sel:${input.selectionText}` : `page:${input.pageNumber}`;
+  return `doc|${input.documentId}|${input.updatedAt ?? ""}|${scope}|${input.engine}|${input.model ?? ""}|${input.voice ?? ""}`;
+};
+
+export const getCachedTtsAudio = (key: string): CachedTtsAudio | null => {
+  const existing = ttsAudioCache.get(key);
+  if (!existing) return null;
+  // Refresh LRU recency.
+  ttsAudioCache.delete(key);
+  ttsAudioCache.set(key, existing);
+  return existing;
+};
+
+export const setCachedTtsAudio = (
+  key: string,
+  input: { blob: Blob; provider: string; model: string; voice: string },
+): CachedTtsAudio => {
+  const previous = ttsAudioCache.get(key);
+  if (previous) {
+    URL.revokeObjectURL(previous.url);
+    ttsAudioCache.delete(key);
+  }
+  const entry: CachedTtsAudio = {
+    url: URL.createObjectURL(input.blob),
+    provider: input.provider,
+    model: input.model,
+    voice: input.voice,
+    createdAt: Date.now(),
+  };
+  ttsAudioCache.set(key, entry);
+  while (ttsAudioCache.size > TTS_CACHE_MAX_ENTRIES) {
+    const oldestKey = ttsAudioCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = ttsAudioCache.get(oldestKey);
+    if (oldest) URL.revokeObjectURL(oldest.url);
+    ttsAudioCache.delete(oldestKey);
+  }
+  return entry;
+};
+
 export interface LearnSttResult {
   text: string;
   provider?: string;

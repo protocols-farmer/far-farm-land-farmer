@@ -183,21 +183,20 @@ export const LEARN_AI_SELECTION_MAX_LENGTH = 4000;
 export const LEARN_AI_IMAGE_FIELD = "image";
 export const LEARN_AI_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 export const LEARN_AI_IMAGE_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/webp"];
-export const LEARN_AI_MESSAGE_FIELDS_MAX_COUNT = 5;
+export const LEARN_AI_MESSAGE_FIELDS_MAX_COUNT = 8;
 export const LEARN_AI_MESSAGE_FIELD_MAX_BYTES = 16 * 1024;
 // Earlier messages of the chat sent with each question.
 export const LEARN_AI_HISTORY_MESSAGES = 20;
-// What the AI reads with a question: the pages around the one being read (or the first
-// pages), then the pages of the chat's documents that best match the question.
-export const LEARN_AI_PAGES_AROUND = 1;
-export const LEARN_AI_FIRST_PAGES = 5;
+// Strict page range limit for document chats (default is 1 page strictly; members can
+// pick an explicit range up to 20 pages). Context char cap comfortably fits ~20 dense pages.
+export const LEARN_AI_MAX_PAGE_RANGE = 20;
 export const LEARN_AI_MATCHING_PAGES = 8;
-export const LEARN_AI_CONTEXT_MAX_CHARS = 60000;
+export const LEARN_AI_CONTEXT_MAX_CHARS = 100000;
 // A pasted API key: Gemini and Claude keys are far shorter; anything longer is a mistake.
 export const LEARN_AI_KEY_MAX_LENGTH = 500;
 
 // A model a member can pick (live-synced from the provider's Models API when a key is
-// saved or refreshed, with fallback seeds when no key is saved yet).
+// saved or refreshed; empty until a key is added).
 export type LearnAiModelOption = { id: string; label: string; isDefault: boolean };
 
 export type LearnAiSyncedModels = {
@@ -212,8 +211,8 @@ export type LearnAiProviderInfo = {
   keyHint: string | null;
   keySavedAt: string | null;
   modelsSyncedAt: string | null;
-  // The member's default model for new chats with this AI.
-  model: string;
+  // The member's default model for new chats with this AI (null until a key is saved & synced).
+  model: string | null;
   models: LearnAiModelOption[];
 };
 
@@ -234,18 +233,18 @@ export type LearnAudioVoiceOption = {
 
 export type LearnAudioSettingsView = {
   ttsEngine: LearnAudioEngine;
-  ttsModel: string;
+  ttsModel: string | null;
   ttsVoice: string;
   ttsModels: LearnAiModelOption[];
   ttsVoices: LearnAudioVoiceOption[];
-  openaiTtsModel: string;
+  openaiTtsModel: string | null;
   openaiTtsVoice: string;
   openaiTtsModels: LearnAiModelOption[];
   openaiTtsVoices: LearnAudioVoiceOption[];
   sttEngine: LearnAudioEngine;
-  sttModel: string;
+  sttModel: string | null;
   sttModels: LearnAiModelOption[];
-  openaiSttModel: string;
+  openaiSttModel: string | null;
   openaiSttModels: LearnAiModelOption[];
 };
 
@@ -282,12 +281,14 @@ export type LearnAiMessageView = {
   role: "user" | "assistant";
   content: string;
   pageNumber: number | null;
+  pageTo: number | null;
   selection: string | null;
   hadImage: boolean;
   sources: LearnAiSource[];
   provider: string | null;
   model: string | null;
   status: "complete" | "failed" | "stopped" | "cut_short";
+  errorMessage: string | null;
   createdAt: string;
 };
 

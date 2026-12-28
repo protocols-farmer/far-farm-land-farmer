@@ -102,50 +102,79 @@ export type OpenAiSttResult = {
 const OPENAI_KEY_CHECK_TIMEOUT_MS = 25000;
 
 export const explainOpenAiError = (err: unknown): OpenAiProblem => {
+  let detailSuffix = "";
+  if (err instanceof OpenAI.APIError) {
+    const providerMessage = typeof err.message === "string" ? err.message.trim() : "";
+    const codePart = typeof err.code === "string" && err.code.trim() !== "" ? err.code.trim() : "";
+    const statusPart = typeof err.status === "number" ? `HTTP ${err.status}` : "API error";
+    const statusLabel = codePart !== "" ? `${statusPart} ${codePart}` : statusPart;
+    const cleanDetail = providerMessage.replace(/\s+/g, " ").slice(0, 400);
+    detailSuffix = cleanDetail !== "" ? ` (${statusLabel}: ${cleanDetail})` : ` (${statusLabel})`;
+  }
+
   if (err instanceof OpenAI.AuthenticationError) {
-    return { code: "AI_WRONG_KEY", message: "OpenAI says this API key isn't valid. Check it in Learn settings." };
+    return {
+      code: "AI_WRONG_KEY",
+      message: `OpenAI says this API key isn't valid. Check it in Learn settings.${detailSuffix}`,
+    };
   }
   if (err instanceof OpenAI.PermissionDeniedError) {
     return {
       code: "AI_NO_ACCESS",
-      message: "OpenAI refused this API key (it may lack permission for this model or endpoint). Check it in the OpenAI Platform.",
+      message: `OpenAI refused this API key (it may lack permission for this model or endpoint). Check it in the OpenAI Platform.${detailSuffix}`,
     };
   }
   if (err instanceof OpenAI.NotFoundError) {
     return {
       code: "AI_MODEL_UNAVAILABLE",
-      message: "OpenAI doesn't offer this model to your account. Pick another model or refresh your model list.",
+      message: `OpenAI doesn't offer this model to your account. Pick another model or refresh your model list.${detailSuffix}`,
     };
   }
   if (err instanceof OpenAI.RateLimitError) {
     if (/insufficient_quota|exceeded your current quota|billing/i.test(err.message)) {
       return {
         code: "AI_NO_CREDIT",
-        message: "This OpenAI account has no remaining credit or quota. Check billing in the OpenAI Platform.",
+        message: `This OpenAI account has no remaining credit or quota. Check billing in the OpenAI Platform.${detailSuffix}`,
       };
     }
     return {
       code: "AI_LIMIT_REACHED",
-      message: "Your OpenAI rate limit is reached for now. Wait a moment, or pick another model.",
+      message: `Your OpenAI rate limit is reached for now. Wait a moment, or pick another model.${detailSuffix}`,
     };
   }
   if (err instanceof OpenAI.BadRequestError) {
     if (/billing|credit|quota/i.test(err.message)) {
       return {
         code: "AI_NO_CREDIT",
-        message: "This OpenAI account has a billing issue. Check Plans & Billing in the OpenAI Platform.",
+        message: `This OpenAI account has a billing issue. Check Plans & Billing in the OpenAI Platform.${detailSuffix}`,
       };
     }
-    return { code: "AI_FAILED", message: "OpenAI couldn't take this request. Try asking it another way or picking another model." };
+    return {
+      code: "AI_FAILED",
+      message: `OpenAI couldn't take this request.${detailSuffix}`,
+    };
   }
   if (err instanceof OpenAI.InternalServerError) {
-    return { code: "AI_BUSY", message: "OpenAI is busy right now. Try again in a moment." };
+    return {
+      code: "AI_BUSY",
+      message: `OpenAI is busy right now. Try again in a moment.${detailSuffix}`,
+    };
   }
   if (err instanceof OpenAI.APIConnectionError || err instanceof OpenAI.APIConnectionTimeoutError) {
-    return { code: "AI_UNREACHABLE", message: "We couldn't reach OpenAI. Try again in a moment." };
+    const detail = err.message.trim() !== "" ? ` (${err.message.trim().replace(/\s+/g, " ").slice(0, 200)})` : "";
+    return { code: "AI_UNREACHABLE", message: `We couldn't reach OpenAI. Try again in a moment.${detail}` };
   }
   if (err instanceof OpenAI.APIError && typeof err.status === "number" && err.status >= 500) {
-    return { code: "AI_BUSY", message: "OpenAI is busy right now. Try again in a moment." };
+    return { code: "AI_BUSY", message: `OpenAI is busy right now. Try again in a moment.${detailSuffix}` };
+  }
+  if (err instanceof OpenAI.APIError) {
+    return { code: "AI_FAILED", message: `OpenAI couldn't complete this request.${detailSuffix}` };
+  }
+  if (err instanceof Error && err.message.trim() !== "") {
+    return {
+      code: "AI_FAILED",
+      message: `OpenAI couldn't complete this request. (${err.message.trim().replace(/\s+/g, " ").slice(0, 300)})`,
+    };
   }
   return { code: "AI_FAILED", message: "OpenAI couldn't complete this request. Try again." };
 };
@@ -213,42 +242,16 @@ export const checkOpenAiKey = async (
     }
   }
 
-  let defaultChatId = "";
-  const preferredChat = ["gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini"];
-  for (const candidate of preferredChat) {
-    if (chatRaw.some((m) => m.id === candidate)) {
-      defaultChatId = candidate;
-      break;
-    }
-  }
-  if (defaultChatId === "") {
-    const miniMatch = chatRaw.find((m) => /mini/i.test(m.id));
-    defaultChatId = miniMatch?.id ?? chatRaw[0]?.id ?? "";
-  }
+  // Pick lightweight defaults dynamically from whatever OpenAI returned (already sorted newest-first).
+  const miniChat = chatRaw.find((m) => /mini/i.test(m.id));
+  const defaultChatId = miniChat?.id ?? chatRaw[0]?.id ?? "";
 
-  let defaultTtsId = "";
-  const preferredTts = ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"];
-  for (const candidate of preferredTts) {
-    if (ttsRaw.some((m) => m.id === candidate)) {
-      defaultTtsId = candidate;
-      break;
-    }
-  }
-  if (defaultTtsId === "") {
-    defaultTtsId = ttsRaw[0]?.id ?? "";
-  }
+  const miniTts = ttsRaw.find((m) => /mini-tts/i.test(m.id));
+  const defaultTtsId = miniTts?.id ?? ttsRaw[0]?.id ?? "";
 
-  let defaultSttId = "";
-  const preferredStt = ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"];
-  for (const candidate of preferredStt) {
-    if (sttRaw.some((m) => m.id === candidate)) {
-      defaultSttId = candidate;
-      break;
-    }
-  }
-  if (defaultSttId === "") {
-    defaultSttId = sttRaw[0]?.id ?? "";
-  }
+  const miniStt = sttRaw.find((m) => /mini-transcribe/i.test(m.id));
+  const anyTranscribeStt = sttRaw.find((m) => /transcribe/i.test(m.id));
+  const defaultSttId = miniStt?.id ?? anyTranscribeStt?.id ?? sttRaw[0]?.id ?? "";
 
   return {
     ok: true,

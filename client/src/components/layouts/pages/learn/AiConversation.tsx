@@ -11,12 +11,13 @@ import Link from "next/link";
 import DOMPurify from "dompurify";
 import { Remarkable } from "remarkable";
 import { linkify } from "remarkable/linkify";
-import toast from "react-hot-toast";
 import {
   AlertTriangle,
   ArrowUp,
   BookOpen,
   Camera,
+  Check,
+  ChevronDown,
   FileText,
   ImagePlus,
   Loader2,
@@ -30,12 +31,16 @@ import { type AiPendingAnswer, useAiAsk, useAiChat, useAiSettings } from "@/lib/
 import {
   LEARN_AI_IMAGE_MAX_BYTES,
   LEARN_AI_IMAGE_TYPES,
+  LEARN_AI_MAX_PAGE_RANGE,
   LEARN_AI_PROVIDER_LABELS,
   LEARN_AI_QUESTION_MAX_LENGTH,
   type LearnAiMessage,
 } from "@/lib/features/learn/learnTypes";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -108,7 +113,10 @@ function QuestionBubble({ message }: { message: LearnAiMessage }) {
           <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
             {message.pageNumber !== null && (
               <span className="inline-flex items-center gap-1 bg-background/70 px-1.5 py-0.5">
-                <FileText className="h-3 w-3" /> Page {message.pageNumber}
+                <FileText className="h-3 w-3" />
+                {message.pageTo !== null && message.pageTo !== message.pageNumber
+                  ? `Pages ${message.pageNumber}–${message.pageTo}`
+                  : `Page ${message.pageNumber}`}
               </span>
             )}
             {message.hadImage && (
@@ -130,16 +138,38 @@ function QuestionBubble({ message }: { message: LearnAiMessage }) {
 }
 
 function AnswerBlock({ message }: { message: LearnAiMessage }) {
+  const isFailed = message.status === "failed";
+  const failedText =
+    message.errorMessage && message.errorMessage.trim() !== ""
+      ? message.errorMessage
+      : message.content === ""
+        ? "The AI didn't answer this question."
+        : STATUS_NOTES.failed;
+
   return (
-    <div className="space-y-1" data-testid="ai-answer">
+    <div className="space-y-1.5" data-testid="ai-answer">
       {message.content !== "" && <AiMarkdown text={message.content} />}
-      {message.status !== "complete" && (
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-          {message.content === "" && message.status === "failed"
-            ? "The AI didn't answer this question."
-            : STATUS_NOTES[message.status]}
-        </p>
+      {isFailed ? (
+        <div
+          role="alert"
+          data-testid="ai-answer-error"
+          className="flex items-start gap-2 border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <div className="min-w-0 space-y-0.5">
+            {message.content !== "" && (
+              <p className="font-semibold">Answer interrupted before finishing:</p>
+            )}
+            <p className="whitespace-pre-wrap break-words">{failedText}</p>
+          </div>
+        </div>
+      ) : (
+        message.status !== "complete" && (
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            {STATUS_NOTES[message.status]}
+          </p>
+        )
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Sources message={message} />
@@ -152,13 +182,258 @@ function AnswerBlock({ message }: { message: LearnAiMessage }) {
 // ---------------------------------------------------------------- the question box
 
 export interface AiAskContext {
-  /** The PDF page being read (sent with the question when "About page N" is on). */
+  /** The page being read right now (updated live as the user scrolls). */
   currentPage?: number;
+  /** Total number of pages in the open document. */
+  pageCount?: number;
+  /** Title of the open document (for the page context picker). */
+  documentTitle?: string;
   /** Text selected in the document. */
   selection?: string;
   onClearSelection?: () => void;
   /** A picture of the page being read (PDFs). */
   capturePage?: () => Promise<Blob | null>;
+}
+
+type PageRange = { from: number; to: number };
+
+function PageContextPicker({
+  currentPage,
+  pageCount,
+  documentTitle,
+  range,
+  onChange,
+  disabled,
+}: {
+  currentPage: number;
+  pageCount: number;
+  documentTitle?: string;
+  range: PageRange | null;
+  onChange: (next: PageRange | null) => void;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [fromDraft, setFromDraft] = useState(String(range?.from ?? currentPage));
+  const [toDraft, setToDraft] = useState(
+    String(range?.to ?? Math.min(pageCount, currentPage + Math.min(4, LEARN_AI_MAX_PAGE_RANGE - 1))),
+  );
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      const start = range?.from ?? currentPage;
+      const end = range?.to ?? Math.min(pageCount, currentPage + Math.min(4, LEARN_AI_MAX_PAGE_RANGE - 1));
+      setFromDraft(String(start));
+      setToDraft(String(end));
+    }
+  };
+
+  const parsedFrom = Number(fromDraft);
+  const parsedTo = Number(toDraft);
+  const isIntFrom = Number.isInteger(parsedFrom) && fromDraft.trim() !== "";
+  const isIntTo = Number.isInteger(parsedTo) && toDraft.trim() !== "";
+
+  let validationError: string | null = null;
+  if (!isIntFrom || !isIntTo) {
+    validationError = "Enter whole page numbers.";
+  } else if (parsedFrom < 1 || parsedFrom > pageCount || parsedTo < 1 || parsedTo > pageCount) {
+    validationError = `Pages must be between 1 and ${pageCount}.`;
+  } else if (parsedFrom > parsedTo) {
+    validationError = "Start page must be less than or equal to end page.";
+  } else if (parsedTo - parsedFrom + 1 > LEARN_AI_MAX_PAGE_RANGE) {
+    validationError = `Pick at most ${LEARN_AI_MAX_PAGE_RANGE} pages at a time (currently ${parsedTo - parsedFrom + 1}).`;
+  }
+
+  const span = validationError === null ? parsedTo - parsedFrom + 1 : 0;
+
+  const quickPresets = [5, 10, 20]
+    .map((size) => {
+      const to = Math.min(pageCount, currentPage + size - 1);
+      return { size, from: currentPage, to, count: to - currentPage + 1 };
+    })
+    .filter((preset, idx, arr) => preset.count > 1 && arr.findIndex((x) => x.to === preset.to) === idx);
+
+  const applyRange = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (validationError !== null) return;
+    onChange({ from: parsedFrom, to: parsedTo });
+    setOpen(false);
+  };
+
+  const chipLabel =
+    range !== null
+      ? range.from === range.to
+        ? `Page ${range.from} of ${pageCount}`
+        : `Pages ${range.from}–${range.to} of ${pageCount}`
+      : `Page ${currentPage} of ${pageCount}`;
+
+  return (
+    <div className="inline-flex items-center">
+      <Popover open={open} onOpenChange={handleOpenChange}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="page-context-trigger"
+            aria-label={`Page context: ${chipLabel}`}
+            className={cn(
+              "inline-flex items-center gap-1.5 border px-2 py-1 text-xs font-semibold transition-colors disabled:opacity-50",
+              range !== null
+                ? "border-primary bg-primary/15 text-foreground"
+                : "border-primary/40 bg-primary/10 text-foreground hover:bg-primary/15",
+            )}
+            title="Choose which page(s) the AI reads"
+          >
+            <FileText className="h-3 w-3 shrink-0 text-primary" />
+            <span>{chipLabel}</span>
+            <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" side="top" sideOffset={6} className="w-80 max-w-[92vw] space-y-3 p-3.5">
+          <div className="space-y-0.5 border-b pb-2.5">
+            <p className="text-xs font-bold text-foreground">Document context</p>
+            <p className="truncate text-[11px] text-muted-foreground">
+              {documentTitle ? `${documentTitle} · ` : ""}
+              {pageCount} {pageCount === 1 ? "page" : "pages"} total · Viewing page {currentPage}
+            </p>
+          </div>
+
+          {/* Option 1: Follow current scrolled page strictly */}
+          <button
+            type="button"
+            onClick={() => {
+              onChange(null);
+              setOpen(false);
+            }}
+            className={cn(
+              "flex w-full items-start justify-between gap-2 border p-2.5 text-left transition-colors",
+              range === null
+                ? "border-primary bg-primary/10"
+                : "border-border bg-background/50 hover:bg-accent/50",
+            )}
+          >
+            <div className="space-y-0.5">
+              <p className="text-xs font-bold text-foreground">
+                Current page only (Page {currentPage})
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                Default. Strictly reads 1 page at a time and updates as you scroll.
+              </p>
+            </div>
+            {range === null && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />}
+          </button>
+
+          {/* Option 2: Strict custom page range */}
+          {pageCount > 1 && (
+            <form onSubmit={applyRange} className="space-y-2.5 border p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-foreground">Pick a page range</p>
+                <span className="text-[11px] text-muted-foreground">Max {LEARN_AI_MAX_PAGE_RANGE} pages</span>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                The AI will strictly focus only on these pages.
+              </p>
+
+              {quickPresets.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {quickPresets.map((preset) => (
+                    <button
+                      key={preset.to}
+                      type="button"
+                      onClick={() => {
+                        setFromDraft(String(preset.from));
+                        setToDraft(String(preset.to));
+                      }}
+                      className="border bg-background px-2 py-0.5 text-[11px] font-semibold text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+                    >
+                      p.{preset.from}–{preset.to} ({preset.count}p)
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <Label htmlFor="ai-page-from" className="text-[11px] font-semibold">
+                    From page
+                  </Label>
+                  <Input
+                    id="ai-page-from"
+                    type="number"
+                    min={1}
+                    max={pageCount}
+                    value={fromDraft}
+                    onChange={(e) => setFromDraft(e.target.value)}
+                    className="h-8 text-xs tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="ai-page-to" className="text-[11px] font-semibold">
+                    To page
+                  </Label>
+                  <Input
+                    id="ai-page-to"
+                    type="number"
+                    min={1}
+                    max={pageCount}
+                    value={toDraft}
+                    onChange={(e) => setToDraft(e.target.value)}
+                    className="h-8 text-xs tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {validationError ? (
+                <p className="text-[11px] text-destructive" role="alert">
+                  {validationError}
+                </p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  AI will strictly read{" "}
+                  <span className="font-semibold text-foreground">
+                    {span === 1 ? `page ${parsedFrom}` : `${span} pages (${parsedFrom}–${parsedTo})`}
+                  </span>
+                  .
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                {range !== null && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => {
+                      onChange(null);
+                      setOpen(false);
+                    }}
+                  >
+                    Reset
+                  </Button>
+                )}
+                <Button type="submit" size="sm" disabled={validationError !== null} className="h-7 px-3 text-xs font-bold">
+                  Apply range
+                </Button>
+              </div>
+            </form>
+          )}
+        </PopoverContent>
+      </Popover>
+
+      {range !== null && (
+        <button
+          type="button"
+          onClick={() => onChange(null)}
+          aria-label="Reset to current scrolled page"
+          title="Back to current page only"
+          className="inline-flex h-[26px] items-center border border-l-0 border-primary bg-primary/15 px-1.5 text-muted-foreground transition-colors hover:bg-primary/25 hover:text-foreground"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </div>
+  );
 }
 
 function Composer({
@@ -174,9 +449,10 @@ function Composer({
 }) {
   const { send, stop, isAsking } = ask;
   const [text, setText] = useState("");
-  const [aboutPage, setAboutPage] = useState(true);
+  const [pageRange, setPageRange] = useState<PageRange | null>(null);
   const [image, setImage] = useState<Blob | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageUrl = useMemo(() => (image ? URL.createObjectURL(image) : null), [image]);
   useEffect(() => () => {
@@ -184,12 +460,13 @@ function Composer({
   }, [imageUrl]);
 
   const takeImage = (blob: Blob) => {
+    setInlineError(null);
     if (!LEARN_AI_IMAGE_TYPES.includes(blob.type)) {
-      toast.error("Pictures must be PNG, JPEG or WebP.");
+      setInlineError("Pictures must be PNG, JPEG or WebP.");
       return;
     }
     if (blob.size > LEARN_AI_IMAGE_MAX_BYTES) {
-      toast.error("That picture is over 4 MB.");
+      setInlineError("That picture is over 4 MB.");
       return;
     }
     setImage(blob);
@@ -197,11 +474,12 @@ function Composer({
 
   const captureThisPage = async () => {
     if (!context.capturePage) return;
+    setInlineError(null);
     setCapturing(true);
     try {
       const blob = await context.capturePage();
       if (blob) takeImage(blob);
-      else toast.error("This page isn't drawn yet. Scroll to it and try again.");
+      else setInlineError("This page isn't drawn yet. Scroll to it and try again.");
     } finally {
       setCapturing(false);
     }
@@ -210,16 +488,25 @@ function Composer({
   const submit = async () => {
     const question = text.trim();
     if (!question || isAsking || disabledReason) return;
-    const pageNumber = context.currentPage !== undefined && aboutPage ? context.currentPage : undefined;
     const selection = context.selection;
     const picture = image ?? undefined;
+    setInlineError(null);
     setText("");
     setImage(null);
     context.onClearSelection?.();
     try {
-      await send({ text: question, pageNumber, selection, image: picture });
+      await send({
+        text: question,
+        ...(pageRange !== null
+          ? { pageFrom: pageRange.from, pageTo: pageRange.to }
+          : context.currentPage !== undefined
+            ? { pageNumber: context.currentPage }
+            : {}),
+        selection,
+        image: picture,
+      });
     } catch (error) {
-      toast.error(getErrorMessage(error, "The AI couldn't answer. Please try again."));
+      setInlineError(getErrorMessage(error, "The AI couldn't answer. Please try again."));
     }
   };
 
@@ -229,19 +516,15 @@ function Composer({
     <div className="shrink-0 border-t bg-card/60 p-3">
       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
-          {context.currentPage !== undefined && (
-            <button
-              type="button"
-              onClick={() => setAboutPage((value) => !value)}
-              aria-pressed={aboutPage}
-              className={cn(
-                "inline-flex items-center gap-1 border px-2 py-1 transition-colors",
-                aboutPage ? "border-primary/40 bg-primary/10 text-foreground" : "text-muted-foreground line-through",
-              )}
-              title={aboutPage ? "The AI reads this page and the ones around it" : "The AI reads the first pages"}
-            >
-              <FileText className="h-3 w-3" /> About page {context.currentPage}
-            </button>
+          {context.currentPage !== undefined && context.pageCount !== undefined && (
+            <PageContextPicker
+              currentPage={context.currentPage}
+              pageCount={context.pageCount}
+              documentTitle={context.documentTitle}
+              range={pageRange}
+              onChange={setPageRange}
+              disabled={isAsking}
+            />
           )}
           {context.selection && (
             <span className="inline-flex max-w-full items-center gap-1 border border-primary/40 bg-primary/10 px-2 py-1">
@@ -342,6 +625,7 @@ function Composer({
           label="Speak question"
           disabled={isAsking || disabledReason !== null}
           onTranscript={(piece) => setText((prev) => (prev.trim() ? `${prev.trim()} ${piece}` : piece))}
+          onError={(err) => setInlineError(err)}
         />
         {isAsking ? (
           <Button type="button" size="icon" variant="outline" className="h-9 w-9 shrink-0" onClick={stop} aria-label="Stop">
@@ -360,6 +644,25 @@ function Composer({
           </Button>
         )}
       </div>
+      {inlineError && (
+        <div
+          role="alert"
+          className="mt-2 flex items-start justify-between gap-2 border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          <span className="flex min-w-0 items-start gap-1.5">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="whitespace-pre-wrap break-words">{inlineError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setInlineError(null)}
+            aria-label="Dismiss error"
+            className="shrink-0 opacity-75 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {tooLong && (
         <p className="mt-1 text-xs text-destructive">Please shorten the question.</p>
       )}
@@ -394,18 +697,21 @@ export default function AiConversation({
   if (settings && chat) {
     const provider = chat.provider ?? settings.provider;
     if (provider === null) {
-      disabledReason = "Add your Gemini or Claude key in Learn settings to ask questions.";
+      disabledReason = "Add your Gemini, Claude, or OpenAI key in Learn settings to ask questions.";
     } else if (!settings.providers[provider].hasKey) {
       disabledReason = `Add your ${LEARN_AI_PROVIDER_LABELS[provider]} key in Learn settings, or pick another model.`;
     }
   }
 
+  const [starterError, setStarterError] = useState<string | null>(null);
+
   const sendStarterPrompt = async (prompt: string) => {
     if (disabledReason !== null || ask.isAsking) return;
+    setStarterError(null);
     try {
       await ask.send({ text: prompt });
     } catch (err) {
-      toast.error(getErrorMessage(err, "The AI couldn't answer just now."));
+      setStarterError(getErrorMessage(err, "The AI couldn't answer just now."));
     }
   };
 
@@ -420,6 +726,25 @@ export default function AiConversation({
         onPickStarterPrompt={(prompt) => void sendStarterPrompt(prompt)}
         loading={isLoading}
       />
+      {starterError && (
+        <div
+          role="alert"
+          className="mx-3 mb-2 flex items-start justify-between gap-2 border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          <span className="flex min-w-0 items-start gap-1.5">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="whitespace-pre-wrap break-words">{starterError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setStarterError(null)}
+            aria-label="Dismiss error"
+            className="shrink-0 opacity-75 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {isError && (
         <p className="px-4 py-2 text-xs text-destructive">{getErrorMessage(error, "We couldn't load this chat.")}</p>
       )}

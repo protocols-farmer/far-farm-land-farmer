@@ -1,6 +1,6 @@
 # Far Farm Land: project summary
 
-*Written 2026-12-18, updated 2026-12-26. What has been built, how, and the rules it follows. Meant to let a new
+*Written 2026-12-18, updated 2026-12-28. What has been built, how, and the rules it follows. Meant to let a new
 person (or a new Claude session) understand the project without rereading every file.*
 
 Far Farm Land is a community platform. People share what they build (projects, guides, blogs and more), write about what they learn, follow each other, find opportunities (jobs and contracts), and read official app updates. Staff moderate it through an admin area.
@@ -22,6 +22,7 @@ Everything runs locally for now. There is no production deployment yet.
 12. What waits for a domain
 13. What's next
 14. **Decisions and why** (read this before changing how something works)
+15. **Potential future changes** (what to check if something breaks)
 
 ---
 
@@ -559,7 +560,7 @@ All ids are uuidv7 unless the table is a link table. Most tables have `created_a
 | `learn_ai_keys` | each member's own Gemini / Claude / OpenAI key, encrypted, its last 4 characters, plus `synced_models` (jsonb `chat`/`tts`/`stt`) and `models_synced_at` |
 | `learn_ai_chats` | AI chats: owner, document (NULL = general), title, own AI and model (NULL = the member's defaults), `app_context` (whole-app assistant mode) |
 | `learn_ai_chat_documents` | the other documents a chat reads (at most 5) |
-| `learn_ai_messages` | questions (page, selection, had_image) and answers (sources, provider, model, status complete / failed / stopped / cut_short, tokens) |
+| `learn_ai_messages` | questions (page, selection, had_image) and answers (sources, provider, model, status complete / failed / stopped / cut_short, `error_message` shown inline and excluded from AI history, tokens) |
 | `learn_classes` | owner_id, name, description, join_token (32-char secret or NULL), join_link_requires_approval |
 | `learn_class_members` | (class_id, user_id), role (owner / participant), joined_at |
 | `learn_class_invites` | in-app invites (`kind='invite'`) and approval-gated link requests (`kind='request'`), status (pending / accepted / declined) |
@@ -803,5 +804,36 @@ Every decision that shapes how the app works, and the reason behind it. Where th
 | Decision | Why |
 |---|---|
 | **BYOK across Gemini, Claude, and OpenAI in isolated provider folders** | Members mix and match whichever providers they have keys for (reading, tutor, and homework AI grading support all three; TTS and STT support Browser Free, Gemini, and OpenAI because Claude has no developer TTS/STT API). Each provider lives in its own folder (`gemini/`, `claude/`, `openai/`) with no shared logic. |
-| **Live per-key model syncing instead of hardcoded model lists** | Hardcoded model lists go stale as providers launch new model families and retire old ones. Saving or refreshing a key queries that provider's live Models API and caches only `chat`, `tts`, and `stt` models (filtering out embeddings, image/video/music, robotics, and realtime/live endpoints). |
+| **Live per-key model syncing instead of hardcoded model lists** | Hardcoded model lists go stale as providers launch new model families and retire old ones. Saving or refreshing a key queries that provider's live Models API and caches only `chat`, `tts`, and `stt` models (filtering out embeddings, image/video/music, robotics, and realtime/live endpoints). Providers without a saved key return `models: []` / `model: null` and their model/voice pickers stay hidden in Settings. |
+| **Inline provider/SDK errors instead of disappearing toasts** | Every AI generation surface (chat, TTS/STT, note dictation, homework AI suggest & grading, Settings key save/refresh) renders the exact provider HTTP status and error message inline so it never vanishes after 4 seconds. Failed chat turns persist `error_message` on `learn_ai_messages` while staying excluded from `history` sent on later turns. |
+| **Let providers and their SDKs handle provider concerns** | No artificial message limits, no short total chat timeouts cutting off slow reasoning models, and no fighting official SDK transport behavior. |
 | **Sanitize conversation turns inside each provider client** | Stopping or failing a reply can leave consecutive same-role turns in history; sanitizing them before calling the provider prevents Claude HTTP 400 errors and keeps every provider reliable. |
+
+---
+
+## 15. Potential future changes (what to check if something breaks)
+
+External providers and browser APIs evolve independently of our code. AI providers move fastest (every few months), while the rest of the app depends on a smaller set of slower-moving services. If something stops working after a provider update, check here first.
+
+### AI providers (highest churn)
+
+| Area | Where in code | What could change | What to check / update |
+|---|---|---|---|
+| **Google Gemini API version (`v1beta`)** | `server/src/features/learn/gemini/gemini.client.ts` | Google uses `v1beta` for `*-latest` aliases, preview models, and TTS/STT, and eventually promotes or replaces API versions (`v1`, `v2`). Calling `v1` on a `v1beta`-only model returns `HTTP 404 NOT_FOUND`. | Keep `apiVersion` aligned across all 5 `new GoogleGenAI(...)` calls (`checkGeminiKey`, `streamGeminiAnswer`, `generateGeminiJson`, `synthesizeGeminiSpeech`, `transcribeGeminiAudio`). |
+| **Gemini model filtering & defaults** | `server/src/features/learn/gemini/gemini.client.ts` (`checkGeminiKey`) | Google launches new non-chat families (image, video, music, embedding, robotics, live duplex) or renames TTS/STT/Flash-Lite patterns. | Update the exclusion regex and `tts` / `transcribe` / `flash-lite` matching rules in `checkGeminiKey`. Run `NODE_ENV=development node --env-file=.env tests/e2e/learn-ai-models-check.ts` to inspect live buckets. |
+| **Gemini TTS voices & audio format** | `server/src/features/learn/gemini/gemini.models.ts`, `gemini.client.ts` (`synthesizeGeminiSpeech`) | Google has no voices-list API, so voices (`Kore`, `Puck`, …) are a fixed enum; preview vs GA TTS models can return raw L16 PCM vs WAV. Also pass only raw `input.text` (never wrapper instructions) so Gemini doesn't speak instructions aloud. | Update `GEMINI_TTS_VOICES` if Google adds/retires voice names, and check `audioMime` PCM-to-WAV wrapping if Google changes the default audio encoding. |
+| **Anthropic Claude API (`beta.messages`)** | `server/src/features/learn/claude/claude.client.ts` | Anthropic may move prompt caching or streaming methods between `claude.beta.messages` and stable `claude.messages`, change `$0 credit` error wording, or add developer TTS/STT endpoints in the future. | Check `streamClaudeAnswer`, `generateClaudeJson`, and `explainClaudeError` (especially the `/credit balance/i` check). If Anthropic launches TTS/STT, add them inside `learn/claude/` and wire `learn.audio.service.ts`. |
+| **OpenAI Responses API & model prefixes** | `server/src/features/learn/openai/openai.client.ts`, `openai.models.ts` | OpenAI could introduce a new chat model prefix beyond `gpt-`, `o1`/`o3`/`o4`, `chatgpt-`, add/retire TTS voices, or change `responses.create` / `audio.speech.create` / `audio.transcriptions.create` parameters. | Update the prefix/exclusion filter in `checkOpenAiKey` and `OPENAI_TTS_VOICES` in `openai.models.ts`. |
+
+### Rest of the app (lower churn, still external dependencies)
+
+| Area | Where in code | What could change | What to check / update |
+|---|---|---|---|
+| **Cloudflare TURN (voice/video calls)** | `server/src/features/chat/chat.calls.ts` | Cloudflare Realtime TURN API URL (`rtc.live.cloudflare.com/v1/turn/keys/.../credentials/generate-ice-servers`), token format, or response shape. | Check `GET /api/v1/chat/calls/ice-servers` logs and Cloudflare Realtime TURN docs if calls fail on strict NAT/mobile networks. |
+| **Resend email & Svix webhook** | `server/src/features/email/` | Resend SDK changes, webhook event names (`email.bounced`, `email.complained`), or Svix signature headers. | Check `email.service.ts` and `/api/v1/email/webhooks/resend` if deliveries fail or bounces stop suppressing addresses. |
+| **Cloudinary (images, private raw files, voice MP3s)** | `server/src/db/cloudinary.ts`, `learn/`, `chat/`, `posts/`, `profile/` | Free-plan size/bandwidth caps (10 MB chat upload cap), signed private URL rules (`type: "private"`, `resource_type: "raw"`), or audio MP3 transcoding presets. | Check `cloudinary.ts`, `learn.cleanup.ts`, and `chat.cleanup.ts` logs if uploads, private Learn downloads, or voice-message playback fail. |
+| **Google & GitHub OAuth + GitHub cards** | `server/src/features/auth/`, `server/src/features/github/` | OAuth endpoint/scope changes; GitHub's unauthenticated API rate limit (60 requests/hr per IP) can throttle project GitHub cards under real traffic. | Check OAuth callback URLs/scopes in Google Cloud / GitHub settings; add an optional server GitHub token if GitHub cards hit rate limits in production. |
+| **Have I Been Pwned password check** | `server/src/features/auth/` | `api.pwnedpasswords.com/range/...` downtime or format changes. | Designed to fail open on timeout so sign-ups never lock out, but check stderr logs if checks consistently time out. |
+| **Upstash Redis (production)** | `server/src/db/redis.ts` | Production uses `UPSTASH_REDIS_URL` (`rediss://`) for both rate limiting and WebSocket pub/sub; rate limits fail closed with HTTP 503 if Redis is unreachable. | Keep the API hosted in the same region as Upstash and watch connection limits / TLS settings. |
+| **Browser Web APIs (Audio & PDF)** | `client/src/lib/features/learn/learnAudioApi.ts`, `LearnAudioControls.tsx`, `PdfViewer.tsx` | Browser `SpeechRecognition` is Chrome/Edge-only (Safari/Firefox need Gemini or OpenAI STT); `MediaRecorder` MIME support differs by browser; upgrading `react-pdf` requires matching `pdfjs-dist` and its worker path (`pdf.worker.min.mjs`). | Keep `react-pdf` and `pdfjs-dist` versions in sync whenever upgrading client packages. |
+| **Runtime & framework major upgrades** | `server/package.json`, `client/package.json` | Node 26 native TypeScript execution, Express 5, Next.js 16 + React 19 + Tailwind CSS 4. | Always run `pnpm typecheck` (server), `pnpm lint` + `pnpm build` (client), and the E2E suites in `server/tests/e2e/` after major package upgrades. |

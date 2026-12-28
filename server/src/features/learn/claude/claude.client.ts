@@ -8,7 +8,7 @@
 // Nothing here is shared with Gemini's code (learn/gemini): each follows its own API.
 import { inspect } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
-import { CLAUDE_DEFAULT_MODEL, CLAUDE_MAX_OUTPUT_TOKENS, CLAUDE_MODELS } from "./claude.models.ts";
+import { CLAUDE_MAX_OUTPUT_TOKENS } from "./claude.models.ts";
 
 export type ClaudeProblem = {
   code:
@@ -56,11 +56,34 @@ export type ClaudeSyncedModels = {
 const CLAUDE_KEY_CHECK_TIMEOUT_MS = 30000;
 
 export const explainClaudeError = (err: unknown): ClaudeProblem => {
+  let detailSuffix = "";
+  if (err instanceof Anthropic.APIError) {
+    let providerMessage = typeof err.message === "string" ? err.message.trim() : "";
+    let providerType = "";
+    const body = err.error as { error?: { message?: unknown; type?: unknown } } | undefined;
+    if (typeof body?.error?.message === "string" && body.error.message.trim() !== "") {
+      providerMessage = body.error.message.trim();
+    }
+    if (typeof body?.error?.type === "string" && body.error.type.trim() !== "") {
+      providerType = body.error.type.trim();
+    }
+    const cleanDetail = providerMessage.replace(/\s+/g, " ").slice(0, 400);
+    const statusPart = typeof err.status === "number" ? `HTTP ${err.status}` : "API error";
+    const statusLabel = providerType !== "" ? `${statusPart} ${providerType}` : statusPart;
+    detailSuffix = cleanDetail !== "" ? ` (${statusLabel}: ${cleanDetail})` : ` (${statusLabel})`;
+  }
+
   if (err instanceof Anthropic.AuthenticationError) {
-    return { code: "AI_WRONG_KEY", message: "Anthropic says this Claude key isn't valid. Check it in Learn settings." };
+    return {
+      code: "AI_WRONG_KEY",
+      message: `Anthropic says this Claude key isn't valid. Check it in Learn settings.${detailSuffix}`,
+    };
   }
   if (err instanceof Anthropic.PermissionDeniedError) {
-    return { code: "AI_NO_ACCESS", message: "Anthropic refused this Claude key (it may be disabled). Check it in the Claude Console." };
+    return {
+      code: "AI_NO_ACCESS",
+      message: `Anthropic refused this Claude key (it may be disabled). Check it in the Claude Console.${detailSuffix}`,
+    };
   }
   if (err instanceof Anthropic.BadRequestError) {
     // Anthropic answers an account without credit with a plain "invalid request" error;
@@ -68,27 +91,49 @@ export const explainClaudeError = (err: unknown): ClaudeProblem => {
     if (/credit balance/i.test(err.message)) {
       return {
         code: "AI_NO_CREDIT",
-        message: "This Claude account has no credit. Add credit in the Claude Console (Plans & Billing), then try again.",
+        message: `This Claude account has no credit. Add credit in the Claude Console (Plans & Billing), then try again.${detailSuffix}`,
       };
     }
-    return { code: "AI_FAILED", message: "Claude couldn't take this question. Try asking it another way." };
+    return {
+      code: "AI_FAILED",
+      message: `Claude couldn't take this request.${detailSuffix}`,
+    };
   }
   if (err instanceof Anthropic.NotFoundError) {
-    return { code: "AI_MODEL_UNAVAILABLE", message: "Anthropic doesn't offer this Claude model to your account. Pick another model." };
+    return {
+      code: "AI_MODEL_UNAVAILABLE",
+      message: `Anthropic doesn't offer this Claude model to your account. Pick another model.${detailSuffix}`,
+    };
   }
   if (err instanceof Anthropic.RateLimitError) {
-    return { code: "AI_LIMIT_REACHED", message: "Your Claude account's limit is reached for now. Wait a little, or pick another model." };
+    return {
+      code: "AI_LIMIT_REACHED",
+      message: `Your Claude account's limit is reached for now. Wait a little, or pick another model.${detailSuffix}`,
+    };
   }
   if (err instanceof Anthropic.InternalServerError) {
-    return { code: "AI_BUSY", message: "Claude is busy right now. Try again in a moment." };
+    return {
+      code: "AI_BUSY",
+      message: `Claude is busy right now. Try again in a moment.${detailSuffix}`,
+    };
   }
   if (err instanceof Anthropic.APIConnectionError) {
-    return { code: "AI_UNREACHABLE", message: "We couldn't reach Claude. Try again in a moment." };
+    const detail = err.message.trim() !== "" ? ` (${err.message.trim().replace(/\s+/g, " ").slice(0, 200)})` : "";
+    return { code: "AI_UNREACHABLE", message: `We couldn't reach Claude. Try again in a moment.${detail}` };
   }
   if (err instanceof Anthropic.APIError && typeof err.status === "number" && err.status >= 500) {
-    return { code: "AI_BUSY", message: "Claude is busy right now. Try again in a moment." };
+    return { code: "AI_BUSY", message: `Claude is busy right now. Try again in a moment.${detailSuffix}` };
   }
-  return { code: "AI_FAILED", message: "Claude couldn't answer this question. Try again." };
+  if (err instanceof Anthropic.APIError) {
+    return { code: "AI_FAILED", message: `Claude couldn't complete this request.${detailSuffix}` };
+  }
+  if (err instanceof Error && err.message.trim() !== "") {
+    return {
+      code: "AI_FAILED",
+      message: `Claude couldn't complete this request. (${err.message.trim().replace(/\s+/g, " ").slice(0, 300)})`,
+    };
+  }
+  return { code: "AI_FAILED", message: "Claude couldn't complete this request. Try again." };
 };
 
 export const checkClaudeKey = async (
@@ -115,12 +160,14 @@ export const checkClaudeKey = async (
     return { ok: false, problem: explainClaudeError(err) };
   }
 
-  let defaultChatId = "";
-  if (chatRaw.some((m) => m.id === CLAUDE_DEFAULT_MODEL)) {
-    defaultChatId = CLAUDE_DEFAULT_MODEL;
-  } else {
-    const haiku = chatRaw.find((m) => /haiku/i.test(m.id));
-    defaultChatId = haiku?.id ?? chatRaw[0]?.id ?? CLAUDE_DEFAULT_MODEL;
+  // Pick the cheapest synced model dynamically (Haiku first, otherwise first returned model).
+  const haiku = chatRaw.find((m) => /haiku/i.test(m.id));
+  const defaultChatId = haiku?.id ?? chatRaw[0]?.id ?? "";
+  if (defaultChatId === "") {
+    return {
+      ok: false,
+      problem: { code: "AI_MODEL_UNAVAILABLE", message: "Anthropic didn't list any available Claude models for this key." },
+    };
   }
 
   // Run one tiny message against the cheapest synced model so $0-credit accounts are caught on save.
@@ -147,7 +194,6 @@ export const checkClaudeKey = async (
 };
 
 export const streamClaudeAnswer = async (input: ClaudeAnswerInput): Promise<ClaudeAnswerResult> => {
-  const settings = CLAUDE_MODELS.find((model) => model.id === input.model);
   const claude = new Anthropic({ apiKey: input.apiKey });
 
   // Anthropic requires strictly alternating user/assistant messages starting with user.
@@ -200,13 +246,6 @@ export const streamClaudeAnswer = async (input: ClaudeAnswerInput): Promise<Clau
       messages: messages,
       stream: true,
     };
-    if (settings !== undefined) {
-      request.output_config = { effort: settings.effort };
-      if (settings.serverFallback) {
-        request.betas = ["server-side-fallback-2026-07-01"];
-        request.fallbacks = "default";
-      }
-    }
     const stream = claude.beta.messages.stream(request, { signal: input.signal });
     for await (const event of stream) {
       if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
@@ -256,7 +295,6 @@ export type ClaudeJsonResult = {
 };
 
 export const generateClaudeJson = async (input: ClaudeJsonInput): Promise<ClaudeJsonResult> => {
-  const settings = CLAUDE_MODELS.find((model) => model.id === input.model);
   const claude = new Anthropic({ apiKey: input.apiKey });
   const contentBlocks: Anthropic.Beta.BetaContentBlockParam[] = [];
   for (const image of input.images) {
@@ -280,13 +318,6 @@ export const generateClaudeJson = async (input: ClaudeJsonInput): Promise<Claude
       messages: [{ role: "user", content: contentBlocks }],
       stream: false,
     };
-    if (settings !== undefined) {
-      request.output_config = { effort: settings.effort };
-      if (settings.serverFallback) {
-        request.betas = ["server-side-fallback-2026-07-01"];
-        request.fallbacks = "default";
-      }
-    }
     message = await claude.beta.messages.create(request, { signal: input.signal });
   } catch (err) {
     if (!input.signal.aborted) {

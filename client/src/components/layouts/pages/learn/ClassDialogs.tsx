@@ -48,6 +48,7 @@ import {
 } from "@/lib/features/learn/learnSchema";
 import FieldCounter from "@/components/shared/FieldCounter";
 import { BookCoverPicker, ShelfDecorationPicker, ShelfWoodPicker } from "./bookshelf";
+import { LearnInlineError } from "./LearnInlineError";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -84,6 +85,7 @@ export function ClassFormDialog({
   const [requiresApproval, setRequiresApproval] = useState(learnClass?.joinLinkRequiresApproval ?? false);
   const [shelfWoodTone, setShelfWoodTone] = useState<LearnShelfWoodTone>(learnClass?.shelfWoodTone ?? "walnut");
   const [shelfDecoration, setShelfDecoration] = useState<LearnShelfDecoration>(learnClass?.shelfDecoration ?? "none");
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const form = useForm<ClassFormValues>({
     resolver: zodResolver(classFormSchema) as Resolver<ClassFormValues>,
     values: { name: learnClass?.name ?? "", description: learnClass?.description ?? "" },
@@ -92,7 +94,13 @@ export function ClassFormDialog({
   const descriptionVal = useWatch({ control: form.control, name: "description" }) ?? "";
   const saving = createClass.isPending || updateClass.isPending;
 
+  const handleOpenChange = (next: boolean) => {
+    setSubmitError(null);
+    onOpenChange(next);
+  };
+
   const onSubmit = async (values: ClassFormValues) => {
+    setSubmitError(null);
     try {
       const result = learnClass
         ? await updateClass.mutateAsync({
@@ -113,12 +121,12 @@ export function ClassFormDialog({
       form.reset();
       onSaved?.(result.data.class);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't save the class."));
+      setSubmitError(getErrorMessage(error, "We couldn't save the class."));
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{learnClass ? "Edit class" : "New class"}</DialogTitle>
@@ -194,8 +202,9 @@ export function ClassFormDialog({
                 />
               </div>
             )}
+            <LearnInlineError message={submitError} onDismiss={() => setSubmitError(null)} />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
               <Button type="submit" disabled={saving} className="font-bold">
@@ -223,53 +232,63 @@ export function ClassJoinLinkDialog({
 }) {
   const updateLink = useUpdateClassJoinLink();
   const [copied, setCopied] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const linkUrl =
     learnClass.joinToken && typeof window !== "undefined"
       ? `${window.location.origin}/learn/classes/join/${learnClass.joinToken}`
       : "";
 
+  const handleOpenChange = (next: boolean) => {
+    setActionError(null);
+    onOpenChange(next);
+  };
+
   const toggleEnabled = async (enabled: boolean) => {
+    setActionError(null);
     try {
       await updateLink.mutateAsync({ classId: learnClass.id, enabled });
       toast.success(enabled ? "Join link turned on." : "Join link turned off.");
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't update the join link."));
+      setActionError(getErrorMessage(error, "We couldn't update the join link."));
     }
   };
 
   const toggleApproval = async (requiresApproval: boolean) => {
+    setActionError(null);
     try {
       await updateLink.mutateAsync({ classId: learnClass.id, requiresApproval });
       toast.success(requiresApproval ? "Join requests will need your approval." : "People with the link can join right away.");
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't update the join link."));
+      setActionError(getErrorMessage(error, "We couldn't update the join link."));
     }
   };
 
   const regenerate = async () => {
+    setActionError(null);
     try {
       await updateLink.mutateAsync({ classId: learnClass.id, regenerate: true });
       toast.success("New join link created. The old one stopped working.");
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't replace the join link."));
+      setActionError(getErrorMessage(error, "We couldn't replace the join link."));
     }
   };
 
   const copyLink = async () => {
     if (!linkUrl) return;
+    setActionError(null);
     try {
       await navigator.clipboard.writeText(linkUrl);
       setCopied(true);
       toast.success("Join link copied.");
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.error("Couldn't copy the link. Select it and copy it by hand.");
+      setActionError("Couldn't copy the link. Select it and copy it by hand.");
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Join link</DialogTitle>
@@ -336,10 +355,12 @@ export function ClassJoinLinkDialog({
               </Button>
             </div>
           )}
+
+          <LearnInlineError message={actionError} onDismiss={() => setActionError(null)} />
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
             Done
           </Button>
         </DialogFooter>
@@ -377,19 +398,23 @@ export function ClassUploadDialog({
   const [coverColor, setCoverColor] = useState<LearnBookCoverColor>("burgundy");
   const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [dropError, setDropError] = useState<string | null>(null);
 
   const firstFile = queue[0]?.file;
   const previewTitle = firstFile ? firstFile.name.replace(/\.[^.]+$/, "") : "Class document";
   const previewKind = firstFile ? previewKindForClassFile(firstFile.name) : "PDF";
 
   const onDrop = (accepted: File[], rejected: FileRejection[]) => {
-    for (const bad of rejected) {
-      const tooLarge = bad.errors.some((e) => e.code === "file-too-large");
-      toast.error(
-        tooLarge
+    if (rejected.length > 0) {
+      const reasons = rejected.map((bad) => {
+        const tooLarge = bad.errors.some((e) => e.code === "file-too-large");
+        return tooLarge
           ? `${bad.file.name} is over 25 MB.`
-          : `${bad.file.name} isn't a supported type (PDF, Word .docx, .txt or .md).`,
-      );
+          : `${bad.file.name} isn't a supported type (PDF, Word .docx, .txt or .md).`;
+      });
+      setDropError(reasons.join("\n"));
+    } else {
+      setDropError(null);
     }
     if (accepted.length > 0) {
       setQueue((previous) => [...previous, ...accepted.map((file) => ({ file, status: "waiting" as const }))]);
@@ -435,7 +460,10 @@ export function ClassUploadDialog({
   };
 
   const handleClose = (nextOpen: boolean) => {
-    if (!nextOpen && !uploading) setQueue([]);
+    if (!nextOpen && !uploading) {
+      setQueue([]);
+      setDropError(null);
+    }
     onOpenChange(nextOpen);
   };
 
@@ -461,6 +489,8 @@ export function ClassUploadDialog({
           <p className="text-sm font-semibold">Drop files here, or click to pick</p>
           <p className="text-xs text-muted-foreground">PDF, DOCX, TXT, MD · up to 25 MB</p>
         </div>
+
+        <LearnInlineError message={dropError} onDismiss={() => setDropError(null)} />
 
         {queue.length > 0 && (
           <ul className="max-h-40 space-y-2 overflow-y-auto">
@@ -543,13 +573,20 @@ export function ClassNewNoteDialog({
   const createNote = useCreateClassNote();
   const [coverStyle, setCoverStyle] = useState<LearnBookCoverStyle>("realistic");
   const [coverColor, setCoverColor] = useState<LearnBookCoverColor>("burgundy");
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const form = useForm<DocumentTitleFormValues>({
     resolver: zodResolver(documentTitleSchema) as Resolver<DocumentTitleFormValues>,
     defaultValues: { title: "" },
   });
   const titleVal = useWatch({ control: form.control, name: "title" }) ?? "";
 
+  const handleOpenChange = (next: boolean) => {
+    setSubmitError(null);
+    onOpenChange(next);
+  };
+
   const onSubmit = async (values: DocumentTitleFormValues) => {
+    setSubmitError(null);
     try {
       const result = await createNote.mutateAsync({
         classId,
@@ -563,12 +600,12 @@ export function ClassNewNoteDialog({
       form.reset();
       router.push(`/learn/doc/${result.data.document.id}?edit=1`);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't create the note."));
+      setSubmitError(getErrorMessage(error, "We couldn't create the note."));
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>New class note</DialogTitle>
@@ -609,8 +646,9 @@ export function ClassNewNoteDialog({
               woodTone={woodTone}
               disabled={createNote.isPending}
             />
+            <LearnInlineError message={submitError} onDismiss={() => setSubmitError(null)} />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
               <Button type="submit" disabled={createNote.isPending} className="font-bold">
@@ -643,22 +681,29 @@ export function CopyFromLibraryDialog({
   const copyDoc = useCopyDocumentToClass();
   const [copiedIds, setCopiedIds] = useState<string[]>([]);
   const [copyingId, setCopyingId] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+
+  const handleOpenChange = (next: boolean) => {
+    setCopyError(null);
+    onOpenChange(next);
+  };
 
   const handleCopy = async (documentId: string, title: string) => {
+    setCopyError(null);
     setCopyingId(documentId);
     try {
       await copyDoc.mutateAsync({ classId, documentId });
       setCopiedIds((previous) => [...previous, documentId]);
       toast.success(`Added "${title}" to the class.`);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't copy that document."));
+      setCopyError(getErrorMessage(error, "We couldn't copy that document."));
     } finally {
       setCopyingId(null);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Add from my library</DialogTitle>
@@ -676,6 +721,8 @@ export function CopyFromLibraryDialog({
             className="pl-9"
           />
         </div>
+
+        <LearnInlineError message={copyError} onDismiss={() => setCopyError(null)} />
 
         <div className="max-h-72 space-y-2 overflow-y-auto">
           {isLoading && Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}
@@ -744,24 +791,31 @@ export function ClassRenameDocumentDialog({
   document: LearnDocumentSummary;
 }) {
   const updateDoc = useUpdateClassDocument();
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const form = useForm<DocumentTitleFormValues>({
     resolver: zodResolver(documentTitleSchema) as Resolver<DocumentTitleFormValues>,
     values: { title: document.title },
   });
   const titleVal = useWatch({ control: form.control, name: "title" }) ?? "";
 
+  const handleOpenChange = (next: boolean) => {
+    setSubmitError(null);
+    onOpenChange(next);
+  };
+
   const onSubmit = async (values: DocumentTitleFormValues) => {
+    setSubmitError(null);
     try {
       await updateDoc.mutateAsync({ classId, documentId: document.id, title: values.title });
       toast.success("Renamed.");
       onOpenChange(false);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't rename that document."));
+      setSubmitError(getErrorMessage(error, "We couldn't rename that document."));
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Rename document</DialogTitle>
@@ -784,8 +838,9 @@ export function ClassRenameDocumentDialog({
                 </FormItem>
               )}
             />
+            <LearnInlineError message={submitError} onDismiss={() => setSubmitError(null)} />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
               <Button type="submit" disabled={updateDoc.isPending} className="font-bold">

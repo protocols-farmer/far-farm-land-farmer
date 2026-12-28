@@ -65,6 +65,7 @@ import HomeworkAnswerSheetPanel, {
   GradingAiModelSelect,
   type SelectedAiModel,
 } from "./HomeworkAnswerSheetPanel";
+import { LearnInlineError } from "./LearnInlineError";
 
 function SubmissionGradingPanel({
   classId,
@@ -85,6 +86,8 @@ function SubmissionGradingPanel({
   const aiGradeSub = useAiGradeSubmission();
 
   const [selectedAi, setSelectedAi] = useState<SelectedAiModel>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [gradeError, setGradeError] = useState<string | null>(null);
   const answersMap = new Map(submission.answers.map((a) => [a.questionId, a]));
 
   const aiSettings = aiSettingsData?.data.settings;
@@ -149,6 +152,7 @@ function SubmissionGradingPanel({
   };
 
   const handleRunAiGrade = async () => {
+    setAiError(null);
     try {
       const res = await aiGradeSub.mutateAsync({
         classId,
@@ -164,7 +168,7 @@ function SubmissionGradingPanel({
           : "AI draft grade ready. Review and click Approve & publish grade.",
       );
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't run AI grading."));
+      setAiError(getErrorMessage(err, "We couldn't run AI grading."));
     }
   };
 
@@ -176,6 +180,7 @@ function SubmissionGradingPanel({
     }));
 
   const handleSaveGrade = async () => {
+    setGradeError(null);
     try {
       await gradeHw.mutateAsync({
         classId,
@@ -186,13 +191,14 @@ function SubmissionGradingPanel({
       });
       toast.success("Grade saved and student notified.");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't save the grade."));
+      setGradeError(getErrorMessage(err, "We couldn't save the grade."));
     }
   };
 
   const handleResolveAppeal = async () => {
+    setGradeError(null);
     if (!resolutionNote.trim()) {
-      toast.error("Please add a short resolution note for the student.");
+      setGradeError("Please add a short resolution note for the student.");
       return;
     }
     try {
@@ -206,7 +212,7 @@ function SubmissionGradingPanel({
       });
       toast.success("Appeal resolved and student notified.");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't resolve the appeal."));
+      setGradeError(getErrorMessage(err, "We couldn't resolve the appeal."));
     }
   };
 
@@ -273,6 +279,8 @@ function SubmissionGradingPanel({
           </div>
         )}
       </Card>
+
+      <LearnInlineError message={aiError} onDismiss={() => setAiError(null)} />
 
       {/* AI draft review banner */}
       {submission.aiDraft && (
@@ -512,6 +520,8 @@ function SubmissionGradingPanel({
           </div>
         )}
 
+        <LearnInlineError message={gradeError} onDismiss={() => setGradeError(null)} />
+
         <div className="flex justify-end gap-2">
           {canGrade && (
             <Button type="button" onClick={() => void handleSaveGrade()} disabled={gradeHw.isPending} className="font-bold">
@@ -572,7 +582,11 @@ export default function HomeworkGradeView({
   ).length;
   const needsReviewDraftCount = submittedRows.filter((r) => r.submission?.aiDraft?.needsReview === true).length;
 
+  const [aiBatchError, setAiBatchError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+
   const handleGradeAll = async () => {
+    setAiBatchError(null);
     try {
       const res = await aiGradeAll.mutateAsync({
         classId,
@@ -583,8 +597,9 @@ export default function HomeworkGradeView({
       });
       const b = res.data.batch;
       if (b.failedCount > 0) {
-        toast.error(
-          `AI graded ${b.gradedCount}, skipped ${b.skippedCount}, failed ${b.failedCount}: ${b.failures[0]?.message ?? ""}`,
+        const detail = b.failures.map((f) => f.message).filter(Boolean).join(" | ");
+        setAiBatchError(
+          `AI graded ${b.gradedCount}, skipped ${b.skippedCount}, failed ${b.failedCount}${detail ? `: ${detail}` : ""}`,
         );
       } else if (b.gradedCount === 0) {
         toast.success("All submitted work already has an AI draft.");
@@ -592,11 +607,12 @@ export default function HomeworkGradeView({
         toast.success(`AI drafted grades for ${b.gradedCount} submission${b.gradedCount === 1 ? "" : "s"}.`);
       }
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't run batch AI grading."));
+      setAiBatchError(getErrorMessage(err, "We couldn't run batch AI grading."));
     }
   };
 
   const handleApproveAll = async () => {
+    setAiBatchError(null);
     try {
       const res = await approveAll.mutateAsync({ classId, homeworkId: homework.id });
       const { approvedCount, skippedNeedsReviewCount } = res.data;
@@ -608,17 +624,19 @@ export default function HomeworkGradeView({
         toast.success(`Published ${approvedCount} grade${approvedCount === 1 ? "" : "s"} and notified students.`);
       }
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't approve those drafts."));
+      setAiBatchError(getErrorMessage(err, "We couldn't approve those drafts."));
     }
   };
 
   const handleDelete = async () => {
+    setPageError(null);
     try {
       await deleteHomework.mutateAsync({ classId, homeworkId: homework.id });
       toast.success("Homework deleted.");
       router.replace(`/learn/classes/${classId}?tab=homework`);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't delete that homework."));
+      setDeleteOpen(false);
+      setPageError(getErrorMessage(err, "We couldn't delete that homework."));
     }
   };
 
@@ -680,6 +698,8 @@ export default function HomeworkGradeView({
           Delete homework
         </Button>
       </Card>
+
+      <LearnInlineError message={pageError} onDismiss={() => setPageError(null)} />
 
       {/* Sub-tabs */}
       <div className="flex items-center gap-1 border-b" role="tablist">
@@ -786,6 +806,8 @@ export default function HomeworkGradeView({
                 </div>
               </Card>
             )}
+
+            <LearnInlineError message={aiBatchError} onDismiss={() => setAiBatchError(null)} />
 
             <div className="divide-y border bg-card">
               {homework.studentRows.map(({ student, submission }) => (

@@ -665,10 +665,6 @@
   box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.4);
 }
 
-.ff-book-serif-title {
-  font-family: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
-}
-
 .ff-book-title-glow {
   text-shadow:
     0 2px 4px rgba(0, 0, 0, 0.92),

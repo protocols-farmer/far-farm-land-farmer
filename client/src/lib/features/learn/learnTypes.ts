@@ -188,6 +188,7 @@ export const LEARN_AI_QUESTION_MAX_LENGTH = 4000;
 export const LEARN_AI_SELECTION_MAX_LENGTH = 4000;
 export const LEARN_AI_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 export const LEARN_AI_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+export const LEARN_AI_MAX_PAGE_RANGE = 20;
 export const LEARN_STT_LANGUAGE_MAX_LENGTH = 40;
 export const LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH = 30;
 export const LEARN_HOMEWORK_TITLE_MAX_LENGTH = 150;
@@ -216,8 +217,8 @@ export interface LearnAiProviderInfo {
   keyHint: string | null;
   keySavedAt: string | null;
   modelsSyncedAt: string | null;
-  /** The member's default model for new chats with this AI. */
-  model: string;
+  /** The member's default model for new chats with this AI (null until a key is saved & synced). */
+  model: string | null;
   models: LearnAiModelOption[];
 }
 
@@ -241,18 +242,18 @@ export interface LearnAudioVoiceOption {
 
 export interface LearnAudioSettings {
   ttsEngine: LearnAudioEngine;
-  ttsModel: string;
+  ttsModel: string | null;
   ttsVoice: string;
   ttsModels: LearnAiModelOption[];
   ttsVoices: LearnAudioVoiceOption[];
-  openaiTtsModel: string;
+  openaiTtsModel: string | null;
   openaiTtsVoice: string;
   openaiTtsModels: LearnAiModelOption[];
   openaiTtsVoices: LearnAudioVoiceOption[];
   sttEngine: LearnAudioEngine;
-  sttModel: string;
+  sttModel: string | null;
   sttModels: LearnAiModelOption[];
-  openaiSttModel: string;
+  openaiSttModel: string | null;
   openaiSttModels: LearnAiModelOption[];
 }
 
@@ -298,12 +299,14 @@ export interface LearnAiMessage {
   role: "user" | "assistant";
   content: string;
   pageNumber: number | null;
+  pageTo: number | null;
   selection: string | null;
   hadImage: boolean;
   sources: LearnAiSource[];
   provider: string | null;
   model: string | null;
   status: LearnAiMessageStatus;
+  errorMessage: string | null;
   createdAt: string;
 }
 

@@ -624,6 +624,8 @@ export const askAiController = async (req: Request, res: Response): Promise<void
     prepared = await prepareAiQuestion(authUser.userId, chatId.data, {
       text: parsed.data.text,
       pageNumber: parsed.data.pageNumber,
+      pageFrom: parsed.data.pageFrom,
+      pageTo: parsed.data.pageTo,
       selection: parsed.data.selection,
       hasImage: image !== null,
     });
@@ -638,6 +640,16 @@ export const askAiController = async (req: Request, res: Response): Promise<void
   }
   if (prepared.outcome === "no_key") {
     noKey(res, prepared.provider);
+    return;
+  }
+  if (prepared.outcome === "no_models") {
+    res.status(409).json({
+      error: {
+        code: "AI_NO_MODELS",
+        message: `No models are loaded for ${PROVIDER_NAMES[prepared.provider]} yet. Click Refresh models in Learn settings.`,
+        provider: prepared.provider,
+      },
+    });
     return;
   }
   if (prepared.outcome === "key_unreadable") {
@@ -723,6 +735,7 @@ export const askAiController = async (req: Request, res: Response): Promise<void
       chatId: chatId.data,
       content: answer,
       status: status,
+      errorMessage: errorMessage !== "" ? errorMessage : null,
       sources: prepared.sources,
       provider: LEARN_AI_TEST_MODE ? "test" : prepared.provider,
       model: result?.model ?? prepared.model,

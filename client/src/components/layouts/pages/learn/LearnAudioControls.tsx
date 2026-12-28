@@ -11,6 +11,8 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import toast from "react-hot-toast";
 import {
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -30,10 +32,14 @@ import {
   cleanTextForSpeech,
   createBrowserSpeechRecognition,
   fetchDocumentPageText,
+  getCachedTtsAudio,
   isBrowserSpeechRecognitionSupported,
   isBrowserSpeechSynthesisSupported,
+  makeTtsDocCacheKey,
+  makeTtsTextCacheKey,
   requestLearnStt,
   requestLearnTts,
+  setCachedTtsAudio,
   transcriptToNoteHtml,
   type BrowserSpeechRecognition,
 } from "@/lib/features/learn/learnAudioApi";
@@ -65,6 +71,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
@@ -99,8 +113,9 @@ export function DocumentListenBar({
 
   // AI audio state (Gemini or OpenAI)
   const [generating, setGenerating] = useState(false);
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [audioLabel, setAudioLabel] = useState<string>("");
+  const [aiState, setAiState] = useState<"idle" | "playing" | "paused">("idle");
+  const [, setCacheTick] = useState(0);
+  const [ttsError, setTtsError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -116,15 +131,39 @@ export function DocumentListenBar({
       : (settings?.audio.ttsVoices ?? []);
   const defaultVoice =
     engine === "openai"
-      ? (settings?.audio.openaiTtsVoice ?? "coral")
-      : (settings?.audio.ttsVoice ?? "Kore");
+      ? (settings?.audio.openaiTtsVoice ?? undefined)
+      : (settings?.audio.ttsVoice ?? undefined);
   const voice =
     voiceOverride && voices.some((v) => v.id === voiceOverride) ? voiceOverride : defaultVoice;
   const ttsModel =
     engine === "openai"
-      ? (settings?.audio.openaiTtsModel ?? "gpt-4o-mini-tts")
-      : (settings?.audio.ttsModel ?? "gemini-3.8-flash-lite-tts");
+      ? (settings?.audio.openaiTtsModel ?? undefined)
+      : (settings?.audio.ttsModel ?? undefined);
   const totalPages = Math.max(1, document.pageCount);
+
+  const cleanedSelection =
+    useSelection && selection && selection.trim() !== ""
+      ? cleanTextForSpeech(selection).slice(0, LEARN_TTS_TEXT_MAX_LENGTH)
+      : null;
+
+  const cacheKey =
+    engine === "gemini" || engine === "openai"
+      ? makeTtsDocCacheKey({
+          documentId: document.id,
+          updatedAt: document.updatedAt,
+          pageNumber,
+          selectionText: cleanedSelection,
+          engine,
+          model: ttsModel,
+          voice,
+        })
+      : null;
+
+  const cachedAudio = cacheKey ? getCachedTtsAudio(cacheKey) : null;
+  const audioUrl = cachedAudio?.url ?? null;
+  const audioLabel = `${cachedAudio?.voice || voice || LEARN_AUDIO_ENGINE_LABELS[engine]} · ${
+    cleanedSelection ? "Selection" : `Page ${pageNumber}`
+  }`;
 
   useEffect(() => {
     return () => {
@@ -134,12 +173,6 @@ export function DocumentListenBar({
       }
     };
   }, []);
-
-  useEffect(() => {
-    return () => {
-      if (audioUrl) URL.revokeObjectURL(audioUrl);
-    };
-  }, [audioUrl]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -153,6 +186,7 @@ export function DocumentListenBar({
       window.speechSynthesis.cancel();
     }
     setBrowserState("idle");
+    setAiState("idle");
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -160,8 +194,8 @@ export function DocumentListenBar({
   };
 
   const resolveTextToSpeak = async (targetPage: number): Promise<string | null> => {
-    if (useSelection && selection && selection.trim() !== "") {
-      return cleanTextForSpeech(selection).slice(0, LEARN_TTS_TEXT_MAX_LENGTH);
+    if (cleanedSelection) {
+      return cleanedSelection;
     }
     if (document.pageCount > 0) {
       setLoadingPage(true);
@@ -169,12 +203,12 @@ export function DocumentListenBar({
         const res = await fetchDocumentPageText(document.id, targetPage);
         const cleaned = cleanTextForSpeech(res.data.content);
         if (!cleaned) {
-          toast.error(`Page ${targetPage} has no readable text (it may be an image or blank page).`);
+          setTtsError(`Page ${targetPage} has no readable text (it may be an image or blank page).`);
           return null;
         }
         return cleaned.slice(0, LEARN_TTS_TEXT_MAX_LENGTH);
       } catch (err) {
-        toast.error(getErrorMessage(err, "We couldn't read that page's text."));
+        setTtsError(getErrorMessage(err, "We couldn't read that page's text."));
         return null;
       } finally {
         setLoadingPage(false);
@@ -182,32 +216,64 @@ export function DocumentListenBar({
     }
     const fallback = cleanTextForSpeech(document.bodyText ?? document.bodyHtml ?? "");
     if (!fallback) {
-      toast.error("This document has no readable text yet.");
+      setTtsError("This document has no readable text yet.");
       return null;
     }
     return fallback.slice(0, LEARN_TTS_TEXT_MAX_LENGTH);
   };
 
+  const playOrPauseCachedAudio = () => {
+    if (!audioUrl) return;
+    setTtsError(null);
+    const el = audioRef.current;
+    if (!el) return;
+    if (aiState === "playing") {
+      el.pause();
+      setAiState("paused");
+      return;
+    }
+    if (el.ended) el.currentTime = 0;
+    el.playbackRate = speed;
+    void el.play().catch(() => {
+      setAiState("idle");
+      setTtsError("Couldn't start audio playback.");
+    });
+  };
+
   const handlePlay = async (targetPage = pageNumber) => {
     stopAll();
+    setTtsError(null);
     const text = await resolveTextToSpeak(targetPage);
     if (!text) return;
 
     if (engine === "browser") {
       if (!isBrowserSpeechSynthesisSupported()) {
-        toast.error("Your browser doesn't support built-in speech. Switch to Gemini AI voice.");
+        setTtsError("Your browser doesn't support built-in speech. Switch to Gemini AI or OpenAI voice.");
         return;
       }
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.rate = speed;
       utterance.onend = () => setBrowserState("idle");
-      utterance.onerror = () => setBrowserState("idle");
+      utterance.onerror = (event) => {
+        setBrowserState("idle");
+        if (event.error === "canceled" || event.error === "interrupted") return;
+        setTtsError(`Browser speech playback failed${event.error ? ` (${event.error})` : ""}.`);
+      };
       setBrowserState("speaking");
       window.speechSynthesis.speak(utterance);
       return;
     }
 
-    // Gemini or OpenAI TTS
+    // Gemini or OpenAI TTS (explicit generate / regenerate)
+    const targetCacheKey = makeTtsDocCacheKey({
+      documentId: document.id,
+      updatedAt: document.updatedAt,
+      pageNumber: targetPage,
+      selectionText: cleanedSelection,
+      engine,
+      model: ttsModel,
+      voice,
+    });
     const controller = new AbortController();
     abortRef.current = controller;
     setGenerating(true);
@@ -219,21 +285,18 @@ export function DocumentListenBar({
         voice,
         signal: controller.signal,
       });
-      const nextUrl = URL.createObjectURL(res.blob);
-      setAudioUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return nextUrl;
-      });
-      setAudioLabel(`${res.voice || voice} · ${useSelection && selection ? "Selection" : `Page ${targetPage}`}`);
+      setCachedTtsAudio(targetCacheKey, res);
+      setCacheTick((t) => t + 1);
       setTimeout(() => {
         if (audioRef.current) {
+          audioRef.current.currentTime = 0;
           audioRef.current.playbackRate = speed;
           void audioRef.current.play().catch(() => {});
         }
       }, 50);
     } catch (err) {
       if (!controller.signal.aborted) {
-        toast.error(getErrorMessage(err, `We couldn't generate ${LEARN_AUDIO_ENGINE_LABELS[engine]} audio.`));
+        setTtsError(getErrorMessage(err, `We couldn't generate ${LEARN_AUDIO_ENGINE_LABELS[engine]} audio.`));
       }
     } finally {
       setGenerating(false);
@@ -252,6 +315,7 @@ export function DocumentListenBar({
   };
 
   const stepPage = (delta: -1 | 1) => {
+    stopAll();
     const next = Math.max(1, Math.min(totalPages, pageNumber + delta));
     setPageNumber(next);
     setUseSelection(false);
@@ -259,23 +323,25 @@ export function DocumentListenBar({
 
   return (
     <div
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-card/70 px-3 py-2 text-xs"
+      className="shrink-0 space-y-2 border-b bg-card/70 px-3 py-2 text-xs"
       role="region"
       aria-label="Listen to document"
       data-testid="document-listen-bar"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-bold text-primary">Listen</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-bold text-primary">Listen</span>
 
-        {/* Engine picker (Browser Free, Gemini AI, OpenAI) */}
-        <Select
-          value={engine}
-          onValueChange={(val) => {
-            stopAll();
-            setVoiceOverride(null);
-            setEngineOverride(val as LearnAudioEngine);
-          }}
-        >
+          {/* Engine picker (Browser Free, Gemini AI, OpenAI) */}
+          <Select
+            value={engine}
+            onValueChange={(val) => {
+              stopAll();
+              setTtsError(null);
+              setVoiceOverride(null);
+              setEngineOverride(val as LearnAudioEngine);
+            }}
+          >
           <SelectTrigger className="h-7 w-auto gap-1 px-2 text-xs font-semibold" aria-label="Listen engine">
             <SelectValue />
           </SelectTrigger>
@@ -296,7 +362,14 @@ export function DocumentListenBar({
 
         {/* AI voice selector */}
         {(engine === "gemini" || engine === "openai") && voices.length > 0 && (
-          <Select value={voice} onValueChange={setVoiceOverride}>
+          <Select
+            value={voice ?? ""}
+            onValueChange={(nextVoice) => {
+              stopAll();
+              setTtsError(null);
+              setVoiceOverride(nextVoice);
+            }}
+          >
             <SelectTrigger
               className="h-7 w-auto gap-1 px-2 text-xs font-semibold"
               aria-label={engine === "openai" ? "OpenAI voice" : "Gemini voice"}
@@ -317,7 +390,10 @@ export function DocumentListenBar({
         {selection && selection.trim() !== "" && (
           <button
             type="button"
-            onClick={() => setUseSelection((v) => !v)}
+            onClick={() => {
+              stopAll();
+              setUseSelection((v) => !v);
+            }}
             className={cn(
               "border px-2 py-1 text-[11px] font-bold transition-colors",
               useSelection ? "border-primary bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground",
@@ -413,6 +489,53 @@ export function DocumentListenBar({
               </Button>
             )}
           </>
+        ) : audioUrl ? (
+          <div className="inline-flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              disabled={generating || loadingPage}
+              onClick={playOrPauseCachedAudio}
+              className="h-7 px-2.5 text-xs font-bold"
+              aria-label={
+                aiState === "playing" ? "Pause" : aiState === "paused" ? "Resume" : "Listen"
+              }
+            >
+              {aiState === "playing" ? (
+                <Pause className="mr-1 h-3.5 w-3.5" />
+              ) : (
+                <Play className="mr-1 h-3.5 w-3.5" />
+              )}
+              {aiState === "playing" ? "Pause" : aiState === "paused" ? "Resume" : "Listen"}
+            </Button>
+            {aiState !== "idle" && (
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="h-7 w-7"
+                onClick={stopAll}
+                aria-label="Stop listening"
+                title="Stop and reset"
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={generating || loadingPage}
+              onClick={() => void handlePlay(pageNumber)}
+              className="h-7 px-2.5 text-xs font-bold"
+            >
+              {generating || loadingPage ? (
+                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+              ) : null}
+              {generating ? "Generating..." : "Regenerate"}
+            </Button>
+          </div>
         ) : (
           <Button
             type="button"
@@ -427,7 +550,7 @@ export function DocumentListenBar({
             ) : (
               <Play className="mr-1 h-3.5 w-3.5" />
             )}
-            {generating ? "Generating..." : "Generate & play"}
+            {generating ? "Generating..." : "Generate & listen"}
           </Button>
         )}
       </div>
@@ -435,7 +558,21 @@ export function DocumentListenBar({
       <div className="flex items-center gap-2">
         {audioUrl && (engine === "gemini" || engine === "openai") && (
           <div className="flex items-center gap-2">
-            <audio ref={audioRef} src={audioUrl} controls className="h-8 max-w-[220px]" aria-label={audioLabel} />
+            <audio
+              key={audioUrl}
+              ref={audioRef}
+              src={audioUrl}
+              controls
+              onPlay={() => setAiState("playing")}
+              onPause={(e) =>
+                setAiState(
+                  e.currentTarget.currentTime === 0 || e.currentTarget.ended ? "idle" : "paused",
+                )
+              }
+              onEnded={() => setAiState("idle")}
+              className="h-8 max-w-[220px]"
+              aria-label={audioLabel}
+            />
             <Button asChild size="icon" variant="ghost" className="h-7 w-7" aria-label="Download WAV audio">
               <a href={audioUrl} download={`${document.title.slice(0, 40)}-p${pageNumber}.wav`}>
                 <Download className="h-3.5 w-3.5" />
@@ -457,6 +594,25 @@ export function DocumentListenBar({
           <X className="h-3.5 w-3.5" />
         </Button>
       </div>
+      </div>
+
+      {ttsError && (
+        <div
+          role="alert"
+          data-testid="listen-bar-error"
+          className="flex items-start justify-between gap-2 border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          <p className="min-w-0 whitespace-pre-wrap break-words">{ttsError}</p>
+          <button
+            type="button"
+            onClick={() => setTtsError(null)}
+            aria-label="Dismiss audio error"
+            className="shrink-0 opacity-75 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -466,18 +622,73 @@ export function DocumentListenBar({
 export function SpeakTextButton({ text }: { text: string }) {
   const { data: settingsData } = useAiSettings();
   const settings = settingsData?.data.settings;
+  const hasGeminiKey = settings?.providers.gemini.hasKey ?? false;
+  const hasOpenAiKey = settings?.providers.openai.hasKey ?? false;
+
+  const [engineOverride, setEngineOverride] = useState<LearnAudioEngine | null>(null);
+  const [voiceOverride, setVoiceOverride] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [playing, setPlaying] = useState(false);
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [playbackState, setPlaybackState] = useState<"idle" | "playing" | "paused">("idle");
+  const [, setCacheTick] = useState(0);
+  const [ttsError, setTtsError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const engine: LearnAudioEngine = (() => {
+    const candidate = engineOverride ?? settings?.audio.ttsEngine ?? "browser";
+    if (candidate === "gemini" && !hasGeminiKey) return "browser";
+    if (candidate === "openai" && !hasOpenAiKey) return "browser";
+    return candidate;
+  })();
+
+  const isAiEngine =
+    (engine === "gemini" && hasGeminiKey) || (engine === "openai" && hasOpenAiKey);
+
+  const voices =
+    engine === "openai"
+      ? (settings?.audio.openaiTtsVoices ?? [])
+      : engine === "gemini"
+        ? (settings?.audio.ttsVoices ?? [])
+        : [];
+  const defaultVoice =
+    engine === "openai"
+      ? (settings?.audio.openaiTtsVoice ?? undefined)
+      : engine === "gemini"
+        ? (settings?.audio.ttsVoice ?? undefined)
+        : undefined;
+  const voice =
+    voiceOverride && voices.some((v) => v.id === voiceOverride) ? voiceOverride : defaultVoice;
+  const ttsModel =
+    engine === "openai"
+      ? (settings?.audio.openaiTtsModel ?? undefined)
+      : engine === "gemini"
+        ? (settings?.audio.ttsModel ?? undefined)
+        : undefined;
+
+  const cleaned = cleanTextForSpeech(text).slice(0, LEARN_TTS_TEXT_MAX_LENGTH);
+  const cacheKey =
+    isAiEngine && cleaned
+      ? makeTtsTextCacheKey({
+          engine: engine as "gemini" | "openai",
+          model: ttsModel,
+          voice,
+          text: cleaned,
+        })
+      : null;
+  const cachedAudio = cacheKey ? getCachedTtsAudio(cacheKey) : null;
+  const audioUrl = cachedAudio?.url ?? null;
 
   useEffect(() => {
     return () => {
-      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      abortRef.current?.abort();
+      if (isBrowserSpeechSynthesisSupported()) {
+        window.speechSynthesis.cancel();
+      }
     };
-  }, [audioUrl]);
+  }, []);
 
   const stop = () => {
+    abortRef.current?.abort();
     if (isBrowserSpeechSynthesisSupported()) {
       window.speechSynthesis.cancel();
     }
@@ -485,88 +696,291 @@ export function SpeakTextButton({ text }: { text: string }) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
     }
-    setPlaying(false);
+    setPlaybackState("idle");
   };
 
-  const toggle = async () => {
-    if (playing) {
-      stop();
-      return;
+  const generateAndPlay = async () => {
+    if (!isAiEngine || !cleaned || !cacheKey) return;
+    stop();
+    setTtsError(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setBusy(true);
+    try {
+      const res = await requestLearnTts({
+        text: cleaned,
+        engine: engine as "gemini" | "openai",
+        model: ttsModel,
+        voice,
+        signal: controller.signal,
+      });
+      setCachedTtsAudio(cacheKey, res);
+      setCacheTick((t) => t + 1);
+      setPlaybackState("playing");
+      setTimeout(() => {
+        if (audioRef.current) {
+          audioRef.current.currentTime = 0;
+          void audioRef.current.play().catch(() => setPlaybackState("idle"));
+        }
+      }, 40);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setTtsError(getErrorMessage(err, "We couldn't read that answer aloud."));
+      }
+    } finally {
+      setBusy(false);
     }
-    const cleaned = cleanTextForSpeech(text).slice(0, LEARN_TTS_TEXT_MAX_LENGTH);
+  };
+
+  const handlePrimaryClick = async () => {
+    setTtsError(null);
     if (!cleaned) return;
 
-    const engine = settings?.audio.ttsEngine ?? "browser";
-    const useGemini = engine === "gemini" && settings?.providers.gemini.hasKey;
-    const useOpenAi = engine === "openai" && settings?.providers.openai.hasKey;
-    if (useGemini || useOpenAi) {
-      setBusy(true);
-      try {
-        const res = await requestLearnTts({
-          text: cleaned,
-          engine: useOpenAi ? "openai" : "gemini",
-          model: useOpenAi ? settings.audio.openaiTtsModel : settings.audio.ttsModel,
-          voice: useOpenAi ? settings.audio.openaiTtsVoice : settings.audio.ttsVoice,
+    if (isAiEngine) {
+      if (audioUrl && audioRef.current) {
+        if (playbackState === "playing") {
+          audioRef.current.pause();
+          setPlaybackState("paused");
+          return;
+        }
+        if (audioRef.current.ended) audioRef.current.currentTime = 0;
+        setPlaybackState("playing");
+        void audioRef.current.play().catch(() => {
+          setPlaybackState("idle");
+          setTtsError("Couldn't start audio playback.");
         });
-        const nextUrl = URL.createObjectURL(res.blob);
-        setAudioUrl((prev) => {
-          if (prev) URL.revokeObjectURL(prev);
-          return nextUrl;
-        });
-        setPlaying(true);
-        setTimeout(() => {
-          if (audioRef.current) {
-            void audioRef.current.play().catch(() => setPlaying(false));
-          }
-        }, 40);
-      } catch (err) {
-        toast.error(getErrorMessage(err, "We couldn't read that answer aloud."));
-      } finally {
-        setBusy(false);
+        return;
       }
+      await generateAndPlay();
       return;
     }
 
     if (!isBrowserSpeechSynthesisSupported()) {
-      toast.error("Your browser doesn't support speech playback. Add a Gemini key in Learn settings for AI voice.");
+      setTtsError("Your browser doesn't support speech playback. Add a Gemini or OpenAI key in Learn settings for AI voice.");
+      return;
+    }
+    if (playbackState === "playing") {
+      window.speechSynthesis.pause();
+      setPlaybackState("paused");
+      return;
+    }
+    if (playbackState === "paused") {
+      window.speechSynthesis.resume();
+      setPlaybackState("playing");
       return;
     }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(cleaned);
-    utterance.onend = () => setPlaying(false);
-    utterance.onerror = () => setPlaying(false);
-    setPlaying(true);
+    utterance.onend = () => setPlaybackState("idle");
+    utterance.onerror = (event) => {
+      setPlaybackState("idle");
+      if (event.error === "canceled" || event.error === "interrupted") return;
+      setTtsError(`Browser speech playback failed${event.error ? ` (${event.error})` : ""}.`);
+    };
+    setPlaybackState("playing");
     window.speechSynthesis.speak(utterance);
   };
 
+  const voiceLabel = voices.find((v) => v.id === voice)?.label ?? voice;
+  const engineShortLabel =
+    engine === "gemini"
+      ? voiceLabel
+        ? `Gemini AI · ${voiceLabel}`
+        : "Gemini AI"
+      : engine === "openai"
+        ? voiceLabel
+          ? `OpenAI · ${voiceLabel}`
+          : "OpenAI"
+        : "Browser";
+
+  const showCachedControls = isAiEngine && audioUrl !== null;
+
   return (
-    <span className="inline-flex items-center gap-1">
-      <button
-        type="button"
-        onClick={() => void toggle()}
-        disabled={busy}
-        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-        aria-label={playing ? "Stop reading answer" : "Listen to answer"}
-      >
-        {busy ? (
-          <Loader2 className="h-3 w-3 animate-spin" />
-        ) : playing ? (
-          <Square className="h-3 w-3 fill-current text-primary" />
-        ) : (
-          <Volume2 className="h-3 w-3" />
+    <div className="inline-flex max-w-full flex-col items-end gap-1">
+      <span className="inline-flex items-center border border-border/70 bg-background/50">
+        <button
+          type="button"
+          onClick={() => void handlePrimaryClick()}
+          disabled={busy}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+          aria-label={
+            playbackState === "playing"
+              ? "Pause reading answer"
+              : playbackState === "paused"
+                ? "Resume reading answer"
+                : isAiEngine && !audioUrl
+                  ? "Generate and listen to answer"
+                  : "Listen to answer"
+          }
+        >
+          {busy ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : playbackState === "playing" ? (
+            <Pause className="h-3 w-3 text-primary" />
+          ) : playbackState === "paused" ? (
+            <Play className="h-3 w-3 text-primary" />
+          ) : (
+            <Volume2 className="h-3 w-3" />
+          )}
+          <span>
+            {busy
+              ? "Generating..."
+              : playbackState === "playing"
+                ? "Pause"
+                : playbackState === "paused"
+                  ? "Resume"
+                  : isAiEngine && !audioUrl
+                    ? "Generate & listen"
+                    : "Listen"}
+          </span>
+        </button>
+
+        {playbackState !== "idle" && (
+          <button
+            type="button"
+            onClick={stop}
+            disabled={busy}
+            className="inline-flex items-center border-l border-border/70 px-1.5 py-0.5 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+            aria-label="Stop reading answer"
+            title="Stop and reset"
+          >
+            <Square className="h-2.5 w-2.5 fill-current" />
+          </button>
         )}
-        <span>{busy ? "Loading..." : playing ? "Stop" : "Listen"}</span>
-      </button>
-      {audioUrl && (
-        <audio
-          ref={audioRef}
-          src={audioUrl}
-          onEnded={() => setPlaying(false)}
-          className="hidden"
-          aria-hidden="true"
-        />
+
+        {showCachedControls && (
+          <button
+            type="button"
+            onClick={() => void generateAndPlay()}
+            disabled={busy}
+            className="inline-flex items-center gap-1 border-l border-border/70 px-1.5 py-0.5 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+            aria-label="Regenerate answer audio"
+          >
+            <span>Regenerate</span>
+          </button>
+        )}
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              disabled={busy}
+              aria-label="Choose listen voice engine"
+              title={`Voice engine: ${LEARN_AUDIO_ENGINE_LABELS[engine]}`}
+              className="inline-flex items-center gap-0.5 border-l border-border/70 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+            >
+              <span>{engineShortLabel}</span>
+              <ChevronDown className="h-2.5 w-2.5" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-48">
+            <DropdownMenuLabel className="text-[11px]">Listen engine</DropdownMenuLabel>
+            <DropdownMenuItem
+              onClick={() => {
+                stop();
+                setTtsError(null);
+                setVoiceOverride(null);
+                setEngineOverride("browser");
+              }}
+              className="flex items-center justify-between text-xs"
+            >
+              <span>{LEARN_AUDIO_ENGINE_LABELS.browser}</span>
+              {engine === "browser" && <Check className="h-3.5 w-3.5 text-primary" />}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!hasGeminiKey}
+              onClick={() => {
+                stop();
+                setTtsError(null);
+                setVoiceOverride(null);
+                setEngineOverride("gemini");
+              }}
+              className="flex items-center justify-between text-xs"
+            >
+              <span>
+                {LEARN_AUDIO_ENGINE_LABELS.gemini}
+                {!hasGeminiKey ? " (no key)" : ""}
+              </span>
+              {engine === "gemini" && <Check className="h-3.5 w-3.5 text-primary" />}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!hasOpenAiKey}
+              onClick={() => {
+                stop();
+                setTtsError(null);
+                setVoiceOverride(null);
+                setEngineOverride("openai");
+              }}
+              className="flex items-center justify-between text-xs"
+            >
+              <span>
+                {LEARN_AUDIO_ENGINE_LABELS.openai}
+                {!hasOpenAiKey ? " (no key)" : ""}
+              </span>
+              {engine === "openai" && <Check className="h-3.5 w-3.5 text-primary" />}
+            </DropdownMenuItem>
+
+            {voices.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-[11px]">
+                  {engine === "openai" ? "OpenAI voice" : "Gemini voice"}
+                </DropdownMenuLabel>
+                <div className="max-h-40 overflow-y-auto">
+                  {voices.map((v) => (
+                    <DropdownMenuItem
+                      key={v.id}
+                      onClick={() => {
+                        stop();
+                        setTtsError(null);
+                        setVoiceOverride(v.id);
+                      }}
+                      className="flex items-center justify-between text-xs"
+                    >
+                      <span className="truncate">{v.label}</span>
+                      {voice === v.id && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
+                    </DropdownMenuItem>
+                  ))}
+                </div>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        {audioUrl && (
+          <audio
+            key={audioUrl}
+            ref={audioRef}
+            src={audioUrl}
+            onPlay={() => setPlaybackState("playing")}
+            onPause={(e) =>
+              setPlaybackState(
+                e.currentTarget.currentTime === 0 || e.currentTarget.ended ? "idle" : "paused",
+              )
+            }
+            onEnded={() => setPlaybackState("idle")}
+            className="hidden"
+            aria-hidden="true"
+          />
+        )}
+      </span>
+      {ttsError && (
+        <div
+          role="alert"
+          className="flex w-full items-start justify-between gap-2 border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-left text-xs text-destructive"
+        >
+          <p className="min-w-0 whitespace-pre-wrap break-words">{ttsError}</p>
+          <button
+            type="button"
+            onClick={() => setTtsError(null)}
+            aria-label="Dismiss voice error"
+            className="shrink-0 opacity-75 hover:opacity-100"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
       )}
-    </span>
+    </div>
   );
 }
 
@@ -574,11 +988,13 @@ export function SpeakTextButton({ text }: { text: string }) {
 
 export function DictateButton({
   onTranscript,
+  onError,
   disabled,
   compact = false,
   label = "Dictate",
 }: {
   onTranscript: (text: string) => void;
+  onError?: (message: string | null) => void;
   disabled?: boolean;
   compact?: boolean;
   label?: string;
@@ -587,10 +1003,19 @@ export function DictateButton({
   const settings = settingsData?.data.settings;
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+
+  const reportError = (msg: string | null) => {
+    if (onError) {
+      onError(msg);
+    } else {
+      setLocalError(msg);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -615,6 +1040,7 @@ export function DictateButton({
   };
 
   const startRecording = async () => {
+    reportError(null);
     const engine = settings?.audio.sttEngine ?? "browser";
     const aiEngine: "gemini" | "openai" | null =
       engine === "gemini" && settings?.providers.gemini.hasKey
@@ -625,7 +1051,7 @@ export function DictateButton({
 
     if (aiEngine === null) {
       if (!isBrowserSpeechRecognitionSupported()) {
-        toast.error(
+        reportError(
           "Live browser dictation isn't supported in this browser. Add a Gemini or OpenAI key in Learn settings to use AI transcription.",
         );
         return;
@@ -644,9 +1070,12 @@ export function DictateButton({
         }
         if (piece) onTranscript(piece);
       };
-      recognition.onerror = () => {
+      recognition.onerror = (event) => {
         setRecording(false);
         recognitionRef.current = null;
+        if (event.error && event.error !== "aborted") {
+          reportError(`Browser dictation error: ${event.error}`);
+        }
       };
       recognition.onend = () => {
         setRecording(false);
@@ -663,9 +1092,9 @@ export function DictateButton({
       return;
     }
 
-    // Gemini mic recording via MediaRecorder -> POST /learn/audio/stt
+    // Gemini or OpenAI mic recording via MediaRecorder -> POST /learn/audio/stt
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      toast.error("Microphone recording isn't available in this browser.");
+      reportError("Microphone recording isn't available in this browser.");
       return;
     }
     try {
@@ -690,11 +1119,11 @@ export function DictateButton({
             file: blob,
             fileName: "dictation.webm",
             engine: aiEngine,
-            model: aiEngine === "openai" ? settings?.audio.openaiSttModel : settings?.audio.sttModel,
+            model: (aiEngine === "openai" ? settings?.audio.openaiSttModel : settings?.audio.sttModel) ?? undefined,
           });
           if (res.data.text) onTranscript(res.data.text);
         } catch (err) {
-          toast.error(getErrorMessage(err, "We couldn't transcribe that recording."));
+          reportError(getErrorMessage(err, "We couldn't transcribe that recording."));
         } finally {
           setTranscribing(false);
         }
@@ -702,51 +1131,65 @@ export function DictateButton({
       setRecording(true);
       recorder.start();
     } catch {
-      toast.error("Microphone permission was denied.");
+      reportError("Microphone permission was denied.");
     }
   };
 
   if (compact) {
     return (
-      <Button
-        type="button"
-        size="icon"
-        variant={recording ? "destructive" : "ghost"}
-        className="h-9 w-9 shrink-0"
-        disabled={disabled || transcribing}
-        onClick={() => (recording ? stopRecording() : void startRecording())}
-        aria-label={recording ? "Stop dictation" : label}
-        title={recording ? "Stop recording" : label}
-      >
-        {transcribing ? (
-          <Loader2 className="h-4 w-4 animate-spin" />
-        ) : recording ? (
-          <Square className="h-3.5 w-3.5 fill-current" />
-        ) : (
-          <Mic className="h-4 w-4" />
+      <div className="inline-flex flex-col items-end gap-1">
+        <Button
+          type="button"
+          size="icon"
+          variant={recording ? "destructive" : "ghost"}
+          className="h-9 w-9 shrink-0"
+          disabled={disabled || transcribing}
+          onClick={() => (recording ? stopRecording() : void startRecording())}
+          aria-label={recording ? "Stop dictation" : label}
+          title={recording ? "Stop recording" : label}
+        >
+          {transcribing ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : recording ? (
+            <Square className="h-3.5 w-3.5 fill-current" />
+          ) : (
+            <Mic className="h-4 w-4" />
+          )}
+        </Button>
+        {!onError && localError && (
+          <p role="alert" className="max-w-52 text-right text-[11px] text-destructive">
+            {localError}
+          </p>
         )}
-      </Button>
+      </div>
     );
   }
 
   return (
-    <Button
-      type="button"
-      size="sm"
-      variant={recording ? "destructive" : "outline"}
-      disabled={disabled || transcribing}
-      onClick={() => (recording ? stopRecording() : void startRecording())}
-      className="font-bold"
-    >
-      {transcribing ? (
-        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-      ) : recording ? (
-        <Square className="mr-1.5 h-3.5 w-3.5 fill-current" />
-      ) : (
-        <Mic className="mr-1.5 h-3.5 w-3.5 text-primary" />
+    <div className="inline-flex flex-col items-start gap-1">
+      <Button
+        type="button"
+        size="sm"
+        variant={recording ? "destructive" : "outline"}
+        disabled={disabled || transcribing}
+        onClick={() => (recording ? stopRecording() : void startRecording())}
+        className="font-bold"
+      >
+        {transcribing ? (
+          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+        ) : recording ? (
+          <Square className="mr-1.5 h-3.5 w-3.5 fill-current" />
+        ) : (
+          <Mic className="mr-1.5 h-3.5 w-3.5 text-primary" />
+        )}
+        {transcribing ? "Transcribing..." : recording ? "Stop dictating" : label}
+      </Button>
+      {!onError && localError && (
+        <p role="alert" className="text-[11px] text-destructive">
+          {localError}
+        </p>
       )}
-      {transcribing ? "Transcribing..." : recording ? "Stop dictating" : label}
-    </Button>
+    </div>
   );
 }
 
@@ -786,6 +1229,7 @@ export function VoiceNoteDialog({
   const [transcript, setTranscript] = useState("");
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const [sttError, setSttError] = useState<string | null>(null);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -804,8 +1248,8 @@ export function VoiceNoteDialog({
       : (settings?.audio.sttModels ?? []);
   const defaultSttModel =
     engine === "openai"
-      ? (settings?.audio.openaiSttModel ?? "gpt-4o-mini-transcribe")
-      : (settings?.audio.sttModel ?? "gemini-3.5-transcribe");
+      ? (settings?.audio.openaiSttModel ?? undefined)
+      : (settings?.audio.sttModel ?? undefined);
   const sttModel =
     sttModelOverride && sttModels.some((m) => m.id === sttModelOverride) ? sttModelOverride : defaultSttModel;
   const effectiveShelfId = shelfId || defaultShelfId || shelves?.[0]?.id || "";
@@ -840,9 +1284,10 @@ export function VoiceNoteDialog({
       stopMic();
       return;
     }
+    setSttError(null);
     if (engine === "browser") {
       if (!isBrowserSpeechRecognitionSupported()) {
-        toast.error("Live browser dictation isn't supported in this browser. Switch to Gemini AI or upload an audio file.");
+        setSttError("Live browser dictation isn't supported in this browser. Switch to Gemini AI or OpenAI, or upload an audio file.");
         return;
       }
       const recognition = createBrowserSpeechRecognition();
@@ -860,9 +1305,12 @@ export function VoiceNoteDialog({
         }
         if (piece) appendTranscript(piece);
       };
-      recognition.onerror = () => {
+      recognition.onerror = (event) => {
         setRecording(false);
         recognitionRef.current = null;
+        if (event.error && event.error !== "aborted") {
+          setSttError(`Browser dictation error: ${event.error}`);
+        }
       };
       recognition.onend = () => {
         setRecording(false);
@@ -880,12 +1328,12 @@ export function VoiceNoteDialog({
     }
 
     if ((engine === "gemini" && !hasGeminiKey) || (engine === "openai" && !hasOpenAiKey)) {
-      toast.error(`Add your ${LEARN_AUDIO_ENGINE_LABELS[engine]} API key in Learn settings first.`);
+      setSttError(`Add your ${LEARN_AUDIO_ENGINE_LABELS[engine]} API key in Learn settings first.`);
       return;
     }
     const aiEngine: "gemini" | "openai" = engine === "openai" ? "openai" : "gemini";
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      toast.error("Microphone recording isn't available here. Upload an audio file instead.");
+      setSttError("Microphone recording isn't available here. Upload an audio file instead.");
       return;
     }
     try {
@@ -916,7 +1364,7 @@ export function VoiceNoteDialog({
           appendTranscript(res.data.text);
           toast.success("Audio transcribed.");
         } catch (err) {
-          toast.error(getErrorMessage(err, "We couldn't transcribe that recording."));
+          setSttError(getErrorMessage(err, "We couldn't transcribe that recording."));
         } finally {
           setTranscribing(false);
         }
@@ -924,17 +1372,18 @@ export function VoiceNoteDialog({
       setRecording(true);
       recorder.start();
     } catch {
-      toast.error("Microphone permission was denied.");
+      setSttError("Microphone permission was denied.");
     }
   };
 
   const handleAudioFileUpload = async (file: File) => {
+    setSttError(null);
     if (!hasAnySttKey) {
-      toast.error("Uploading audio files for transcription uses your Gemini or OpenAI key in Learn settings.");
+      setSttError("Uploading audio files for transcription uses your Gemini or OpenAI key in Learn settings.");
       return;
     }
     if (file.size > LEARN_STT_AUDIO_MAX_BYTES) {
-      toast.error("Audio files can be at most 20 MB.");
+      setSttError("Audio files can be at most 20 MB.");
       return;
     }
     const fileEngine: "gemini" | "openai" =
@@ -949,8 +1398,8 @@ export function VoiceNoteDialog({
       fileEngine === engine
         ? sttModel
         : fileEngine === "openai"
-          ? (settings?.audio.openaiSttModel ?? "gpt-4o-mini-transcribe")
-          : (settings?.audio.sttModel ?? "gemini-3.5-transcribe");
+          ? (settings?.audio.openaiSttModel ?? undefined)
+          : (settings?.audio.sttModel ?? undefined);
 
     setTranscribing(true);
     try {
@@ -967,7 +1416,7 @@ export function VoiceNoteDialog({
       }
       toast.success("Audio transcribed into note draft.");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't transcribe that audio file."));
+      setSttError(getErrorMessage(err, "We couldn't transcribe that audio file."));
     } finally {
       setTranscribing(false);
     }
@@ -975,9 +1424,10 @@ export function VoiceNoteDialog({
 
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSttError(null);
     const parsed = voiceNoteFormSchema.safeParse({ title, language, transcript });
     if (!parsed.success) {
-      toast.error(parsed.error.issues[0]?.message ?? "Please check your voice note fields.");
+      setSttError(parsed.error.issues[0]?.message ?? "Please check your voice note fields.");
       return;
     }
     const cleanTitle = parsed.data.title || "Voice note";
@@ -993,7 +1443,7 @@ export function VoiceNoteDialog({
         onCreated(res.data.document.id);
       } else {
         if (!effectiveShelfId) {
-          toast.error("Create a shelf first.");
+          setSttError("Create a shelf first.");
           return;
         }
         const res = await createNote.mutateAsync({ shelfId: effectiveShelfId, title: cleanTitle, html });
@@ -1004,7 +1454,7 @@ export function VoiceNoteDialog({
         onCreated(res.data.document.id);
       }
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't save that voice note."));
+      setSttError(getErrorMessage(err, "We couldn't save that voice note."));
     }
   };
 
@@ -1050,7 +1500,7 @@ export function VoiceNoteDialog({
             </Select>
 
             {(engine === "gemini" || engine === "openai") && sttModels.length > 0 && (
-              <Select value={sttModel} onValueChange={setSttModelOverride}>
+              <Select value={sttModel ?? ""} onValueChange={setSttModelOverride}>
                 <SelectTrigger
                   className="h-8 w-auto gap-1 text-xs font-semibold"
                   aria-label={engine === "openai" ? "OpenAI STT model" : "Gemini STT model"}
@@ -1120,6 +1570,24 @@ export function VoiceNoteDialog({
               />
             </div>
           </div>
+
+          {sttError && (
+            <div
+              role="alert"
+              data-testid="voice-note-error"
+              className="flex items-start justify-between gap-2 border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <p className="min-w-0 whitespace-pre-wrap break-words">{sttError}</p>
+              <button
+                type="button"
+                onClick={() => setSttError(null)}
+                aria-label="Dismiss transcription error"
+                className="shrink-0 opacity-75 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
 
           {!hasAnySttKey && (
             <p className="text-xs text-muted-foreground">

@@ -9,7 +9,6 @@
 // built-in test AI (learn.ai.testai.ts) answers instead, with no network.
 import { LEARN_AI_TEST_MODE } from "../../config/env.ts";
 import { checkClaudeKey, explainClaudeError, generateClaudeJson, streamClaudeAnswer } from "./claude/claude.client.ts";
-import { CLAUDE_DEFAULT_MODEL, CLAUDE_MODELS } from "./claude/claude.models.ts";
 import {
   checkGeminiKey,
   explainGeminiError,
@@ -18,16 +17,7 @@ import {
   synthesizeGeminiSpeech,
   transcribeGeminiAudio,
 } from "./gemini/gemini.client.ts";
-import {
-  GEMINI_DEFAULT_MODEL,
-  GEMINI_DEFAULT_STT_MODEL,
-  GEMINI_DEFAULT_TTS_MODEL,
-  GEMINI_DEFAULT_TTS_VOICE,
-  GEMINI_MODELS,
-  GEMINI_STT_MODELS,
-  GEMINI_TTS_MODELS,
-  GEMINI_TTS_VOICES,
-} from "./gemini/gemini.models.ts";
+import { GEMINI_DEFAULT_TTS_VOICE, GEMINI_TTS_VOICES } from "./gemini/gemini.models.ts";
 import {
   checkOpenAiKey,
   explainOpenAiError,
@@ -36,16 +26,7 @@ import {
   synthesizeOpenAiSpeech,
   transcribeOpenAiAudio,
 } from "./openai/openai.client.ts";
-import {
-  OPENAI_DEFAULT_MODEL,
-  OPENAI_DEFAULT_STT_MODEL,
-  OPENAI_DEFAULT_TTS_MODEL,
-  OPENAI_DEFAULT_TTS_VOICE,
-  OPENAI_MODELS,
-  OPENAI_STT_MODELS,
-  OPENAI_TTS_MODELS,
-  OPENAI_TTS_VOICES,
-} from "./openai/openai.models.ts";
+import { OPENAI_DEFAULT_TTS_VOICE, OPENAI_TTS_VOICES } from "./openai/openai.models.ts";
 import {
   checkTestKey,
   explainTestError,
@@ -57,7 +38,6 @@ import {
 import { LEARN_AI_SYSTEM_PROMPT } from "./learn.ai.prompt.ts";
 import type {
   LearnAiHistoryMessage,
-  LearnAiModelOption,
   LearnAiProvider,
   LearnAiSyncedModels,
   LearnAudioVoiceOption,
@@ -83,26 +63,6 @@ export type AiStreamInput = {
   image: AiImage | null;
   signal: AbortSignal;
   onText: (text: string) => void;
-};
-
-export const aiModelOptions = (provider: LearnAiProvider): LearnAiModelOption[] => {
-  if (provider === "gemini") {
-    return GEMINI_MODELS.map((model) => ({ id: model.id, label: model.label, isDefault: model.id === GEMINI_DEFAULT_MODEL }));
-  }
-  if (provider === "openai") {
-    return OPENAI_MODELS.map((model) => ({ id: model.id, label: model.label, isDefault: model.id === OPENAI_DEFAULT_MODEL }));
-  }
-  return CLAUDE_MODELS.map((model) => ({ id: model.id, label: model.label, isDefault: model.id === CLAUDE_DEFAULT_MODEL }));
-};
-
-export const aiDefaultModel = (provider: LearnAiProvider): string => {
-  if (provider === "gemini") {
-    return GEMINI_DEFAULT_MODEL;
-  }
-  if (provider === "openai") {
-    return OPENAI_DEFAULT_MODEL;
-  }
-  return CLAUDE_DEFAULT_MODEL;
 };
 
 export const checkAiKey = async (
@@ -181,9 +141,6 @@ export const generateAiJson = async (input: AiJsonInput): Promise<AiJsonResult> 
 // ===========================================================================
 // Phase 6: Audio (Gemini & OpenAI TTS/STT; Claude has no voice API)
 // ===========================================================================
-export const geminiTtsModelOptions = (): LearnAiModelOption[] =>
-  GEMINI_TTS_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === GEMINI_DEFAULT_TTS_MODEL }));
-
 export const geminiTtsVoiceOptions = (): LearnAudioVoiceOption[] =>
   GEMINI_TTS_VOICES.map((v) => ({
     id: v.id,
@@ -192,16 +149,8 @@ export const geminiTtsVoiceOptions = (): LearnAudioVoiceOption[] =>
     isDefault: v.id === GEMINI_DEFAULT_TTS_VOICE,
   }));
 
-export const geminiSttModelOptions = (): LearnAiModelOption[] =>
-  GEMINI_STT_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === GEMINI_DEFAULT_STT_MODEL }));
-
-export const geminiDefaultTtsModel = (): string => GEMINI_DEFAULT_TTS_MODEL;
 export const geminiDefaultTtsVoice = (): string => GEMINI_DEFAULT_TTS_VOICE;
-export const geminiDefaultSttModel = (): string => GEMINI_DEFAULT_STT_MODEL;
 export const isGeminiTtsVoice = (voice: string): boolean => GEMINI_TTS_VOICES.some((v) => v.id === voice);
-
-export const openaiTtsModelOptions = (): LearnAiModelOption[] =>
-  OPENAI_TTS_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === OPENAI_DEFAULT_TTS_MODEL }));
 
 export const openaiTtsVoiceOptions = (): LearnAudioVoiceOption[] =>
   OPENAI_TTS_VOICES.map((v) => ({
@@ -211,12 +160,7 @@ export const openaiTtsVoiceOptions = (): LearnAudioVoiceOption[] =>
     isDefault: v.id === OPENAI_DEFAULT_TTS_VOICE,
   }));
 
-export const openaiSttModelOptions = (): LearnAiModelOption[] =>
-  OPENAI_STT_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === OPENAI_DEFAULT_STT_MODEL }));
-
-export const openaiDefaultTtsModel = (): string => OPENAI_DEFAULT_TTS_MODEL;
 export const openaiDefaultTtsVoice = (): string => OPENAI_DEFAULT_TTS_VOICE;
-export const openaiDefaultSttModel = (): string => OPENAI_DEFAULT_STT_MODEL;
 export const isOpenAiTtsVoice = (voice: string): boolean => OPENAI_TTS_VOICES.some((v) => v.id === voice);
 
 export const synthesizeSpeech = async (input: {

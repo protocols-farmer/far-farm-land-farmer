@@ -40,6 +40,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
+import { LearnInlineError } from "./LearnInlineError";
 import { ModelPicker } from "./ModelPicker";
 
 const PROVIDERS: LearnAiProvider[] = ["gemini", "claude", "openai"];
@@ -141,21 +142,24 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
   };
 
   const refresh = async () => {
+    setProblem(null);
     try {
       await refreshModels.mutateAsync(provider);
       toast.success(`${name} models refreshed.`);
     } catch (error) {
-      toast.error(getErrorMessage(error, `We couldn't refresh ${name} models.`));
+      setProblem(getErrorMessage(error, `We couldn't refresh ${name} models.`));
     }
   };
 
   const remove = async () => {
+    setProblem(null);
     try {
       await removeKey.mutateAsync(provider);
       toast.success(`${name} key removed.`);
       setConfirming(false);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't remove your key."));
+      setConfirming(false);
+      setProblem(getErrorMessage(error, "We couldn't remove your key."));
     }
   };
 
@@ -203,6 +207,15 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
           </div>
         )}
       </div>
+
+      {!showForm && problem && (
+        <p
+          className="border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          role="alert"
+        >
+          {problem}
+        </p>
+      )}
 
       {showForm && (
         <form onSubmit={submit} className="space-y-2">
@@ -266,7 +279,10 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
             </div>
           </div>
           {problem && (
-            <p className="text-sm text-destructive" role="alert">
+            <p
+              className="border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              role="alert"
+            >
               {problem}
             </p>
           )}
@@ -301,6 +317,7 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
 
 function DefaultsCard({ settings }: { settings: LearnAiSettings }) {
   const update = useUpdateAiSettings();
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const change = async (input: {
     provider?: LearnAiProvider;
@@ -308,11 +325,12 @@ function DefaultsCard({ settings }: { settings: LearnAiSettings }) {
     claudeModel?: string;
     openaiModel?: string;
   }) => {
+    setSaveError(null);
     try {
       await update.mutateAsync(input);
       toast.success("Saved.");
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't save that."));
+      setSaveError(getErrorMessage(error, "We couldn't save that."));
     }
   };
 
@@ -325,6 +343,7 @@ function DefaultsCard({ settings }: { settings: LearnAiSettings }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 border p-3">
+        <LearnInlineError message={saveError} onDismiss={() => setSaveError(null)} />
         <div className="space-y-2 border bg-background/50 p-4 shadow-sm">
           <p className="text-sm font-bold" id="default-ai-label">
             Default AI
@@ -352,10 +371,12 @@ function DefaultsCard({ settings }: { settings: LearnAiSettings }) {
               );
             })}
           </div>
-          {settings.provider === null && <p className="text-xs text-muted-foreground">Add a key above to pick an AI.</p>}
+          {settings.provider === null && (
+            <p className="text-xs text-muted-foreground">Add a key above to pick an AI.</p>
+          )}
         </div>
 
-        {PROVIDERS.map((provider) => {
+        {PROVIDERS.filter((provider) => settings.providers[provider].hasKey).map((provider) => {
           const info = settings.providers[provider];
           const name = LEARN_AI_PROVIDER_LABELS[provider];
           return (
@@ -363,21 +384,25 @@ function DefaultsCard({ settings }: { settings: LearnAiSettings }) {
               <div className="space-y-0.5">
                 <p className="text-sm font-bold">Default {name} model</p>
                 <p className="text-xs text-muted-foreground">
-                  The one marked Default is the cheap, reliable choice. Search across {info.models.length} models.
+                  {info.models.length > 0
+                    ? `The one marked Default is the cheap, reliable choice. Search across ${info.models.length} synced models.`
+                    : `No ${name} chat models synced yet. Click Refresh models above.`}
                 </p>
               </div>
-              <ModelPicker
-                value={info.model}
-                options={info.models}
-                onValueChange={(model) => {
-                  if (provider === "gemini") void change({ geminiModel: model });
-                  else if (provider === "claude") void change({ claudeModel: model });
-                  else void change({ openaiModel: model });
-                }}
-                ariaLabel={`Default ${name} model`}
-                disabled={update.isPending}
-                className="w-full text-sm sm:w-64"
-              />
+              {info.models.length > 0 && (
+                <ModelPicker
+                  value={info.model ?? undefined}
+                  options={info.models}
+                  onValueChange={(model) => {
+                    if (provider === "gemini") void change({ geminiModel: model });
+                    else if (provider === "claude") void change({ claudeModel: model });
+                    else void change({ openaiModel: model });
+                  }}
+                  ariaLabel={`Default ${name} model`}
+                  disabled={update.isPending}
+                  className="w-full text-sm sm:w-64"
+                />
+              )}
             </div>
           );
         })}
@@ -392,6 +417,7 @@ const AUDIO_ENGINES: LearnAudioEngine[] = ["browser", "gemini", "openai"];
 
 function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
   const update = useUpdateAiSettings();
+  const [audioError, setAudioError] = useState<string | null>(null);
   const hasGeminiKey = settings.providers.gemini.hasKey;
   const hasOpenAiKey = settings.providers.openai.hasKey;
   const audio = settings.audio;
@@ -406,11 +432,12 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
     sttModel?: string;
     openaiSttModel?: string;
   }) => {
+    setAudioError(null);
     try {
       await update.mutateAsync(input);
       toast.success("Audio settings saved.");
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't save your audio settings."));
+      setAudioError(getErrorMessage(error, "We couldn't save your audio settings."));
     }
   };
 
@@ -424,16 +451,21 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 border p-3">
+        <LearnInlineError message={audioError} onDismiss={() => setAudioError(null)} />
         {/* Text-to-Speech engine */}
         <div className="space-y-3 border bg-background/50 p-4 shadow-sm">
-          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+          <div className="space-y-2.5">
             <div className="space-y-0.5">
               <p className="text-sm font-bold" id="tts-engine-label">
                 Read aloud (Text-to-Speech)
               </p>
               <p className="text-xs text-muted-foreground">Used when listening to documents and AI tutor answers.</p>
             </div>
-            <div className="inline-flex flex-wrap border bg-background p-0.5" role="radiogroup" aria-labelledby="tts-engine-label">
+            <div
+              className="inline-flex max-w-full flex-nowrap overflow-x-auto border bg-background p-0.5"
+              role="radiogroup"
+              aria-labelledby="tts-engine-label"
+            >
               {AUDIO_ENGINES.map((engine) => {
                 const active = audio.ttsEngine === engine;
                 const disabled =
@@ -454,7 +486,7 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
                     onClick={() => !active && void change({ ttsEngine: engine })}
                     title={disabled ? disabledTitle : undefined}
                     className={cn(
-                      "px-3 py-1.5 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                      "whitespace-nowrap px-3 py-1.5 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                       active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
                     )}
                   >
@@ -465,90 +497,106 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">Gemini TTS model</Label>
-              <ModelPicker
-                value={audio.ttsModel}
-                options={audio.ttsModels}
-                onValueChange={(ttsModel) => void change({ ttsModel })}
-                ariaLabel="Gemini TTS model"
-                disabled={update.isPending}
-                align="start"
-                className="w-full"
-              />
-            </div>
+          {hasGeminiKey && (
+            <div className="grid grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Gemini TTS model</Label>
+                {audio.ttsModels.length > 0 ? (
+                  <ModelPicker
+                    value={audio.ttsModel ?? undefined}
+                    options={audio.ttsModels}
+                    onValueChange={(ttsModel) => void change({ ttsModel })}
+                    ariaLabel="Gemini TTS model"
+                    disabled={update.isPending}
+                    align="start"
+                    className="w-full"
+                  />
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    No Gemini TTS models synced yet. Click Refresh models above.
+                  </p>
+                )}
+              </div>
 
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">Gemini voice</Label>
-              <Select
-                value={audio.ttsVoice}
-                onValueChange={(ttsVoice) => void change({ ttsVoice })}
-                disabled={update.isPending}
-              >
-                <SelectTrigger className="h-9 text-xs" aria-label="Gemini voice">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {audio.ttsVoices.map((v) => (
-                    <SelectItem key={v.id} value={v.id} className="text-xs">
-                      {v.label} · {v.description}
-                      {v.isDefault && (
-                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
-                          Default
-                        </span>
-                      )}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Gemini voice</Label>
+                <Select
+                  value={audio.ttsVoice}
+                  onValueChange={(ttsVoice) => void change({ ttsVoice })}
+                  disabled={update.isPending}
+                >
+                  <SelectTrigger className="h-9 text-xs" aria-label="Gemini voice">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {audio.ttsVoices.map((v) => (
+                      <SelectItem key={v.id} value={v.id} className="text-xs">
+                        {v.label} · {v.description}
+                        {v.isDefault && (
+                          <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
+                            Default
+                          </span>
+                        )}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
-          </div>
+          )}
 
-          <div className="grid grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">OpenAI TTS model</Label>
-              <ModelPicker
-                value={audio.openaiTtsModel}
-                options={audio.openaiTtsModels}
-                onValueChange={(openaiTtsModel) => void change({ openaiTtsModel })}
-                ariaLabel="OpenAI TTS model"
-                disabled={update.isPending}
-                align="start"
-                className="w-full"
-              />
-            </div>
+          {hasOpenAiKey && (
+            <div className="grid grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">OpenAI TTS model</Label>
+                {audio.openaiTtsModels.length > 0 ? (
+                  <ModelPicker
+                    value={audio.openaiTtsModel ?? undefined}
+                    options={audio.openaiTtsModels}
+                    onValueChange={(openaiTtsModel) => void change({ openaiTtsModel })}
+                    ariaLabel="OpenAI TTS model"
+                    disabled={update.isPending}
+                    align="start"
+                    className="w-full"
+                  />
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    No OpenAI TTS models synced yet. Click Refresh models above.
+                  </p>
+                )}
+              </div>
 
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">OpenAI voice</Label>
-              <Select
-                value={audio.openaiTtsVoice}
-                onValueChange={(openaiTtsVoice) => void change({ openaiTtsVoice })}
-                disabled={update.isPending}
-              >
-                <SelectTrigger className="h-9 text-xs" aria-label="OpenAI voice">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {audio.openaiTtsVoices.map((v) => (
-                    <SelectItem key={v.id} value={v.id} className="text-xs">
-                      {v.label} · {v.description}
-                      {v.isDefault && (
-                        <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
-                          Default
-                        </span>
-                      )}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">OpenAI voice</Label>
+                <Select
+                  value={audio.openaiTtsVoice}
+                  onValueChange={(openaiTtsVoice) => void change({ openaiTtsVoice })}
+                  disabled={update.isPending}
+                >
+                  <SelectTrigger className="h-9 text-xs" aria-label="OpenAI voice">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {audio.openaiTtsVoices.map((v) => (
+                      <SelectItem key={v.id} value={v.id} className="text-xs">
+                        {v.label} · {v.description}
+                        {v.isDefault && (
+                          <span className="ml-1.5 bg-primary/15 px-1 py-px text-[11px] font-semibold text-primary">
+                            Default
+                          </span>
+                        )}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Speech-to-Text engine */}
         <div className="space-y-3 border bg-background/50 p-4 shadow-sm">
-          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+          <div className="space-y-2.5">
             <div className="space-y-0.5">
               <p className="text-sm font-bold" id="stt-engine-label">
                 Voice notes &amp; dictation (Speech-to-Text)
@@ -557,7 +605,11 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
                 Browser dictation works live in Chrome/Edge; Gemini and OpenAI work in every browser and transcribe audio files.
               </p>
             </div>
-            <div className="inline-flex flex-wrap border bg-background p-0.5" role="radiogroup" aria-labelledby="stt-engine-label">
+            <div
+              className="inline-flex max-w-full flex-nowrap overflow-x-auto border bg-background p-0.5"
+              role="radiogroup"
+              aria-labelledby="stt-engine-label"
+            >
               {AUDIO_ENGINES.map((engine) => {
                 const active = audio.sttEngine === engine;
                 const disabled =
@@ -578,7 +630,7 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
                     onClick={() => !active && void change({ sttEngine: engine })}
                     title={disabled ? disabledTitle : undefined}
                     className={cn(
-                      "px-3 py-1.5 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                      "whitespace-nowrap px-3 py-1.5 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                       active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
                     )}
                   >
@@ -589,33 +641,51 @@ function AudioSettingsCard({ settings }: { settings: LearnAiSettings }) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">Gemini transcription model</Label>
-              <ModelPicker
-                value={audio.sttModel}
-                options={audio.sttModels}
-                onValueChange={(sttModel) => void change({ sttModel })}
-                ariaLabel="Gemini transcription model"
-                disabled={update.isPending}
-                align="start"
-                className="w-full"
-              />
-            </div>
+          {(hasGeminiKey || hasOpenAiKey) && (
+            <div className="grid grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-2">
+              {hasGeminiKey && (
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">Gemini transcription model</Label>
+                  {audio.sttModels.length > 0 ? (
+                    <ModelPicker
+                      value={audio.sttModel ?? undefined}
+                      options={audio.sttModels}
+                      onValueChange={(sttModel) => void change({ sttModel })}
+                      ariaLabel="Gemini transcription model"
+                      disabled={update.isPending}
+                      align="start"
+                      className="w-full"
+                    />
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      No Gemini transcription models synced yet. Click Refresh models above.
+                    </p>
+                  )}
+                </div>
+              )}
 
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">OpenAI transcription model</Label>
-              <ModelPicker
-                value={audio.openaiSttModel}
-                options={audio.openaiSttModels}
-                onValueChange={(openaiSttModel) => void change({ openaiSttModel })}
-                ariaLabel="OpenAI transcription model"
-                disabled={update.isPending}
-                align="start"
-                className="w-full"
-              />
+              {hasOpenAiKey && (
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold">OpenAI transcription model</Label>
+                  {audio.openaiSttModels.length > 0 ? (
+                    <ModelPicker
+                      value={audio.openaiSttModel ?? undefined}
+                      options={audio.openaiSttModels}
+                      onValueChange={(openaiSttModel) => void change({ openaiSttModel })}
+                      ariaLabel="OpenAI transcription model"
+                      disabled={update.isPending}
+                      align="start"
+                      className="w-full"
+                    />
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      No OpenAI transcription models synced yet. Click Refresh models above.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
-          </div>
+          )}
         </div>
       </CardContent>
     </Card>

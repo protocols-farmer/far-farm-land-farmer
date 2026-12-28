@@ -4,6 +4,7 @@
 // or send a join request if the owner requires approval.
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
@@ -15,11 +16,13 @@ import { useClassJoinPreview, useJoinClassByToken } from "@/lib/features/learn/l
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { LearnInlineError } from "./LearnInlineError";
 
 export default function ClassJoinView({ token }: { token: string }) {
   const router = useRouter();
   const { data, isLoading, isError, error } = useClassJoinPreview(token);
   const joinClass = useJoinClassByToken();
+  const [joinError, setJoinError] = useState<string | null>(null);
 
   if (isLoading) {
     return (
@@ -48,6 +51,7 @@ export default function ClassJoinView({ token }: { token: string }) {
   const preview = data.data.preview;
 
   const handleJoin = async () => {
+    setJoinError(null);
     try {
       const res = await joinClass.mutateAsync(token);
       if (res.data.status === "joined" || res.data.status === "already_member") {
@@ -59,7 +63,7 @@ export default function ClassJoinView({ token }: { token: string }) {
         toast.success("Join request sent. The class owner will review it.");
       }
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't join that class."));
+      setJoinError(getErrorMessage(err, "We couldn't join that class."));
     }
   };
 
@@ -124,6 +128,7 @@ export default function ClassJoinView({ token }: { token: string }) {
                 The owner approves new members before they enter the class and its chat.
               </p>
             )}
+            <LearnInlineError message={joinError} onDismiss={() => setJoinError(null)} />
             <Button onClick={() => void handleJoin()} disabled={joinClass.isPending} className="w-full font-bold">
               {joinClass.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {preview.requiresApproval && preview.pendingStatus !== "invite" ? "Request to join" : "Join class"}

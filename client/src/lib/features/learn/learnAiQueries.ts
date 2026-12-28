@@ -164,6 +164,8 @@ export const useDeleteAiChat = () => {
 export interface AiQuestion {
   text: string;
   pageNumber?: number;
+  pageFrom?: number;
+  pageTo?: number;
   selection?: string;
   image?: Blob;
 }
@@ -222,13 +224,15 @@ export const useAiAsk = (chatId: string | null) => {
           id: "pending",
           role: "user",
           content: question.text,
-          pageNumber: question.pageNumber ?? null,
+          pageNumber: question.pageFrom ?? question.pageNumber ?? null,
+          pageTo: question.pageTo !== undefined && question.pageTo !== question.pageFrom ? question.pageTo : null,
           selection: question.selection ?? null,
           hadImage: question.image !== undefined,
           sources: [],
           provider: null,
           model: null,
           status: "complete",
+          errorMessage: null,
           createdAt: new Date().toISOString(),
         },
         answer: "",
@@ -237,7 +241,12 @@ export const useAiAsk = (chatId: string | null) => {
       const post = () => {
         const form = new FormData();
         form.append("text", question.text);
-        if (question.pageNumber !== undefined) form.append("pageNumber", String(question.pageNumber));
+        if (question.pageFrom !== undefined && question.pageTo !== undefined) {
+          form.append("pageFrom", String(question.pageFrom));
+          form.append("pageTo", String(question.pageTo));
+        } else if (question.pageNumber !== undefined) {
+          form.append("pageNumber", String(question.pageNumber));
+        }
         if (question.selection) form.append("selection", question.selection);
         if (question.image) form.append("image", question.image, "screen.png");
         return fetch(`${API_URL}/learn/ai/chats/${id(chatId)}/messages`, {
@@ -286,10 +295,29 @@ export const useAiAsk = (chatId: string | null) => {
             } else if (event === "done") {
               appendMessages(queryClient, chatId, [savedQuestion!, data.message as LearnAiMessage]);
             } else if (event === "error") {
-              const messages = [savedQuestion!];
-              if (data.answer) messages.push(data.answer as LearnAiMessage);
+              const messages: LearnAiMessage[] = [];
+              if (savedQuestion) messages.push(savedQuestion);
+              if (data.answer) {
+                messages.push(data.answer as LearnAiMessage);
+              } else {
+                messages.push({
+                  id: `failed-${Date.now()}`,
+                  role: "assistant",
+                  content: "",
+                  pageNumber: null,
+                  pageTo: null,
+                  selection: null,
+                  hadImage: false,
+                  sources: [],
+                  provider: null,
+                  model: null,
+                  status: "failed",
+                  errorMessage: typeof data.message === "string" && data.message ? data.message : "The AI couldn't answer this question.",
+                  createdAt: new Date().toISOString(),
+                });
+              }
               appendMessages(queryClient, chatId, messages);
-              throw new ApiError(502, { code: data.code, message: data.message });
+              return;
             }
           }
         }

@@ -29,6 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { FlourishOrnate } from "@/components/shared/flourishes";
 import { ClassFormDialog } from "./ClassDialogs";
+import { LearnInlineError } from "./LearnInlineError";
 
 type ClassesTab = "owned" | "joined" | "invites";
 
@@ -121,6 +122,7 @@ export default function LearnClasses() {
   const router = useRouter();
   const [createOpen, setCreateOpen] = useState(false);
   const [actingInviteId, setActingInviteId] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [chosenTab, setChosenTab] = useState<ClassesTab | null>(null);
 
   const { data: classesData, isLoading: classesLoading, isError, refetch } = useClasses();
@@ -144,25 +146,27 @@ export default function LearnClasses() {
         : "owned");
 
   const handleAccept = async (inviteId: string) => {
+    setInviteError(null);
     setActingInviteId(inviteId);
     try {
       const res = await acceptInvite.mutateAsync(inviteId);
       toast.success(`You joined ${res.data.class.name}.`);
       router.push(`/learn/classes/${res.data.class.id}`);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't accept that invite."));
+      setInviteError(getErrorMessage(error, "We couldn't accept that invite."));
     } finally {
       setActingInviteId(null);
     }
   };
 
   const handleDecline = async (inviteId: string) => {
+    setInviteError(null);
     setActingInviteId(inviteId);
     try {
       await declineInvite.mutateAsync(inviteId);
       toast.success("Invite declined.");
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't decline that invite."));
+      setInviteError(getErrorMessage(error, "We couldn't decline that invite."));
     } finally {
       setActingInviteId(null);
     }
@@ -320,6 +324,7 @@ export default function LearnClasses() {
         {/* INVITES & REQUESTS TAB */}
         {activeTab === "invites" && (
           <div className="space-y-6">
+            <LearnInlineError message={inviteError} onDismiss={() => setInviteError(null)} />
             {pendingCount === 0 ? (
               <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/15 p-8 text-left">
                 <h3 className="text-lg font-bold">No pending invites</h3>

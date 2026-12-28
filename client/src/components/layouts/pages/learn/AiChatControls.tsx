@@ -46,6 +46,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
+import { LearnInlineError } from "./LearnInlineError";
 import { ModelPicker } from "./ModelPicker";
 
 // ---------------------------------------------------------------- a chat's model
@@ -53,10 +54,19 @@ import { ModelPicker } from "./ModelPicker";
 const PROVIDERS: LearnAiProvider[] = ["gemini", "claude", "openai"];
 
 /** The model a chat answers with; changing it changes only this chat. */
-export function AiModelPicker({ chat, className }: { chat: LearnAiChat; className?: string }) {
+export function AiModelPicker({
+  chat,
+  className,
+  onError,
+}: {
+  chat: LearnAiChat;
+  className?: string;
+  onError?: (message: string | null) => void;
+}) {
   const { data } = useAiSettings();
   const settings = data?.data.settings;
   const update = useUpdateAiChat();
+  const [localError, setLocalError] = useState<string | null>(null);
   if (!settings) return null;
   const withKeys = PROVIDERS.filter((provider) => settings.providers[provider].hasKey);
   if (withKeys.length === 0) return null;
@@ -70,16 +80,22 @@ export function AiModelPicker({ chat, className }: { chat: LearnAiChat; classNam
       chat.provider === provider && chat.model && info.models.some((option) => option.id === chat.model)
         ? chat.model
         : info.model;
-    value = `${provider}:${model}`;
+    if (model) {
+      value = `${provider}:${model}`;
+    }
   }
 
   const pick = async (next: string) => {
     if (next === value) return;
+    onError?.(null);
+    setLocalError(null);
     const [nextProvider, ...rest] = next.split(":");
     try {
       await update.mutateAsync({ chatId: chat.id, provider: nextProvider as LearnAiProvider, model: rest.join(":") });
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't switch the model."));
+      const msg = getErrorMessage(error, "We couldn't switch the model.");
+      if (onError) onError(msg);
+      else setLocalError(msg);
     }
   };
 
@@ -91,15 +107,18 @@ export function AiModelPicker({ chat, className }: { chat: LearnAiChat; classNam
   }));
 
   return (
-    <ModelPicker
-      value={value}
-      groups={groups}
-      onValueChange={(next) => void pick(next)}
-      placeholder="Pick a model"
-      ariaLabel="Model"
-      disabled={update.isPending}
-      className={cn("h-8 w-auto max-w-[11rem] gap-1 text-xs font-semibold", className)}
-    />
+    <div className="inline-flex flex-col items-end gap-1">
+      <ModelPicker
+        value={value}
+        groups={groups}
+        onValueChange={(next) => void pick(next)}
+        placeholder="Pick a model"
+        ariaLabel="Model"
+        disabled={update.isPending}
+        className={cn("h-8 w-auto max-w-[11rem] gap-1 text-xs font-semibold", className)}
+      />
+      {!onError && <LearnInlineError message={localError} onDismiss={() => setLocalError(null)} />}
+    </div>
   );
 }
 
@@ -133,18 +152,32 @@ export function AiNeedsKey({ compact = false }: { compact?: boolean }) {
 
 // ---------------------------------------------------------------- a chat's options
 
-export function AiChatMenu({ chat, onDeleted }: { chat: LearnAiChat; onDeleted: () => void }) {
+export function AiChatMenu({
+  chat,
+  onDeleted,
+  onError,
+}: {
+  chat: LearnAiChat;
+  onDeleted: () => void;
+  onError?: (message: string | null) => void;
+}) {
   const [dialog, setDialog] = useState<"rename" | "documents" | "delete" | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteChat = useDeleteAiChat();
 
   const remove = async () => {
+    setDeleteError(null);
+    onError?.(null);
     try {
       await deleteChat.mutateAsync(chat.id);
       toast.success("Chat deleted.");
       setDialog(null);
       onDeleted();
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't delete the chat."));
+      const msg = getErrorMessage(error, "We couldn't delete the chat.");
+      setDialog(null);
+      if (onError) onError(msg);
+      else setDeleteError(msg);
     }
   };
 
@@ -178,6 +211,9 @@ export function AiChatMenu({ chat, onDeleted }: { chat: LearnAiChat; onDeleted: 
         </DropdownMenuContent>
       </DropdownMenu>
 
+      {!onError && deleteError && (
+        <LearnInlineError message={deleteError} onDismiss={() => setDeleteError(null)} />
+      )}
       {dialog === "rename" && <RenameChatDialog chat={chat} onClose={() => setDialog(null)} />}
       {dialog === "documents" && <ContextDocumentsDialog chat={chat} onClose={() => setDialog(null)} />}
       <ConfirmDeleteDialog
@@ -195,6 +231,7 @@ export function AiChatMenu({ chat, onDeleted }: { chat: LearnAiChat; onDeleted: 
 
 function RenameChatDialog({ chat, onClose }: { chat: LearnAiChat; onClose: () => void }) {
   const update = useUpdateAiChat();
+  const [formError, setFormError] = useState<string | null>(null);
   const form = useForm<AiChatTitleFormValues>({
     resolver: zodResolver(aiChatTitleSchema) as Resolver<AiChatTitleFormValues>,
     values: { title: chat.title },
@@ -202,12 +239,13 @@ function RenameChatDialog({ chat, onClose }: { chat: LearnAiChat; onClose: () =>
   const titleVal = useWatch({ control: form.control, name: "title" }) ?? "";
 
   const onSubmit = async (values: AiChatTitleFormValues) => {
+    setFormError(null);
     try {
       await update.mutateAsync({ chatId: chat.id, title: values.title });
       toast.success("Chat renamed.");
       onClose();
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't rename the chat."));
+      setFormError(getErrorMessage(error, "We couldn't rename the chat."));
     }
   };
 
@@ -220,6 +258,7 @@ function RenameChatDialog({ chat, onClose }: { chat: LearnAiChat; onClose: () =>
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <LearnInlineError message={formError} onDismiss={() => setFormError(null)} />
             <FormField
               control={form.control}
               name="title"
@@ -260,6 +299,7 @@ function RenameChatDialog({ chat, onClose }: { chat: LearnAiChat; onClose: () =>
 function ContextDocumentsDialog({ chat, onClose }: { chat: LearnAiChat; onClose: () => void }) {
   const update = useUpdateAiChat();
   const [search, setSearch] = useState("");
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string[]>(chat.contextDocuments.map((document) => document.id));
   const { data, isLoading } = useDocuments(null, "");
   const all = (data?.data.documents ?? []).filter((document) => document.id !== chat.documentId);
@@ -274,12 +314,13 @@ function ContextDocumentsDialog({ chat, onClose }: { chat: LearnAiChat; onClose:
   };
 
   const save = async () => {
+    setSaveError(null);
     try {
       await update.mutateAsync({ chatId: chat.id, contextDocumentIds: chosen });
       toast.success(chosen.length === 0 ? "The chat reads no other documents." : "Documents saved.");
       onClose();
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't save the documents."));
+      setSaveError(getErrorMessage(error, "We couldn't save the documents."));
     }
   };
 
@@ -294,6 +335,7 @@ function ContextDocumentsDialog({ chat, onClose }: { chat: LearnAiChat; onClose:
               : `Pick up to ${LEARN_AI_CONTEXT_DOCUMENTS_MAX} documents. The AI reads the pages that match each question.`}
           </DialogDescription>
         </DialogHeader>
+        <LearnInlineError message={saveError} onDismiss={() => setSaveError(null)} />
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input

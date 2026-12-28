@@ -4,6 +4,7 @@ import {
   LEARN_AI_CHAT_TITLE_MAX_LENGTH,
   LEARN_AI_CONTEXT_DOCUMENTS_MAX,
   LEARN_AI_KEY_MAX_LENGTH,
+  LEARN_AI_MAX_PAGE_RANGE,
   LEARN_AI_PROVIDERS,
   LEARN_AI_QUESTION_MAX_LENGTH,
   LEARN_AI_SELECTION_MAX_LENGTH,
@@ -354,33 +355,65 @@ export const updateAiChatSchema = z
   });
 
 // POST /learn/ai/chats/:chatId/messages (multipart text fields; the picture is a file).
-export const aiMessageFieldsSchema = z.strictObject({
-  text: z
-    .string({ error: "Please write a question." })
-    .transform((value) => value.trim())
-    .pipe(
-      z
-        .string()
-        .min(1, { error: "Please write a question." })
-        .max(LEARN_AI_QUESTION_MAX_LENGTH, {
-          error: `A question can be at most ${LEARN_AI_QUESTION_MAX_LENGTH} characters.`,
+export const aiMessageFieldsSchema = z
+  .strictObject({
+    text: z
+      .string({ error: "Please write a question." })
+      .transform((value) => value.trim())
+      .pipe(
+        z
+          .string()
+          .min(1, { error: "Please write a question." })
+          .max(LEARN_AI_QUESTION_MAX_LENGTH, {
+            error: `A question can be at most ${LEARN_AI_QUESTION_MAX_LENGTH} characters.`,
+          }),
+      ),
+    pageNumber: z.coerce
+      .number({ error: "That page doesn't exist." })
+      .int({ error: "That page doesn't exist." })
+      .min(1, { error: "That page doesn't exist." })
+      .optional(),
+    pageFrom: z.coerce
+      .number({ error: "Start page must be a valid page number." })
+      .int({ error: "Start page must be a whole number." })
+      .min(1, { error: "Start page must be at least 1." })
+      .optional(),
+    pageTo: z.coerce
+      .number({ error: "End page must be a valid page number." })
+      .int({ error: "End page must be a whole number." })
+      .min(1, { error: "End page must be at least 1." })
+      .optional(),
+    selection: z
+      .string()
+      .transform((value) => value.replace(/\s+/g, " ").trim())
+      .pipe(
+        z.string().max(LEARN_AI_SELECTION_MAX_LENGTH, {
+          error: `A selection can be at most ${LEARN_AI_SELECTION_MAX_LENGTH} characters.`,
         }),
-    ),
-  pageNumber: z.coerce
-    .number({ error: "That page doesn't exist." })
-    .int({ error: "That page doesn't exist." })
-    .min(1, { error: "That page doesn't exist." })
-    .optional(),
-  selection: z
-    .string()
-    .transform((value) => value.replace(/\s+/g, " ").trim())
-    .pipe(
-      z.string().max(LEARN_AI_SELECTION_MAX_LENGTH, {
-        error: `A selection can be at most ${LEARN_AI_SELECTION_MAX_LENGTH} characters.`,
-      }),
-    )
-    .optional(),
-});
+      )
+      .optional(),
+  })
+  .refine((value) => (value.pageFrom === undefined) === (value.pageTo === undefined), {
+    error: "Please enter both a start page and an end page.",
+    path: ["pageTo"],
+  })
+  .refine(
+    (value) => value.pageFrom === undefined || value.pageTo === undefined || value.pageFrom <= value.pageTo,
+    {
+      error: "Start page must be less than or equal to end page.",
+      path: ["pageTo"],
+    },
+  )
+  .refine(
+    (value) =>
+      value.pageFrom === undefined ||
+      value.pageTo === undefined ||
+      value.pageTo - value.pageFrom + 1 <= LEARN_AI_MAX_PAGE_RANGE,
+    {
+      error: `Pick at most ${LEARN_AI_MAX_PAGE_RANGE} pages at a time.`,
+      path: ["pageTo"],
+    },
+  );
 
 // ===========================================================================
 // Phase 3: classes

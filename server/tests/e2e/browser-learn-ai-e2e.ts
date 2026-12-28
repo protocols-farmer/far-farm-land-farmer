@@ -77,6 +77,16 @@ try {
   check("no keys yet", await shows(p.getByTestId("gemini-key-status").getByText("No key yet")) && await shows(p.getByTestId("claude-key-status").getByText("No key yet")));
   check("links to get a key", (await geminiRow.getByRole("link", { name: /Get a Gemini key/ }).getAttribute("href"))?.startsWith("https://aistudio.google.com") === true);
   check("no default AI without a key", (await p.getByRole("radio", { name: "Gemini", exact: true }).isDisabled()) && await shows(p.getByText("Add a key above to pick an AI.")));
+  check(
+    "no hardcoded model or voice dropdowns appear before keys are added",
+    (await p.getByRole("combobox", { name: "Default Gemini model" }).count()) === 0 &&
+      (await p.getByRole("combobox", { name: "Default Claude model" }).count()) === 0 &&
+      (await p.getByRole("combobox", { name: "Default OpenAI model" }).count()) === 0 &&
+      (await p.getByRole("combobox", { name: "Gemini TTS model" }).count()) === 0 &&
+      (await p.getByRole("combobox", { name: "OpenAI TTS model" }).count()) === 0 &&
+      (await p.getByRole("combobox", { name: "Gemini transcription model" }).count()) === 0 &&
+      (await p.getByRole("combobox", { name: "OpenAI transcription model" }).count()) === 0,
+  );
   await geminiRow.getByLabel("Your Gemini API key").fill("test-wrong-0000");
   await geminiRow.getByRole("button", { name: "Save key" }).click();
   check("a refused key shows the AI's reason", await shows(geminiRow.getByRole("alert").getByText(/isn't valid/)));
@@ -108,7 +118,7 @@ try {
   check("a chat starts, with a question box", await shows(box));
   check("on the default AI and model (Claude Haiku)", await shows(tutor.getByRole("combobox", { name: "Model" }).getByText("Claude Haiku 5.5")));
   await p.locator(".react-pdf__Page__canvas").first().waitFor({ timeout: 120000 });
-  check("the question is about the page being read", await shows(tutor.getByRole("button", { name: "About page 1" })));
+  check("the question shows the strict page context picker", await shows(tutor.getByTestId("page-context-trigger").getByText(/Page 1 of \d+/)));
 
   console.log("\n3. Asking");
   await box.fill("What is this page about?");
@@ -117,9 +127,9 @@ try {
   check("the question shows at once", await shows(tutor.getByTestId("ai-messages").getByText("What is this page about?", { exact: true })));
   check("the answer arrives", await shows(answer.getByText(/Test answer/), 30000));
   const answerText = (await answer.textContent()) ?? "";
-  check("from Claude Haiku on the member's key, having read the page and the next", /from claude \(claude-haiku-5-5\), key …K9m0/.test(answerText) && /Pages read: soil-and-light p1; soil-and-light p2/.test(answerText), answerText);
+  check("from Claude Haiku on the member's key, having strictly read only page 1", /from claude \(claude-haiku-5-5\), key …K9m0/.test(answerText) && /Pages read: soil-and-light p1\./.test(answerText), answerText);
   check("shown as Markdown (bold, list)", (await answer.locator("strong", { hasText: "Test answer" }).count()) === 1 && (await answer.locator("li").count()) === 2);
-  check("with links to the pages it read", (await answer.getByRole("link", { name: "p2" }).getAttribute("href")) === `/learn/doc/${pdf.id}?page=2`);
+  check("with links to the page it read", (await answer.getByRole("link", { name: "p1" }).getAttribute("href")) === `/learn/doc/${pdf.id}?page=1`);
   check("the chat is named after the question", await shows(tutor.getByRole("combobox", { name: "Chat" }).getByText("What is this page about?")));
 
   await tutor.getByRole("combobox", { name: "Model" }).click();
@@ -197,7 +207,7 @@ try {
   await p.getByRole("main").getByRole("button", { name: "Start a chat" }).click();
   const pageBox = p.getByRole("textbox", { name: "Your question" });
   await pageBox.waitFor({ timeout: 20000 });
-  check("a general chat has no page chip", (await p.getByRole("button", { name: /About page/ }).count()) === 0);
+  check("a general chat has no page context chip", (await p.getByTestId("page-context-trigger").count()) === 0);
   await pageBox.fill("How should I store maize?");
   await pageBox.press("Enter");
   check("it answers", await shows(p.getByTestId("ai-answer").getByText(/You asked: How should I store maize\?/), 30000));

@@ -67,6 +67,7 @@ import {
   UploadDialog,
 } from "./LearnDialogs";
 import { VoiceNoteDialog } from "./LearnAudioControls";
+import { LearnInlineError } from "./LearnInlineError";
 import {
   BookshelfCase,
   CustomizeBookDialog,
@@ -226,15 +227,17 @@ export default function LearnLibrary() {
   const viewMode: LearnViewMode =
     optimisticViewMode ?? aiSettingsData?.data.settings.libraryViewMode ?? "grid";
   const [dragState, setDragState] = useState<BookshelfDragState>({ draggingDocId: null, sourceShelfId: null });
+  const [libraryError, setLibraryError] = useState<string | null>(null);
 
   const changeViewMode = (next: LearnViewMode) => {
     if (next === viewMode) return;
+    setLibraryError(null);
     setOptimisticViewMode(next);
     updateAiSettings.mutate(
       { libraryViewMode: next },
       {
         onSettled: () => setOptimisticViewMode(null),
-        onError: (error) => toast.error(getErrorMessage(error, "We couldn't save your view preference.")),
+        onError: (error) => setLibraryError(getErrorMessage(error, "We couldn't save your view preference.")),
       },
     );
   };
@@ -247,17 +250,20 @@ export default function LearnLibrary() {
 
   const saveCover = async (values: { coverStyle: LearnBookCoverStyle; coverColor: LearnBookCoverColor }) => {
     if (!customizeTarget) return;
+    setLibraryError(null);
     try {
       await updateDocument.mutateAsync({ documentId: customizeTarget.id, ...values });
       toast.success("Book cover saved.");
       setCustomizeTarget(null);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't update the cover."));
+      setCustomizeTarget(null);
+      setLibraryError(getErrorMessage(error, "We couldn't update the cover."));
     }
   };
 
   const handleDropAtSlot = async (docId: string, targetShelfId: string, targetSlot: number) => {
     setDragState({ draggingDocId: null, sourceShelfId: null });
+    setLibraryError(null);
     try {
       await reorderDocument.mutateAsync({
         documentId: docId,
@@ -265,40 +271,45 @@ export default function LearnLibrary() {
         shelfOrder: targetSlot,
       });
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't move that book."));
+      setLibraryError(getErrorMessage(error, "We couldn't move that book."));
     }
   };
 
   const makeCopy = async (document: LearnSearchHit) => {
+    setLibraryError(null);
     try {
       const result = await editableCopy.mutateAsync(document.id);
       toast.success("Editable copy made.");
       router.push(`/learn/doc/${result.data.document.id}`);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't make the copy."));
+      setLibraryError(getErrorMessage(error, "We couldn't make the copy."));
     }
   };
 
   const confirmDeleteDocument = async () => {
     if (!deleteDocTarget) return;
+    setLibraryError(null);
     try {
       await deleteDocument.mutateAsync(deleteDocTarget.id);
       toast.success("Deleted.");
       setDeleteDocTarget(null);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't delete it."));
+      setDeleteDocTarget(null);
+      setLibraryError(getErrorMessage(error, "We couldn't delete it."));
     }
   };
 
   const confirmDeleteShelf = async () => {
     if (!deleteShelfTarget) return;
+    setLibraryError(null);
     try {
       await deleteShelf.mutateAsync(deleteShelfTarget.id);
       toast.success("Shelf deleted.");
       if (shelfId === deleteShelfTarget.id) chooseShelf(null);
       setDeleteShelfTarget(null);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't delete the shelf."));
+      setDeleteShelfTarget(null);
+      setLibraryError(getErrorMessage(error, "We couldn't delete the shelf."));
     }
   };
 
@@ -438,6 +449,8 @@ export default function LearnLibrary() {
               </div>
             )}
           </header>
+
+          <LearnInlineError message={libraryError} onDismiss={() => setLibraryError(null)} />
 
           {/* Shelves (phones) */}
           {hasShelves && (

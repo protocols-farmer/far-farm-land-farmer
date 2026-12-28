@@ -162,7 +162,7 @@ export function BookshelfCase({
         <div className="ff-bookshelf-grain pointer-events-none absolute inset-0 opacity-20" />
         <div className="relative z-10 min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <h2 className="ff-book-serif-title truncate text-base font-semibold sm:text-lg">
+            <h2 className="truncate text-base font-semibold sm:text-lg">
               {title}
             </h2>
             <span className="border border-white/15 bg-black/30 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums">

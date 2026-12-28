@@ -52,6 +52,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
 import HomeworkAnswerSheetPanel from "./HomeworkAnswerSheetPanel";
+import { LearnInlineError } from "./LearnInlineError";
 
 type DraftQuestion = {
   localId: string;
@@ -114,6 +115,8 @@ export default function HomeworkDraftEditor({
   const [draftTab, setDraftTab] = useState<"builder" | "answer-sheet">("builder");
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
+  const [questionSheetError, setQuestionSheetError] = useState<string | null>(null);
 
   const buildPayloadQuestions = (): LearnHomeworkQuestionInput[] | null => {
     const out: LearnHomeworkQuestionInput[] = [];
@@ -121,18 +124,18 @@ export default function HomeworkDraftEditor({
       const q = questions[i]!;
       const prompt = q.prompt.trim();
       if (!prompt) {
-        toast.error(`Question ${i + 1} needs a prompt.`);
+        setEditorError(`Question ${i + 1} needs a prompt.`);
         return null;
       }
       if (q.kind === "mcq") {
         const cleanedOptions = q.options.map((o) => o.trim());
         if (cleanedOptions.length < 2 || cleanedOptions.some((o) => !o)) {
-          toast.error(`Question ${i + 1}: fill in at least 2 non-empty options.`);
+          setEditorError(`Question ${i + 1}: fill in at least 2 non-empty options.`);
           return null;
         }
         const validCorrect = q.correctOptionIndices.filter((idx) => idx >= 0 && idx < cleanedOptions.length);
         if (validCorrect.length === 0) {
-          toast.error(`Question ${i + 1}: select at least one correct option.`);
+          setEditorError(`Question ${i + 1}: select at least one correct option.`);
           return null;
         }
         out.push({
@@ -155,9 +158,10 @@ export default function HomeworkDraftEditor({
   };
 
   const saveDraft = async (silent = false): Promise<boolean> => {
+    setEditorError(null);
     const cleanedTitle = title.trim();
     if (!cleanedTitle) {
-      toast.error("Please give the homework a title.");
+      setEditorError("Please give the homework a title.");
       return false;
     }
     const payloadQuestions = buildPayloadQuestions();
@@ -166,14 +170,14 @@ export default function HomeworkDraftEditor({
     const dueAt = fromLocalDatetimeInput(dueLocal);
     const closesAt = fromLocalDatetimeInput(closesLocal);
     if (dueAt && closesAt && new Date(closesAt).getTime() < new Date(dueAt).getTime()) {
-      toast.error("The late close date must be on or after the due date.");
+      setEditorError("The late close date must be on or after the due date.");
       return false;
     }
     let timeLimitMinutes: number | null = null;
     if (timeLimitText.trim() !== "") {
       const parsed = Number(timeLimitText.trim());
       if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10080) {
-        toast.error("Time limit must be between 1 and 10,080 minutes.");
+        setEditorError("Time limit must be between 1 and 10,080 minutes.");
         return false;
       }
       timeLimitMinutes = parsed;
@@ -193,14 +197,15 @@ export default function HomeworkDraftEditor({
       if (!silent) toast.success("Draft saved.");
       return true;
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't save the draft."));
+      setEditorError(getErrorMessage(err, "We couldn't save the draft."));
       return false;
     }
   };
 
   const handlePublish = async () => {
+    setEditorError(null);
     if (questions.length === 0) {
-      toast.error("Add at least one question before publishing.");
+      setEditorError("Add at least one question before publishing.");
       setPublishConfirmOpen(false);
       return;
     }
@@ -214,35 +219,40 @@ export default function HomeworkDraftEditor({
       toast.success("Homework published! Questions are now locked.");
       setPublishConfirmOpen(false);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't publish the homework."));
+      setPublishConfirmOpen(false);
+      setEditorError(getErrorMessage(err, "We couldn't publish the homework."));
     }
   };
 
   const handleDelete = async () => {
+    setEditorError(null);
     try {
       await deleteHomework.mutateAsync({ classId, homeworkId: homework.id });
       toast.success("Draft deleted.");
       router.replace(`/learn/classes/${classId}?tab=homework`);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't delete the draft."));
+      setDeleteConfirmOpen(false);
+      setEditorError(getErrorMessage(err, "We couldn't delete the draft."));
     }
   };
 
   const handleUploadQuestionSheet = async (file: File) => {
+    setQuestionSheetError(null);
     try {
       await uploadQuestionFile.mutateAsync({ classId, homeworkId: homework.id, file });
       toast.success(`Attached "${file.name}".`);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't attach that question sheet."));
+      setQuestionSheetError(getErrorMessage(err, "We couldn't attach that question sheet."));
     }
   };
 
   const handleRemoveQuestionSheet = async () => {
+    setQuestionSheetError(null);
     try {
       await deleteQuestionFile.mutateAsync({ classId, homeworkId: homework.id });
       toast.success("Question sheet removed.");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't remove the question sheet."));
+      setQuestionSheetError(getErrorMessage(err, "We couldn't remove the question sheet."));
     }
   };
 
@@ -321,6 +331,8 @@ export default function HomeworkDraftEditor({
           </Button>
         </div>
       </div>
+
+      <LearnInlineError message={editorError} onDismiss={() => setEditorError(null)} />
 
       {/* Draft sub-tabs (once questions are saved, owner can also prepare the answer sheet) */}
       {homework.questions.length > 0 && (
@@ -501,6 +513,10 @@ export default function HomeworkDraftEditor({
               </span>
             )}
           </div>
+          <LearnInlineError
+            message={questionSheetError}
+            onDismiss={() => setQuestionSheetError(null)}
+          />
         </div>
       </Card>
 

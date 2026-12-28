@@ -4,7 +4,7 @@
 import React, { Suspense, useState } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Home, Sprout, Tractor, Wheat, Fence, Shovel, Flower2, MessageSquare, Bookmark, Heart, ChevronDown, ChevronLeft, ChevronRight, Plus, User, BookAIcon, Settings, LayoutGrid, CloudSun, Pickaxe, Milk, ShieldAlert, Terminal, Mail, ArrowRight, GraduationCap } from "lucide-react";
+import { Home, Sprout, Tractor, Wheat, Fence, Shovel, Flower2, MessageSquare, Bookmark, Heart, ChevronDown, ChevronLeft, ChevronRight, Plus, User, BookAIcon, Settings, LayoutGrid, CloudSun, Pickaxe, Milk, ShieldAlert, Terminal, Mail, GraduationCap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -327,10 +327,9 @@ export default function Sidebar() {
           <Link
             href="/contact"
             title="Support Far Farm Land: however little, it helps. Get in touch."
-            className="group flex w-full items-center gap-2 border border-primary bg-primary/15 px-3 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-primary hover:text-primary-foreground"
+            className="flex w-full items-center justify-center border border-primary bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
           >
-            <span className="flex-1 truncate">Support us</span>
-            <ArrowRight className="h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
+            <span className="truncate">Support us</span>
           </Link>
         </div>
       )}

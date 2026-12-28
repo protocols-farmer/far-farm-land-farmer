@@ -53,6 +53,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ModelPicker } from "./ModelPicker";
+import { LearnInlineError } from "./LearnInlineError";
 
 const AI_PROVIDERS: LearnAiProvider[] = ["gemini", "claude", "openai"];
 const MAX_CONTEXT_DOCS = 5;
@@ -88,12 +89,12 @@ export function GradingAiModelSelect({
   }
 
   let effectiveProvider: LearnAiProvider = settings.provider ?? withKeys[0]!;
-  let effectiveModel = settings.providers[effectiveProvider].model;
+  let effectiveModel: string | null = settings.providers[effectiveProvider].model;
   if (value && settings.providers[value.provider].hasKey) {
     effectiveProvider = value.provider;
     effectiveModel = value.model;
   }
-  const selectValue = `${effectiveProvider}:${effectiveModel}`;
+  const selectValue = effectiveModel ? `${effectiveProvider}:${effectiveModel}` : undefined;
 
   const groups = withKeys.map((prov) => ({
     key: prov,
@@ -133,6 +134,10 @@ export default function HomeworkAnswerSheetPanel({
   const deleteRef = useDeleteHomeworkReferenceFile();
 
   const [selectedAi, setSelectedAi] = useState<SelectedAiModel>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [refFileError, setRefFileError] = useState<string | null>(null);
+  const [contextDocError, setContextDocError] = useState<string | null>(null);
   const [showModelAnswers, setShowModelAnswers] = useState(homework.showModelAnswersAfterGrading);
   const [gradingNotes, setGradingNotes] = useState(homework.gradingNotes);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>(() => homework.contextDocuments.map((d) => d.id));
@@ -154,12 +159,13 @@ export default function HomeworkAnswerSheetPanel({
   const classDocs = classDocsData?.data.documents ?? [];
 
   const toggleContextDoc = (docId: string) => {
+    setContextDocError(null);
     setSelectedDocIds((prev) => {
       if (prev.includes(docId)) {
         return prev.filter((id) => id !== docId);
       }
       if (prev.length >= MAX_CONTEXT_DOCS) {
-        toast.error(`You can attach at most ${MAX_CONTEXT_DOCS} class documents.`);
+        setContextDocError(`You can attach at most ${MAX_CONTEXT_DOCS} class documents.`);
         return prev;
       }
       return [...prev, docId];
@@ -167,6 +173,7 @@ export default function HomeworkAnswerSheetPanel({
   };
 
   const handleSave = async () => {
+    setSheetError(null);
     try {
       await saveSheet.mutateAsync({
         classId,
@@ -182,11 +189,12 @@ export default function HomeworkAnswerSheetPanel({
       });
       toast.success("Answer sheet saved.");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't save the answer sheet."));
+      setSheetError(getErrorMessage(err, "We couldn't save the answer sheet."));
     }
   };
 
   const handleSuggest = async () => {
+    setAiError(null);
     try {
       // Save attached class docs first so AI reads the latest selection.
       await saveSheet.mutateAsync({
@@ -214,25 +222,27 @@ export default function HomeworkAnswerSheetPanel({
       });
       toast.success("AI suggested an answer sheet. Review and click Save answer sheet to keep it.");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't generate an answer sheet."));
+      setAiError(getErrorMessage(err, "We couldn't generate an answer sheet."));
     }
   };
 
   const handleUploadRef = async (file: File) => {
+    setRefFileError(null);
     try {
       await uploadRef.mutateAsync({ classId, homeworkId: homework.id, file });
       toast.success("Private grading document uploaded.");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't upload that file."));
+      setRefFileError(getErrorMessage(err, "We couldn't upload that file."));
     }
   };
 
   const handleDeleteRef = async (fileId: string) => {
+    setRefFileError(null);
     try {
       await deleteRef.mutateAsync({ classId, homeworkId: homework.id, fileId });
       toast.success("Reference document removed.");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't remove that file."));
+      setRefFileError(getErrorMessage(err, "We couldn't remove that file."));
     }
   };
 
@@ -279,6 +289,9 @@ export default function HomeworkAnswerSheetPanel({
           </Button>
         </div>
       </Card>
+
+      <LearnInlineError message={aiError} onDismiss={() => setAiError(null)} />
+      <LearnInlineError message={sheetError} onDismiss={() => setSheetError(null)} />
 
       {/* Visibility toggle & overall grading notes */}
       <Card className="space-y-4 border bg-card p-5">
@@ -358,6 +371,8 @@ export default function HomeworkAnswerSheetPanel({
             )}
           </div>
 
+          <LearnInlineError message={refFileError} onDismiss={() => setRefFileError(null)} />
+
           {homework.referenceFiles.length === 0 ? (
             <p className="border border-dashed bg-muted/15 p-4 text-left text-xs text-muted-foreground">
               No private grading documents uploaded yet.
@@ -410,6 +425,8 @@ export default function HomeworkAnswerSheetPanel({
               Optionally attach lesson documents from this class shelf for AI grading context.
             </p>
           </div>
+
+          <LearnInlineError message={contextDocError} onDismiss={() => setContextDocError(null)} />
 
           {classDocs.length === 0 ? (
             <p className="border border-dashed bg-muted/15 p-4 text-left text-xs text-muted-foreground">

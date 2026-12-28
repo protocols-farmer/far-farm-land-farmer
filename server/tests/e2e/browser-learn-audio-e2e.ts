@@ -159,26 +159,40 @@ try {
   );
 
   // -------------------------------------------------------------------------
-  // 3. Document Reader Listen bar (Gemini WAV playback + Browser Free switch)
+  // 3. Document Reader Listen bar (Gemini WAV playback + cached replay + Browser Free switch)
   // -------------------------------------------------------------------------
   console.log("\n3. Document Reader Listen bar");
   await page.getByRole("button", { name: "Listen", exact: true }).click();
   const listenBar = page.getByTestId("document-listen-bar");
   check("Listen bar opens", await shows(listenBar));
-  await listenBar.getByRole("button", { name: "Generate & play" }).click();
+  await listenBar.getByRole("button", { name: "Generate & listen" }).click();
   const audioEl = listenBar.locator("audio");
   check("Gemini TTS renders playable <audio> element with WAV blob", await shows(audioEl));
   const audioSrc = await audioEl.getAttribute("src");
   check("Audio element has blob: URL", typeof audioSrc === "string" && audioSrc.startsWith("blob:"), audioSrc);
   check("Download WAV button visible", await shows(listenBar.getByRole("link", { name: "Download WAV audio" })));
+  check(
+    "After generation, Listen/Pause and Regenerate buttons replace Generate & listen",
+    (await shows(listenBar.getByRole("button", { name: "Regenerate" }))) &&
+      ((await shows(listenBar.getByRole("button", { name: "Listen" }), 2000)) ||
+        (await shows(listenBar.getByRole("button", { name: "Pause" }), 2000))),
+  );
 
-  // Switch Listen engine to Browser (Free)
+  // Switch Listen engine to Browser (Free), then back to Gemini AI — cached audio stays ready
   await listenBar.getByRole("combobox", { name: "Listen engine" }).click();
   await page.getByRole("option", { name: "Browser (Free)" }).click();
   check("Switching to Browser (Free) shows Play button", await shows(listenBar.getByRole("button", { name: "Play" })));
 
+  await listenBar.getByRole("combobox", { name: "Listen engine" }).click();
+  await page.getByRole("option", { name: "Gemini AI" }).click();
+  check(
+    "Switching back to Gemini AI reuses cached audio with Listen + Regenerate",
+    (await shows(listenBar.getByRole("button", { name: "Listen" }))) &&
+      (await shows(listenBar.getByRole("button", { name: "Regenerate" }))),
+  );
+
   // -------------------------------------------------------------------------
-  // 4. AI Tutor audio controls (Speak question mic + Listen on answer)
+  // 4. AI Tutor audio controls (Speak question mic + Generate & listen on answer)
   // -------------------------------------------------------------------------
   console.log("\n4. AI Tutor mic & Listen on answer");
   await page.getByRole("button", { name: "Start a chat" }).click();
@@ -186,7 +200,11 @@ try {
   await page.getByLabel("Your question").fill("Summarize my voice note.");
   await page.getByRole("button", { name: "Send" }).click();
   const aiAnswer = page.getByTestId("ai-answer").first();
-  check("AI answer renders with Listen to answer button", (await shows(aiAnswer)) && (await shows(aiAnswer.getByRole("button", { name: "Listen to answer" }))));
+  check(
+    "AI answer renders with Generate & listen button",
+    (await shows(aiAnswer)) &&
+      (await shows(aiAnswer.getByRole("button", { name: "Generate and listen to answer" }))),
+  );
 
   // -------------------------------------------------------------------------
   // 5. Note editor Dictate button & phone viewport check

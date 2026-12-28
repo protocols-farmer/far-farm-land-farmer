@@ -128,7 +128,7 @@ export const generateLearnTts = async (
   const allowedModels = engine === "openai" ? settings.audio.openaiTtsModels : settings.audio.ttsModels;
   const defaultModel = engine === "openai" ? settings.audio.openaiTtsModel : settings.audio.ttsModel;
   const model = input.model !== undefined ? input.model : defaultModel;
-  if (!allowedModels.some((m) => m.id === model)) {
+  if (model === null || !allowedModels.some((m) => m.id === model)) {
     return { outcome: "unknown_model", provider: engine };
   }
 
@@ -219,7 +219,7 @@ export const transcribeLearnAudio = async (
   const allowedModels = engine === "openai" ? settings.audio.openaiSttModels : settings.audio.sttModels;
   const defaultModel = engine === "openai" ? settings.audio.openaiSttModel : settings.audio.sttModel;
   const model = input.model !== undefined ? input.model : defaultModel;
-  if (!allowedModels.some((m) => m.id === model)) {
+  if (model === null || !allowedModels.some((m) => m.id === model)) {
     return { outcome: "unknown_model", provider: engine };
   }
 

@@ -14,32 +14,20 @@ import { pool } from "../../db/psql.ts";
 import { LEARN_AI_KEY_SECRET } from "../../config/env.ts";
 import { buildWholeAppContext } from "./learn.ai.appcontext.ts";
 import {
-  aiDefaultModel,
-  aiModelOptions,
   checkAiKey,
-  geminiDefaultSttModel,
-  geminiDefaultTtsModel,
   geminiDefaultTtsVoice,
-  geminiSttModelOptions,
-  geminiTtsModelOptions,
   geminiTtsVoiceOptions,
   isGeminiTtsVoice,
   isOpenAiTtsVoice,
-  openaiDefaultSttModel,
-  openaiDefaultTtsModel,
   openaiDefaultTtsVoice,
-  openaiSttModelOptions,
-  openaiTtsModelOptions,
   openaiTtsVoiceOptions,
 } from "./learn.ai.providers.ts";
 import type { AiProblem } from "./learn.ai.providers.ts";
 import {
   LEARN_AI_CONTEXT_MAX_CHARS,
   LEARN_AI_DEFAULT_CHAT_TITLE,
-  LEARN_AI_FIRST_PAGES,
   LEARN_AI_HISTORY_MESSAGES,
   LEARN_AI_MATCHING_PAGES,
-  LEARN_AI_PAGES_AROUND,
 } from "./learn.types.ts";
 import type {
   LearnAiChatSummary,
@@ -66,9 +54,10 @@ const AI_CHAT_JSON = `json_build_object(
   'createdAt', c.created_at, 'updatedAt', c.updated_at)`;
 
 const AI_MESSAGE_JSON = `json_build_object(
-  'id', m.id, 'role', m.role, 'content', m.content, 'pageNumber', m.page_number,
+  'id', m.id, 'role', m.role, 'content', m.content, 'pageNumber', m.page_number, 'pageTo', m.page_to,
   'selection', m.selection, 'hadImage', m.had_image, 'sources', m.sources,
-  'provider', m.provider, 'model', m.model, 'status', m.status, 'createdAt', m.created_at)`;
+  'provider', m.provider, 'model', m.model, 'status', m.status, 'errorMessage', m.error_message,
+  'createdAt', m.created_at)`;
 
 // ---------------------------------------------------------------------------
 // Keys (encrypted) and settings
@@ -193,7 +182,10 @@ const parseSyncedBucket = (raw: unknown, bucket: "chat" | "tts" | "stt"): LearnA
   return items;
 };
 
-const pickEffectiveModel = (saved: string | null, options: LearnAiModelOption[], fallback: string): string => {
+const pickEffectiveModel = (saved: string | null, options: LearnAiModelOption[]): string | null => {
+  if (options.length === 0) {
+    return null;
+  }
   if (saved !== null && options.some((option) => option.id === saved)) {
     return saved;
   }
@@ -201,7 +193,7 @@ const pickEffectiveModel = (saved: string | null, options: LearnAiModelOption[],
   if (markedDefault !== undefined) {
     return markedDefault.id;
   }
-  return options[0]?.id ?? fallback;
+  return options[0]?.id ?? null;
 };
 
 const settingsView = (row: SettingsRow): LearnAiSettingsView => {
@@ -209,19 +201,17 @@ const settingsView = (row: SettingsRow): LearnAiSettingsView => {
   const claudeKey = row.keys.find((key) => key.provider === "claude");
   const openaiKey = row.keys.find((key) => key.provider === "openai");
 
-  const geminiSyncedChat = parseSyncedBucket(geminiKey?.syncedModels, "chat");
-  const geminiModels = geminiSyncedChat.length > 0 ? geminiSyncedChat : aiModelOptions("gemini");
-  const claudeSyncedChat = parseSyncedBucket(claudeKey?.syncedModels, "chat");
-  const claudeModels = claudeSyncedChat.length > 0 ? claudeSyncedChat : aiModelOptions("claude");
-  const openaiSyncedChat = parseSyncedBucket(openaiKey?.syncedModels, "chat");
-  const openaiModels = openaiSyncedChat.length > 0 ? openaiSyncedChat : aiModelOptions("openai");
+  // Strictly live-synced models per saved key — no hardcoded fallback model lists.
+  const geminiModels = geminiKey !== undefined ? parseSyncedBucket(geminiKey.syncedModels, "chat") : [];
+  const claudeModels = claudeKey !== undefined ? parseSyncedBucket(claudeKey.syncedModels, "chat") : [];
+  const openaiModels = openaiKey !== undefined ? parseSyncedBucket(openaiKey.syncedModels, "chat") : [];
 
   const gemini: LearnAiProviderInfo = {
     hasKey: geminiKey !== undefined,
     keyHint: geminiKey?.hint ?? null,
     keySavedAt: geminiKey?.savedAt ?? null,
     modelsSyncedAt: geminiKey?.modelsSyncedAt ?? null,
-    model: pickEffectiveModel(row.gemini_model, geminiModels, aiDefaultModel("gemini")),
+    model: pickEffectiveModel(row.gemini_model, geminiModels),
     models: geminiModels,
   };
   const claude: LearnAiProviderInfo = {
@@ -229,7 +219,7 @@ const settingsView = (row: SettingsRow): LearnAiSettingsView => {
     keyHint: claudeKey?.hint ?? null,
     keySavedAt: claudeKey?.savedAt ?? null,
     modelsSyncedAt: claudeKey?.modelsSyncedAt ?? null,
-    model: pickEffectiveModel(row.claude_model, claudeModels, aiDefaultModel("claude")),
+    model: pickEffectiveModel(row.claude_model, claudeModels),
     models: claudeModels,
   };
   const openai: LearnAiProviderInfo = {
@@ -237,7 +227,7 @@ const settingsView = (row: SettingsRow): LearnAiSettingsView => {
     keyHint: openaiKey?.hint ?? null,
     keySavedAt: openaiKey?.savedAt ?? null,
     modelsSyncedAt: openaiKey?.modelsSyncedAt ?? null,
-    model: pickEffectiveModel(row.openai_model, openaiModels, aiDefaultModel("openai")),
+    model: pickEffectiveModel(row.openai_model, openaiModels),
     models: openaiModels,
   };
 
@@ -271,27 +261,23 @@ const settingsView = (row: SettingsRow): LearnAiSettingsView => {
     sttEngine = "openai";
   }
 
-  const geminiSyncedTts = parseSyncedBucket(geminiKey?.syncedModels, "tts");
-  const geminiTtsModels = geminiSyncedTts.length > 0 ? geminiSyncedTts : geminiTtsModelOptions();
-  const geminiSyncedStt = parseSyncedBucket(geminiKey?.syncedModels, "stt");
-  const geminiSttModels = geminiSyncedStt.length > 0 ? geminiSyncedStt : geminiSttModelOptions();
+  const geminiTtsModels = geminiKey !== undefined ? parseSyncedBucket(geminiKey.syncedModels, "tts") : [];
+  const geminiSttModels = geminiKey !== undefined ? parseSyncedBucket(geminiKey.syncedModels, "stt") : [];
 
-  const openaiSyncedTts = parseSyncedBucket(openaiKey?.syncedModels, "tts");
-  const openaiTtsModels = openaiSyncedTts.length > 0 ? openaiSyncedTts : openaiTtsModelOptions();
-  const openaiSyncedStt = parseSyncedBucket(openaiKey?.syncedModels, "stt");
-  const openaiSttModels = openaiSyncedStt.length > 0 ? openaiSyncedStt : openaiSttModelOptions();
+  const openaiTtsModels = openaiKey !== undefined ? parseSyncedBucket(openaiKey.syncedModels, "tts") : [];
+  const openaiSttModels = openaiKey !== undefined ? parseSyncedBucket(openaiKey.syncedModels, "stt") : [];
 
-  const ttsModel = pickEffectiveModel(row.tts_model, geminiTtsModels, geminiDefaultTtsModel());
+  const ttsModel = pickEffectiveModel(row.tts_model, geminiTtsModels);
   const ttsVoice =
     row.tts_voice !== null && isGeminiTtsVoice(row.tts_voice) ? row.tts_voice : geminiDefaultTtsVoice();
-  const sttModel = pickEffectiveModel(row.stt_model, geminiSttModels, geminiDefaultSttModel());
+  const sttModel = pickEffectiveModel(row.stt_model, geminiSttModels);
 
-  const openaiTtsModel = pickEffectiveModel(row.openai_tts_model, openaiTtsModels, openaiDefaultTtsModel());
+  const openaiTtsModel = pickEffectiveModel(row.openai_tts_model, openaiTtsModels);
   const openaiTtsVoice =
     row.openai_tts_voice !== null && isOpenAiTtsVoice(row.openai_tts_voice)
       ? row.openai_tts_voice
       : openaiDefaultTtsVoice();
-  const openaiSttModel = pickEffectiveModel(row.openai_stt_model, openaiSttModels, openaiDefaultSttModel());
+  const openaiSttModel = pickEffectiveModel(row.openai_stt_model, openaiSttModels);
 
   const libraryViewMode: LearnViewMode =
     row.library_view_mode === "bookshelf" ? "bookshelf" : "grid";
@@ -304,11 +290,11 @@ const settingsView = (row: SettingsRow): LearnAiSettingsView => {
       ttsModel: ttsModel,
       ttsVoice: ttsVoice,
       ttsModels: geminiTtsModels,
-      ttsVoices: geminiTtsVoiceOptions(),
+      ttsVoices: gemini.hasKey ? geminiTtsVoiceOptions() : [],
       openaiTtsModel: openaiTtsModel,
       openaiTtsVoice: openaiTtsVoice,
       openaiTtsModels: openaiTtsModels,
-      openaiTtsVoices: openaiTtsVoiceOptions(),
+      openaiTtsVoices: openai.hasKey ? openaiTtsVoiceOptions() : [],
       sttEngine: sttEngine,
       sttModel: sttModel,
       sttModels: geminiSttModels,
@@ -360,6 +346,9 @@ export const resolveMemberAiCredential = async (
       return { outcome: "invalid_model" };
     }
     model = requestedModel;
+  }
+  if (model === null) {
+    return { outcome: "invalid_model" };
   }
 
   let keyResult;
@@ -967,6 +956,7 @@ export type PrepareAiQuestionResult =
   | { outcome: "not_found" }
   // No key for the chat's AI (provider null: no key at all).
   | { outcome: "no_key"; provider: LearnAiProvider | null }
+  | { outcome: "no_models"; provider: LearnAiProvider }
   | { outcome: "key_unreadable"; provider: LearnAiProvider };
 
 type ContextPage = { document_id: string; title: string; page_number: number; content: string };
@@ -978,7 +968,14 @@ const attributeSafe = (text: string): string => text.replace(/["<>\n\r]/g, " ");
 export const prepareAiQuestion = async (
   userId: string,
   chatId: string,
-  input: { text: string; pageNumber?: number | undefined; selection?: string | undefined; hasImage: boolean },
+  input: {
+    text: string;
+    pageNumber?: number | undefined;
+    pageFrom?: number | undefined;
+    pageTo?: number | undefined;
+    selection?: string | undefined;
+    hasImage: boolean;
+  },
 ): Promise<PrepareAiQuestionResult> => {
   let found;
   try {
@@ -1036,6 +1033,9 @@ export const prepareAiQuestion = async (
   ) {
     model = chat.model;
   }
+  if (model === null) {
+    return { outcome: "no_models", provider: provider };
+  }
   let keyRow;
   try {
     keyRow = await pool.query<{ encrypted_key: string }>(
@@ -1072,27 +1072,33 @@ export const prepareAiQuestion = async (
     pages.push(page);
   };
 
-  // 1. The chat's own document: the pages around the one being read, or its first pages.
+  // 1. The chat's own document: strictly the explicit range (pageFrom..pageTo), or strictly
+  // the single scrolled page (pageNumber), defaulting to page 1. Never leaks other pages.
+  let savedPageFrom: number | null = null;
+  let savedPageTo: number | null = null;
   if (chat.document_id !== null) {
+    const totalDocPages = Math.max(1, chat.document_pages ?? 1);
+    let fromPage = 1;
+    let toPage = 1;
+    if (input.pageFrom !== undefined && input.pageTo !== undefined) {
+      fromPage = Math.max(1, Math.min(totalDocPages, input.pageFrom));
+      toPage = Math.max(fromPage, Math.min(totalDocPages, input.pageTo));
+    } else if (input.pageNumber !== undefined) {
+      fromPage = Math.max(1, Math.min(totalDocPages, input.pageNumber));
+      toPage = fromPage;
+    }
+    savedPageFrom = fromPage;
+    savedPageTo = toPage > fromPage ? toPage : null;
+
     let ownPages;
     try {
-      if (input.pageNumber !== undefined) {
-        ownPages = await pool.query<ContextPage>(
-          `SELECT p.document_id, d.title, p.page_number, p.content
-             FROM learn_document_pages p JOIN learn_documents d ON d.id = p.document_id
-            WHERE p.document_id = $1 AND p.page_number BETWEEN $2 AND $3
-            ORDER BY (p.page_number = $4) DESC, p.page_number`,
-          [chat.document_id, input.pageNumber - LEARN_AI_PAGES_AROUND, input.pageNumber + LEARN_AI_PAGES_AROUND, input.pageNumber],
-        );
-      } else {
-        ownPages = await pool.query<ContextPage>(
-          `SELECT p.document_id, d.title, p.page_number, p.content
-             FROM learn_document_pages p JOIN learn_documents d ON d.id = p.document_id
-            WHERE p.document_id = $1 AND p.page_number <= $2
-            ORDER BY p.page_number`,
-          [chat.document_id, LEARN_AI_FIRST_PAGES],
-        );
-      }
+      ownPages = await pool.query<ContextPage>(
+        `SELECT p.document_id, d.title, p.page_number, p.content
+           FROM learn_document_pages p JOIN learn_documents d ON d.id = p.document_id
+          WHERE p.document_id = $1 AND p.page_number BETWEEN $2 AND $3
+          ORDER BY p.page_number`,
+        [chat.document_id, fromPage, toPage],
+      );
     } catch (err) {
       process.stderr.write(`[LEARN_AI_ASK] Reading the pages of document ${chat.document_id} failed: ${inspect(err, { depth: null })}\n`);
       throw err;
@@ -1100,11 +1106,16 @@ export const prepareAiQuestion = async (
     for (const page of ownPages.rows) {
       addPage(page);
     }
+  } else if (input.pageFrom !== undefined && input.pageTo !== undefined) {
+    savedPageFrom = input.pageFrom;
+    savedPageTo = input.pageTo > input.pageFrom ? input.pageTo : null;
+  } else if (input.pageNumber !== undefined) {
+    savedPageFrom = input.pageNumber;
   }
 
-  // 2. The pages of all the chat's documents that best match the question (any of its
-  // words; documents of this member only).
-  const searchIds = chat.document_id === null ? chat.context_ids : [chat.document_id, ...chat.context_ids];
+  // 2. For extra attached documents (0/5) or general chats, find pages matching the question.
+  // Never search the open document itself so strict page focus is always respected.
+  const searchIds = chat.context_ids;
   if (searchIds.length > 0) {
     let matching;
     try {
@@ -1208,14 +1219,19 @@ export const prepareAiQuestion = async (
     parts.push("</context>");
   }
   if (chat.document_id !== null && chat.document_title !== null) {
-    let where = `The member has "${attributeSafe(chat.document_title)}" open`;
-    if (input.pageNumber !== undefined) {
-      where = `${where}, on page ${input.pageNumber} of ${chat.document_pages ?? "?"}`;
+    const totalLabel = chat.document_pages ?? "?";
+    let where: string;
+    if (savedPageFrom !== null && savedPageTo !== null) {
+      where = `The member has "${attributeSafe(chat.document_title)}" open (${totalLabel} pages total) and strictly selected pages ${savedPageFrom}-${savedPageTo}. ONLY pages ${savedPageFrom}-${savedPageTo} of this document are provided above.`;
+    } else if (savedPageFrom !== null) {
+      where = `The member has "${attributeSafe(chat.document_title)}" open on page ${savedPageFrom} of ${totalLabel}. ONLY page ${savedPageFrom} of this document is provided above.`;
+    } else {
+      where = `The member has "${attributeSafe(chat.document_title)}" open (${totalLabel} pages total).`;
     }
-    parts.push(`${where}.`);
+    parts.push(where);
   }
   if (input.selection !== undefined && input.selection !== "") {
-    const pageAttribute = input.pageNumber === undefined ? "" : ` page="${input.pageNumber}"`;
+    const pageAttribute = savedPageFrom === null ? "" : ` page="${savedPageFrom}"`;
     parts.push(`They selected this passage:\n<selection${pageAttribute}>\n${tagSafe(input.selection)}\n</selection>`);
   }
   if (input.hasImage) {
@@ -1265,20 +1281,21 @@ export const prepareAiQuestion = async (
   try {
     saved = await pool.query<{ message: LearnAiMessageView }>(
       `WITH added AS (
-         INSERT INTO learn_ai_messages (chat_id, role, content, page_number, selection, had_image)
-         VALUES ($1, 'user', $2, $3, $4, $5)
+         INSERT INTO learn_ai_messages (chat_id, role, content, page_number, page_to, selection, had_image)
+         VALUES ($1, 'user', $2, $3, $4, $5, $6)
          RETURNING *
        ), touched AS (
          UPDATE learn_ai_chats
             SET updated_at = now(),
-                title = CASE WHEN title = $6 AND $7::int = 0 THEN $8 ELSE title END
+                title = CASE WHEN title = $7 AND $8::int = 0 THEN $9 ELSE title END
           WHERE id = $1
        )
        SELECT ${AI_MESSAGE_JSON} AS message FROM added m`,
       [
         chatId,
         input.text,
-        input.pageNumber ?? null,
+        savedPageFrom,
+        savedPageTo,
         input.selection === undefined || input.selection === "" ? null : input.selection,
         input.hasImage,
         LEARN_AI_DEFAULT_CHAT_TITLE,
@@ -1322,6 +1339,7 @@ export const saveAiAnswer = async (input: {
   chatId: string;
   content: string;
   status: LearnAiMessageView["status"];
+  errorMessage?: string | null | undefined;
   sources: LearnAiSource[];
   provider: LearnAiProvider | "test";
   model: string;
@@ -1332,8 +1350,8 @@ export const saveAiAnswer = async (input: {
   try {
     saved = await pool.query<{ message: LearnAiMessageView }>(
       `WITH added AS (
-         INSERT INTO learn_ai_messages (chat_id, role, content, sources, provider, model, status, input_tokens, output_tokens)
-         VALUES ($1, 'assistant', $2, $3::jsonb, $4, $5, $6, $7, $8)
+         INSERT INTO learn_ai_messages (chat_id, role, content, sources, provider, model, status, error_message, input_tokens, output_tokens)
+         VALUES ($1, 'assistant', $2, $3::jsonb, $4, $5, $6, $7, $8, $9)
          RETURNING *
        ), touched AS (
          UPDATE learn_ai_chats SET updated_at = now() WHERE id = $1
@@ -1346,6 +1364,7 @@ export const saveAiAnswer = async (input: {
         input.provider,
         input.model,
         input.status,
+        input.errorMessage ?? null,
         input.inputTokens,
         input.outputTokens,
       ],

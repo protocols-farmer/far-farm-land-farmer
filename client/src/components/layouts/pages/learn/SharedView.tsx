@@ -26,6 +26,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import DocumentContent from "./DocumentContent";
+import { LearnInlineError } from "./LearnInlineError";
 import { BookshelfCase, ViewModeToggle, type LearnViewMode } from "./bookshelf";
 
 function SharedBy({ owner }: { owner: LearnOwner }) {
@@ -44,10 +45,12 @@ function CopyShareButton({
   kind,
   id,
   initialCount,
+  onError,
 }: {
   kind: "shelf" | "document";
   id: string;
   initialCount: number;
+  onError?: (message: string | null) => void;
 }) {
   const recordShelfShare = useRecordShelfShare();
   const recordDocumentShare = useRecordDocumentShare();
@@ -55,6 +58,7 @@ function CopyShareButton({
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
+    onError?.(null);
     try {
       await navigator.clipboard.writeText(window.location.href);
       setCopied(true);
@@ -70,7 +74,7 @@ function CopyShareButton({
         // Best-effort counter update.
       }
     } catch {
-      toast.error("We couldn't copy the link.");
+      onError?.("We couldn't copy the link. Copy it from your browser's address bar.");
     }
   };
 
@@ -119,6 +123,7 @@ function SharedDocumentFrame({
   owner: LearnOwner | null;
   showShareButton?: boolean;
 }) {
+  const [shareError, setShareError] = useState<string | null>(null);
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b px-4 py-2">
@@ -138,10 +143,20 @@ function SharedDocumentFrame({
           </p>
         </div>
         {showShareButton && (
-          <CopyShareButton kind="document" id={document.id} initialCount={document.sharesCount} />
+          <CopyShareButton
+            kind="document"
+            id={document.id}
+            initialCount={document.sharesCount}
+            onError={setShareError}
+          />
         )}
         {owner && <SharedBy owner={owner} />}
       </div>
+      <LearnInlineError
+        message={shareError}
+        onDismiss={() => setShareError(null)}
+        className="border-x-0 border-t-0"
+      />
       <DocumentContent document={document} filePath={filePath} />
     </section>
   );
@@ -150,6 +165,7 @@ function SharedDocumentFrame({
 export function SharedLinkView({ token }: { token: string }) {
   const { data, isLoading, isError, error } = useShared(token);
   const [chosenMode, setChosenMode] = useState<LearnViewMode | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
   if (isLoading) return <Loading />;
   if (isError || !data) {
     return <LinkGone message={getErrorMessage(error, "The owner may have turned the link off.")} />;
@@ -189,10 +205,16 @@ export function SharedLinkView({ token }: { token: string }) {
             <SharedBy owner={shared.owner} />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <CopyShareButton kind="shelf" id={shared.shelf.id} initialCount={shared.shelf.sharesCount} />
+            <CopyShareButton
+              kind="shelf"
+              id={shared.shelf.id}
+              initialCount={shared.shelf.sharesCount}
+              onError={setShareError}
+            />
             {shared.documents.length > 0 && <ViewModeToggle value={viewMode} onChange={setChosenMode} />}
           </div>
         </header>
+        <LearnInlineError message={shareError} onDismiss={() => setShareError(null)} />
         {shared.documents.length === 0 ? (
           <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/20 p-8 text-left">
             <p className="text-sm text-muted-foreground">This shelf is empty for now.</p>

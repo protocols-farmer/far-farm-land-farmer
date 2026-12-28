@@ -28,7 +28,7 @@ import { UserAccountNav } from "../header/UserAccountNav";
 import { useMe } from "@/lib/features/auth/authQueries";
 import { isAdminRole } from "@/lib/features/admin/adminQueries";
 
-import { Menu, Home, Fence, Sprout, Pickaxe, Shovel, Wheat, Milk, Flower2, Tractor, CloudSun, MessageSquare, LayoutGrid, Bookmark, Heart, ChevronDown, User, Settings, Info, Mail, ArrowRight, GraduationCap, ShieldAlert } from "lucide-react";
+import { Menu, Home, Fence, Sprout, Pickaxe, Shovel, Wheat, Milk, Flower2, Tractor, CloudSun, MessageSquare, LayoutGrid, Bookmark, Heart, ChevronDown, User, Settings, Info, Mail, GraduationCap, ShieldAlert } from "lucide-react";
 
 interface NavItem {
   href: string;
@@ -209,10 +209,9 @@ export default function MobileSidebar() {
                   <Link
                     href="/contact"
                     title="Support Far Farm Land: however little, it helps. Get in touch."
-                    className="group flex w-full items-center gap-2 border border-primary bg-primary/15 px-3 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-primary hover:text-primary-foreground"
+                    className="flex w-full items-center justify-center border border-primary bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
                   >
-                    <span className="flex-1 truncate">Support us</span>
-                    <ArrowRight className="h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5" />
+                    <span className="truncate">Support us</span>
                   </Link>
                 </SheetClose>
               </div>

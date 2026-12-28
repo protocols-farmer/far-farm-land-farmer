@@ -7,7 +7,6 @@ const cloudinaryCloudName = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME ?? "";
 
 const nextConfig: NextConfig = {
   productionBrowserSourceMaps: false,
-  devIndicators: false,
   images: {
     remotePatterns: [
       ...(cloudinaryCloudName

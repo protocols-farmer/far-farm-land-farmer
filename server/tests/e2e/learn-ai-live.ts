@@ -20,10 +20,12 @@ if (env.LEARN_AI_TEST_MODE) {
 const keys = {
   gemini: process.env["LEARN_LIVE_TEST_GEMINI_KEY"]?.trim() ?? "",
   claude: process.env["LEARN_LIVE_TEST_CLAUDE_KEY"]?.trim() ?? "",
+  openai: process.env["LEARN_LIVE_TEST_OPENAI_KEY"]?.trim() ?? "",
 };
 const wrongKeys = {
   gemini: ["AIza", "SyWrongKeyForTheLearnLiveCheck0000000"].join(""),
   claude: ["sk-ant-", "api03-wrong-key-for-the-learn-live-check"].join(""),
+  openai: ["sk-proj-", "wrong-key-for-the-learn-live-check"].join(""),
 };
 const askedModels = process.argv.slice(2);
 const prompt = `<context>
@@ -36,7 +38,7 @@ Question: In one sentence, what does compost add? Say which page it comes from.`
 
 let failures = 0;
 let tried = 0;
-for (const provider of ["gemini", "claude"] as const) {
+for (const provider of ["gemini", "claude", "openai"] as const) {
   const key = keys[provider];
   if (key === "") {
     console.log(`\n== ${provider}: skipped (no LEARN_LIVE_TEST_${provider.toUpperCase()}_KEY in .env)`);
@@ -45,14 +47,19 @@ for (const provider of ["gemini", "claude"] as const) {
   tried++;
   console.log(`\n== ${provider}`);
   const check = await providers.checkAiKey(provider, key);
-  console.log(check.ok ? "key check: accepted" : `key check: REFUSED (${check.problem.code}) "${check.problem.message}"`);
-  if (!check.ok) failures++;
+  console.log(check.ok ? `key check: accepted (${check.syncedModels.chat.length} chat models)` : `key check: REFUSED (${check.problem.code}) "${check.problem.message}"`);
+  if (!check.ok) {
+    failures++;
+    continue;
+  }
   const wrong = await providers.checkAiKey(provider, wrongKeys[provider]);
   const wrongOk = !wrong.ok && wrong.problem.code === "AI_WRONG_KEY";
   console.log(wrongOk ? `wrong key: refused as expected, "${wrong.ok ? "" : wrong.problem.message}"` : `wrong key: UNEXPECTED ${JSON.stringify(wrong)}`);
   if (!wrongOk) failures++;
 
-  const model = askedModels.find((id) => providers.isAiModel(provider, id)) ?? providers.aiDefaultModel(provider);
+  const syncedChat = check.syncedModels.chat;
+  const defaultModel = syncedChat.find((m) => m.isDefault)?.id ?? syncedChat[0]?.id ?? "";
+  const model = askedModels.find((id) => syncedChat.some((m) => m.id === id)) ?? defaultModel;
   let text = "";
   const started = Date.now();
   try {

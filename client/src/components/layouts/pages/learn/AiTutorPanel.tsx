@@ -7,7 +7,6 @@
 "use client";
 
 import { useState } from "react";
-import toast from "react-hot-toast";
 import { Loader2, Plus, X } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
@@ -16,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import AiConversation, { type AiAskContext } from "./AiConversation";
 import { AiChatMenu, AiModelPicker, AiNeedsKey } from "./AiChatControls";
+import { LearnInlineError } from "./LearnInlineError";
 
 export default function AiTutorPanel({
   documentId,
@@ -37,13 +37,15 @@ export default function AiTutorPanel({
   const createChat = useCreateAiChat();
   const { data: settingsData } = useAiSettings();
   const noKey = settingsData?.data.settings.provider === null;
+  const [panelError, setPanelError] = useState<string | null>(null);
 
   const startChat = async () => {
+    setPanelError(null);
     try {
       const result = await createChat.mutateAsync({ documentId });
       setChosenId(result.data.chat.id);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't start a chat."));
+      setPanelError(getErrorMessage(error, "We couldn't start a chat."));
     }
   };
 
@@ -54,12 +56,14 @@ export default function AiTutorPanel({
           <h2 className="text-sm font-bold">AI tutor</h2>
         </div>
         <div className="flex items-center gap-1">
-          {chat && <AiModelPicker chat={chat} />}
+          {chat && <AiModelPicker chat={chat} onError={setPanelError} />}
           <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onClose} aria-label="Close the AI tutor">
             <X className="h-4 w-4" />
           </Button>
         </div>
       </div>
+
+      <LearnInlineError message={panelError} onDismiss={() => setPanelError(null)} className="mx-3 mt-2" />
 
       {noKey && chatId !== null && <AiNeedsKey compact />}
       {isLoading ? (
@@ -113,7 +117,7 @@ export default function AiTutorPanel({
             >
               <Plus className="h-4 w-4" />
             </Button>
-            {chat && <AiChatMenu chat={chat} onDeleted={() => setChosenId(null)} />}
+            {chat && <AiChatMenu chat={chat} onDeleted={() => setChosenId(null)} onError={setPanelError} />}
           </div>
           <AiConversation
             key={chatId}

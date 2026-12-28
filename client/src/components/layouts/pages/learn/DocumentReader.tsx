@@ -51,6 +51,7 @@ import DocumentContent from "./DocumentContent";
 import { ConfirmDeleteDialog, MoveDialog, RenameDialog, ShareDialog } from "./LearnDialogs";
 import AiTutorPanel from "./AiTutorPanel";
 import { DictateButton, DocumentListenBar } from "./LearnAudioControls";
+import { LearnInlineError } from "./LearnInlineError";
 import { transcriptToNoteHtml } from "@/lib/features/learn/learnAudioApi";
 
 // The AI gets a picture of the PDF page at most this wide (smaller files, still legible).
@@ -186,6 +187,8 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [editorSeed, setEditorSeed] = useState<{ version: number; html: string } | null>(null);
   const [listenOpen, setListenOpen] = useState(false);
+  const [dictateError, setDictateError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"rename" | "move" | "share" | "delete" | "discard" | null>(null);
 
   const updateDocument = useUpdateDocument();
@@ -235,13 +238,16 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
   };
 
   const aiContext = {
-    currentPage: isPdf ? currentPage : undefined,
+    currentPage: isPdf ? currentPage : document.pageCount > 0 ? 1 : undefined,
+    pageCount: document.pageCount > 0 ? document.pageCount : undefined,
+    documentTitle: document.title,
     selection: selection || undefined,
     onClearSelection: () => setSelection(""),
     capturePage: isPdf && currentPage !== undefined ? () => capturePdfPage(currentPage) : undefined,
   };
 
   const save = async () => {
+    setActionError(null);
     try {
       await updateDocument.mutateAsync({ documentId: document.id, html: draft ?? document.bodyHtml ?? "" });
       toast.success("Note saved.");
@@ -249,7 +255,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
       setDraft(null);
       if (searchParams.get("edit")) router.replace(`/learn/doc/${document.id}`, { scroll: false });
     } catch (saveError) {
-      toast.error(getErrorMessage(saveError, "We couldn't save the note."));
+      setActionError(getErrorMessage(saveError, "We couldn't save the note."));
     }
   };
 
@@ -263,22 +269,25 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
   };
 
   const makeCopy = async () => {
+    setActionError(null);
     try {
       const result = await editableCopy.mutateAsync(document.id);
       toast.success("Editable copy made.");
       router.push(`/learn/doc/${result.data.document.id}?edit=1`);
     } catch (copyError) {
-      toast.error(getErrorMessage(copyError, "We couldn't make the copy."));
+      setActionError(getErrorMessage(copyError, "We couldn't make the copy."));
     }
   };
 
   const remove = async () => {
+    setActionError(null);
     try {
       await deleteDocument.mutateAsync(document.id);
       toast.success("Deleted.");
       router.replace(backHref);
     } catch (deleteError) {
-      toast.error(getErrorMessage(deleteError, "We couldn't delete it."));
+      setDialog(null);
+      setActionError(getErrorMessage(deleteError, "We couldn't delete it."));
     }
   };
 
@@ -352,7 +361,9 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
               <DictateButton
                 label="Dictate"
                 disabled={updateDocument.isPending}
+                onError={setDictateError}
                 onTranscript={(piece) => {
+                  setDictateError(null);
                   const base = draft ?? document.bodyHtml ?? "";
                   const nextHtml = `${base}${transcriptToNoteHtml(piece)}`;
                   setDraft(nextHtml);
@@ -440,6 +451,12 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
           )}
         </div>
 
+        <LearnInlineError
+          message={actionError}
+          onDismiss={() => setActionError(null)}
+          className="border-x-0 border-t-0"
+        />
+
         {listenOpen && !isEditing && (
           <DocumentListenBar
             key={`${document.id}-${currentPage ?? 1}`}
@@ -452,6 +469,11 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
 
         {isEditing ? (
           <div className="min-h-0 flex-1 overflow-y-auto">
+            <LearnInlineError
+              message={dictateError}
+              onDismiss={() => setDictateError(null)}
+              className="mx-auto mt-3 w-full max-w-3xl"
+            />
             <div className="mx-auto w-full max-w-3xl px-4 py-6 md:px-8">
               <RichTextEditor
                 key={editorSeed?.version ?? 0}

@@ -45,6 +45,7 @@ import {
 } from "@/lib/features/learn/learnSchema";
 import FieldCounter from "@/components/shared/FieldCounter";
 import { BookCoverPicker, ShelfDecorationPicker, ShelfWoodPicker } from "./bookshelf";
+import { LearnInlineError } from "./LearnInlineError";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -91,6 +92,7 @@ export function ShelfDialog({
   const updateShelf = useUpdateShelf();
   const [woodTone, setWoodTone] = useState<LearnShelfWoodTone>(shelf?.woodTone ?? "walnut");
   const [decoration, setDecoration] = useState<LearnShelfDecoration>(shelf?.decoration ?? "none");
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const form = useForm<ShelfFormValues>({
     resolver: zodResolver(shelfFormSchema) as Resolver<ShelfFormValues>,
     values: { name: shelf?.name ?? "", description: shelf?.description ?? "" },
@@ -99,7 +101,13 @@ export function ShelfDialog({
   const descriptionVal = useWatch({ control: form.control, name: "description" }) ?? "";
   const saving = createShelf.isPending || updateShelf.isPending;
 
+  const handleOpenChange = (next: boolean) => {
+    setSubmitError(null);
+    onOpenChange(next);
+  };
+
   const onSubmit = async (values: ShelfFormValues) => {
+    setSubmitError(null);
     try {
       const result = shelf
         ? await updateShelf.mutateAsync({
@@ -120,12 +128,12 @@ export function ShelfDialog({
       form.reset();
       onSaved?.(result.data.shelf);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't save the shelf."));
+      setSubmitError(getErrorMessage(error, "We couldn't save the shelf."));
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{shelf ? "Edit shelf" : "New shelf"}</DialogTitle>
@@ -169,8 +177,9 @@ export function ShelfDialog({
             />
             <ShelfWoodPicker value={woodTone} onChange={setWoodTone} disabled={saving} />
             <ShelfDecorationPicker value={decoration} onChange={setDecoration} disabled={saving} />
+            <LearnInlineError message={submitError} onDismiss={() => setSubmitError(null)} />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
               <Button type="submit" disabled={saving} className="font-bold">
@@ -216,6 +225,7 @@ export function UploadDialog({
   const [coverColor, setCoverColor] = useState<LearnBookCoverColor>("burgundy");
   const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [running, setRunning] = useState(false);
+  const [dropError, setDropError] = useState<string | null>(null);
 
   const selectedShelfWood: LearnShelfWoodTone =
     shelves.find((shelf) => shelf.id === shelfId)?.woodTone ?? "walnut";
@@ -224,13 +234,16 @@ export function UploadDialog({
   const previewKind = firstFile ? previewKindForFile(firstFile.name) : "PDF";
 
   const onDrop = (accepted: File[], rejected: FileRejection[]) => {
-    for (const rejection of rejected) {
-      const tooBig = rejection.errors.some((error) => error.code === "file-too-large");
-      toast.error(
-        tooBig
+    if (rejected.length > 0) {
+      const reasons = rejected.map((rejection) => {
+        const tooBig = rejection.errors.some((error) => error.code === "file-too-large");
+        return tooBig
           ? `${rejection.file.name} is larger than 25 MB.`
-          : `${rejection.file.name}: you can add PDF, Word (.docx), text and Markdown files.`,
-      );
+          : `${rejection.file.name}: you can add PDF, Word (.docx), text and Markdown files.`;
+      });
+      setDropError(reasons.join("\n"));
+    } else {
+      setDropError(null);
     }
     setQueue((current) => [...current, ...accepted.map((file) => ({ file, status: "waiting" as const }))]);
   };
@@ -243,7 +256,10 @@ export function UploadDialog({
 
   const close = (next: boolean) => {
     if (running) return;
-    if (!next) setQueue([]);
+    if (!next) {
+      setQueue([]);
+      setDropError(null);
+    }
     onOpenChange(next);
   };
 
@@ -306,6 +322,8 @@ export function UploadDialog({
           <p className="text-sm font-medium">{isDragActive ? "Drop the files here" : "Drop files here, or click to choose"}</p>
           <p className="text-xs text-muted-foreground">PDF, DOCX, TXT, MD · up to 25 MB each</p>
         </div>
+
+        <LearnInlineError message={dropError} onDismiss={() => setDropError(null)} />
 
         {queue.length > 0 && (
           <ul className="max-h-40 space-y-1 overflow-y-auto" aria-label="Files to add">
@@ -382,6 +400,7 @@ export function NewNoteDialog({
   const [shelfId, setShelfId] = useState<string>(defaultShelfId ?? shelves[0]?.id ?? "");
   const [coverStyle, setCoverStyle] = useState<LearnBookCoverStyle>("realistic");
   const [coverColor, setCoverColor] = useState<LearnBookCoverColor>("burgundy");
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const form = useForm<DocumentTitleFormValues>({
     resolver: zodResolver(documentTitleSchema) as Resolver<DocumentTitleFormValues>,
     defaultValues: { title: "" },
@@ -390,8 +409,14 @@ export function NewNoteDialog({
   const selectedShelfWood: LearnShelfWoodTone =
     shelves.find((shelf) => shelf.id === shelfId)?.woodTone ?? "walnut";
 
+  const handleOpenChange = (next: boolean) => {
+    setSubmitError(null);
+    onOpenChange(next);
+  };
+
   const onSubmit = async (values: DocumentTitleFormValues) => {
     if (!shelfId) return;
+    setSubmitError(null);
     try {
       const result = await createNote.mutateAsync({
         shelfId,
@@ -404,12 +429,12 @@ export function NewNoteDialog({
       form.reset();
       router.push(`/learn/doc/${result.data.document.id}?edit=1`);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't create the note."));
+      setSubmitError(getErrorMessage(error, "We couldn't create the note."));
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>New note</DialogTitle>
@@ -466,8 +491,9 @@ export function NewNoteDialog({
               woodTone={selectedShelfWood}
               disabled={createNote.isPending}
             />
+            <LearnInlineError message={submitError} onDismiss={() => setSubmitError(null)} />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
               <Button type="submit" disabled={createNote.isPending || !titleVal.trim() || !shelfId} className="font-bold">
@@ -508,18 +534,21 @@ export function ShareDialog({
   const [token, setToken] = useState<string | null>(target?.shareToken ?? null);
   const [sharesCount, setSharesCount] = useState<number>(target?.sharesCount ?? 0);
   const [copied, setCopied] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [shownFor, setShownFor] = useState<string | null>(target?.id ?? null);
   if ((target?.id ?? null) !== shownFor) {
     setShownFor(target?.id ?? null);
     setToken(target?.shareToken ?? null);
     setSharesCount(target?.sharesCount ?? 0);
     setCopied(false);
+    setActionError(null);
   }
   const pending = shareShelf.isPending || shareDocument.isPending;
   const link = token && typeof window !== "undefined" ? `${window.location.origin}/learn/shared/${token}` : "";
 
   const toggle = async (enabled: boolean) => {
     if (!target) return;
+    setActionError(null);
     try {
       if (target.kind === "shelf") {
         const result = await shareShelf.mutateAsync({ shelfId: target.id, enabled });
@@ -532,12 +561,13 @@ export function ShareDialog({
       }
       toast.success(enabled ? "Link turned on." : "Link turned off. It doesn't work anymore.");
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't change the sharing."));
+      setActionError(getErrorMessage(error, "We couldn't change the sharing."));
     }
   };
 
   const copy = async () => {
     if (!target || !link) return;
+    setActionError(null);
     try {
       await navigator.clipboard.writeText(link);
       setCopied(true);
@@ -553,7 +583,7 @@ export function ShareDialog({
         // Share count is best-effort; copying still succeeded.
       }
     } catch {
-      toast.error("We couldn't copy the link. Select it and copy it yourself.");
+      setActionError("We couldn't copy the link. Select it and copy it yourself.");
     }
   };
 
@@ -594,6 +624,7 @@ export function ShareDialog({
             </Button>
           </div>
         )}
+        <LearnInlineError message={actionError} onDismiss={() => setActionError(null)} />
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             Done
@@ -619,20 +650,23 @@ export function MoveDialog({
 }) {
   const updateDocument = useUpdateDocument();
   const [shelfId, setShelfId] = useState(document?.shelfId ?? "");
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [shownFor, setShownFor] = useState<string | null>(document?.id ?? null);
   if ((document?.id ?? null) !== shownFor) {
     setShownFor(document?.id ?? null);
     setShelfId(document?.shelfId ?? "");
+    setSubmitError(null);
   }
 
   const submit = async () => {
     if (!document) return;
+    setSubmitError(null);
     try {
       await updateDocument.mutateAsync({ documentId: document.id, shelfId });
       toast.success(`Moved to ${shelves.find((shelf) => shelf.id === shelfId)?.name ?? "the shelf"}.`);
       onOpenChange(false);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't move it."));
+      setSubmitError(getErrorMessage(error, "We couldn't move it."));
     }
   };
 
@@ -655,6 +689,7 @@ export function MoveDialog({
             ))}
           </SelectContent>
         </Select>
+        <LearnInlineError message={submitError} onDismiss={() => setSubmitError(null)} />
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
@@ -684,25 +719,32 @@ export function RenameDialog({
   document: { id: string; title: string } | null;
 }) {
   const updateDocument = useUpdateDocument();
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const form = useForm<DocumentTitleFormValues>({
     resolver: zodResolver(documentTitleSchema) as Resolver<DocumentTitleFormValues>,
     values: { title: document?.title ?? "" },
   });
   const titleVal = useWatch({ control: form.control, name: "title" }) ?? "";
 
+  const handleOpenChange = (next: boolean) => {
+    setSubmitError(null);
+    onOpenChange(next);
+  };
+
   const onSubmit = async (values: DocumentTitleFormValues) => {
     if (!document) return;
+    setSubmitError(null);
     try {
       await updateDocument.mutateAsync({ documentId: document.id, title: values.title });
       toast.success("Renamed.");
       onOpenChange(false);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't rename it."));
+      setSubmitError(getErrorMessage(error, "We couldn't rename it."));
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Rename</DialogTitle>
@@ -731,8 +773,9 @@ export function RenameDialog({
                 </FormItem>
               )}
             />
+            <LearnInlineError message={submitError} onDismiss={() => setSubmitError(null)} />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
               <Button type="submit" disabled={updateDocument.isPending || !titleVal.trim()} className="font-bold">

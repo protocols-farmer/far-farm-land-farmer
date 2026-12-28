@@ -89,6 +89,7 @@ import {
 } from "./ClassDialogs";
 import ClassHomeworkTab from "./ClassHomeworkTab";
 import { VoiceNoteDialog } from "./LearnAudioControls";
+import { LearnInlineError } from "./LearnInlineError";
 import {
   BookshelfCase,
   CustomizeBookDialog,
@@ -201,7 +202,10 @@ export default function ClassDetail({ classId }: { classId: string }) {
   const [removeMemberTarget, setRemoveMemberTarget] = useState<LearnClassMember | null>(null);
   const [banMemberTarget, setBanMemberTarget] = useState<LearnClassMember | null>(null);
   const [banReason, setBanReason] = useState("");
+  const [banError, setBanError] = useState<string | null>(null);
   const [unbanningUserId, setUnbanningUserId] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [createdBannerDismissed, setCreatedBannerDismissed] = useState(false);
   const showCreatedBanner = searchParams.get("created") === "1" && !createdBannerDismissed;
   const { data: aiSettingsData } = useAiSettings();
@@ -213,12 +217,13 @@ export default function ClassDetail({ classId }: { classId: string }) {
 
   const changeViewMode = (next: LearnViewMode) => {
     if (next === viewMode) return;
+    setPageError(null);
     setOptimisticViewMode(next);
     updateAiSettings.mutate(
       { libraryViewMode: next },
       {
         onSettled: () => setOptimisticViewMode(null),
-        onError: (err) => toast.error(getErrorMessage(err, "We couldn't save your view preference.")),
+        onError: (err) => setPageError(getErrorMessage(err, "We couldn't save your view preference.")),
       },
     );
   };
@@ -249,21 +254,24 @@ export default function ClassDetail({ classId }: { classId: string }) {
 
   const saveClassCover = async (values: { coverStyle: LearnBookCoverStyle; coverColor: LearnBookCoverColor }) => {
     if (!customizeDocTarget) return;
+    setPageError(null);
     try {
       await updateClassDoc.mutateAsync({ classId, documentId: customizeDocTarget.id, ...values });
       toast.success("Book cover saved.");
       setCustomizeDocTarget(null);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't update the cover."));
+      setCustomizeDocTarget(null);
+      setPageError(getErrorMessage(err, "We couldn't update the cover."));
     }
   };
 
   const handleClassDropAtSlot = async (docId: string, _targetShelfId: string, targetSlot: number) => {
     setDragState({ draggingDocId: null, sourceShelfId: null });
+    setPageError(null);
     try {
       await reorderClassDoc.mutateAsync({ classId, documentId: docId, shelfOrder: targetSlot });
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't move that book."));
+      setPageError(getErrorMessage(err, "We couldn't move that book."));
     }
   };
 
@@ -295,9 +303,10 @@ export default function ClassDetail({ classId }: { classId: string }) {
 
   const handleInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setInviteError(null);
     const parsed = classInviteSchema.safeParse({ username: inviteUsername });
     if (!parsed.success) {
-      toast.error(parsed.error.issues[0]?.message ?? "Enter a valid username.");
+      setInviteError(parsed.error.issues[0]?.message ?? "Enter a valid username.");
       return;
     }
     try {
@@ -309,12 +318,13 @@ export default function ClassDetail({ classId }: { classId: string }) {
         toast.success(`Invite sent to @${res.data.invite.user.username}.`);
       }
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't send that invite."));
+      setInviteError(getErrorMessage(err, "We couldn't send that invite."));
     }
   };
 
   const handleQuickCopyLink = async () => {
     if (!learnClass.joinToken || typeof window === "undefined") return;
+    setPageError(null);
     const url = `${window.location.origin}/learn/classes/join/${learnClass.joinToken}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -322,55 +332,64 @@ export default function ClassDetail({ classId }: { classId: string }) {
       toast.success("Join link copied.");
       window.setTimeout(() => setCopiedQuickLink(false), 2000);
     } catch {
-      toast.error("Couldn't copy the link.");
+      setPageError("Couldn't copy the link. Open Manage link to select and copy it.");
     }
   };
 
   const handleDeleteClass = async () => {
+    setPageError(null);
     try {
       await deleteClass.mutateAsync(classId);
       toast.success("Class deleted.");
       router.replace("/learn/classes");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't delete the class."));
+      setDeleteClassOpen(false);
+      setPageError(getErrorMessage(err, "We couldn't delete the class."));
     }
   };
 
   const handleLeaveClass = async () => {
+    setPageError(null);
     try {
       await leaveClass.mutateAsync(classId);
       toast.success(`You left ${learnClass.name}.`);
       router.replace("/learn/classes");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't leave the class."));
+      setLeaveOpen(false);
+      setPageError(getErrorMessage(err, "We couldn't leave the class."));
     }
   };
 
   const handleDeleteDoc = async () => {
     if (!deleteDocTarget) return;
+    setPageError(null);
     try {
       await deleteDoc.mutateAsync({ classId, documentId: deleteDocTarget.id });
       toast.success("Deleted.");
       setDeleteDocTarget(null);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't delete that document."));
+      setDeleteDocTarget(null);
+      setPageError(getErrorMessage(err, "We couldn't delete that document."));
     }
   };
 
   const handleRemoveMember = async () => {
     if (!removeMemberTarget) return;
+    setPageError(null);
     try {
       await removeMember.mutateAsync({ classId, userId: removeMemberTarget.userId });
       toast.success(`Kicked @${removeMemberTarget.user.username}.`);
       setRemoveMemberTarget(null);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't remove that member."));
+      setRemoveMemberTarget(null);
+      setPageError(getErrorMessage(err, "We couldn't remove that member."));
     }
   };
 
   const handleBanMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!banMemberTarget) return;
+    setBanError(null);
     try {
       await banMember.mutateAsync({
         classId,
@@ -381,17 +400,18 @@ export default function ClassDetail({ classId }: { classId: string }) {
       setBanMemberTarget(null);
       setBanReason("");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't ban that member."));
+      setBanError(getErrorMessage(err, "We couldn't ban that member."));
     }
   };
 
   const handleUnbanMember = async (userId: string, username: string) => {
+    setPageError(null);
     setUnbanningUserId(userId);
     try {
       await unbanMember.mutateAsync({ classId, userId });
       toast.success(`Unbanned @${username}.`);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't unban that member."));
+      setPageError(getErrorMessage(err, "We couldn't unban that member."));
     } finally {
       setUnbanningUserId(null);
     }
@@ -487,6 +507,8 @@ export default function ClassDetail({ classId }: { classId: string }) {
             </div>
           </div>
         </header>
+
+        <LearnInlineError message={pageError} onDismiss={() => setPageError(null)} />
 
         {/* Immediate post-create join link card */}
         {showCreatedBanner && isOwner && learnClass.joinToken && (
@@ -757,6 +779,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
                       Invite
                     </Button>
                   </form>
+                  <LearnInlineError message={inviteError} onDismiss={() => setInviteError(null)} />
                 </Card>
 
                 {/* Quick join link status */}
@@ -812,11 +835,12 @@ export default function ClassDetail({ classId }: { classId: string }) {
                           variant="outline"
                           disabled={declineRequest.isPending || approveRequest.isPending}
                           onClick={async () => {
+                            setPageError(null);
                             try {
                               await declineRequest.mutateAsync({ classId, requestId: reqItem.id });
                               toast.success("Request declined.");
                             } catch (err) {
-                              toast.error(getErrorMessage(err, "We couldn't decline that request."));
+                              setPageError(getErrorMessage(err, "We couldn't decline that request."));
                             }
                           }}
                           className="font-bold"
@@ -827,11 +851,12 @@ export default function ClassDetail({ classId }: { classId: string }) {
                           size="sm"
                           disabled={approveRequest.isPending || declineRequest.isPending}
                           onClick={async () => {
+                            setPageError(null);
                             try {
                               await approveRequest.mutateAsync({ classId, requestId: reqItem.id });
                               toast.success(`${reqItem.user.displayName} joined the class.`);
                             } catch (err) {
-                              toast.error(getErrorMessage(err, "We couldn't approve that request."));
+                              setPageError(getErrorMessage(err, "We couldn't approve that request."));
                             }
                           }}
                           className="font-bold"
@@ -871,11 +896,12 @@ export default function ClassDetail({ classId }: { classId: string }) {
                         variant="ghost"
                         disabled={cancelInvite.isPending}
                         onClick={async () => {
+                          setPageError(null);
                           try {
                             await cancelInvite.mutateAsync({ classId, inviteId: inv.id });
                             toast.success("Invite cancelled.");
                           } catch (err) {
-                            toast.error(getErrorMessage(err, "We couldn't cancel that invite."));
+                            setPageError(getErrorMessage(err, "We couldn't cancel that invite."));
                           }
                         }}
                         className="text-xs font-bold text-muted-foreground hover:text-destructive"
@@ -938,6 +964,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
                             onClick={() => {
                               setBanMemberTarget(member);
                               setBanReason("");
+                              setBanError(null);
                             }}
                             className="h-8 px-2.5 text-xs font-bold text-destructive hover:text-destructive"
                             aria-label={`Ban ${member.user.username}`}
@@ -1080,6 +1107,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
               if (!open) {
                 setBanMemberTarget(null);
                 setBanReason("");
+                setBanError(null);
               }
             }}
           >
@@ -1106,6 +1134,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
                     placeholder="Why are you banning this member?"
                   />
                 </div>
+                <LearnInlineError message={banError} onDismiss={() => setBanError(null)} />
                 <DialogFooter>
                   <Button
                     type="button"
@@ -1113,6 +1142,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
                     onClick={() => {
                       setBanMemberTarget(null);
                       setBanReason("");
+                      setBanError(null);
                     }}
                   >
                     Cancel

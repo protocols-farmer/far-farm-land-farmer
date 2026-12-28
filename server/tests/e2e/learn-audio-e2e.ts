@@ -110,16 +110,20 @@ try {
   const s0 = await call(alice, "GET", "/learn/ai/settings");
   const audio0 = s0.json?.data?.settings?.audio;
   check(
-    "defaults to browser TTS/STT with Gemini model/voice catalogs",
+    "defaults to browser TTS/STT with zero hardcoded models or voices before keys are added",
     s0.status === 200 &&
       audio0?.ttsEngine === "browser" &&
       audio0?.sttEngine === "browser" &&
-      audio0?.ttsModel === "gemini-3.8-flash-lite-tts" &&
-      audio0?.ttsVoice === "Kore" &&
-      audio0?.sttModel === "gemini-3.5-transcribe" &&
-      audio0?.ttsModels?.length >= 3 &&
-      audio0?.ttsVoices?.length >= 6 &&
-      audio0?.sttModels?.length >= 2,
+      audio0?.ttsModel === null &&
+      audio0?.sttModel === null &&
+      audio0?.ttsModels?.length === 0 &&
+      audio0?.ttsVoices?.length === 0 &&
+      audio0?.sttModels?.length === 0 &&
+      audio0?.openaiTtsModel === null &&
+      audio0?.openaiSttModel === null &&
+      audio0?.openaiTtsModels?.length === 0 &&
+      audio0?.openaiTtsVoices?.length === 0 &&
+      audio0?.openaiSttModels?.length === 0,
     audio0,
   );
 
@@ -142,7 +146,19 @@ try {
   // 2. Saving Gemini key, audio settings & key-removal fallback
   // -------------------------------------------------------------------------
   console.log("\n2. Audio settings persistence & key-removal fallback");
-  await call(alice, "PUT", "/learn/ai/keys/gemini", { key: "test-gemini-audio-2222" });
+  const savedGem = await call(alice, "PUT", "/learn/ai/keys/gemini", { key: "test-gemini-audio-2222" });
+  const gemAudio = savedGem.json?.data?.settings?.audio;
+  check(
+    "saving Gemini key syncs Gemini TTS/STT models and unlocks Gemini voices",
+    savedGem.status === 200 &&
+      gemAudio?.ttsModel === "gemini-3.8-flash-lite-tts" &&
+      gemAudio?.ttsVoice === "Kore" &&
+      gemAudio?.sttModel === "gemini-3.5-transcribe" &&
+      gemAudio?.ttsModels?.length >= 3 &&
+      gemAudio?.ttsVoices?.length >= 6 &&
+      gemAudio?.sttModels?.length >= 2,
+    gemAudio,
+  );
 
   const badVoice = await call(alice, "PATCH", "/learn/ai/settings", { ttsVoice: "NotARealVoice" });
   check("unknown ttsVoice -> 400 AI_UNKNOWN_VOICE", badVoice.status === 400 && badVoice.json?.error?.code === "AI_UNKNOWN_VOICE");

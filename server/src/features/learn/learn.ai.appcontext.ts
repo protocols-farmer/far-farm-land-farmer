@@ -22,11 +22,11 @@ const APP_GUIDE_TEXT = `Far Farm Land features and pages:
 - Profile & Account Settings (/profile, /settings): profile, password, Google/GitHub OAuth, sessions, light/dark theme, in-app notifications, email digest preferences, and issue reporting (/report-issue).
 - Learn mini-app (/learn):
   - Library (/learn): personal shelves (Grid or wooden Bookshelf view with book styles, colors, decorations, drag-to-reorder), private PDF/Word/text/Markdown uploads, rich notes, full-text search, and read-only share links (/learn/shared/:token).
-  - Document Reader (/learn/doc/:id): read PDFs/Word/Markdown/notes with the AI tutor side panel and Listen (Text-to-Speech: free browser voice or Gemini AI).
+  - Document Reader (/learn/doc/:id): read PDFs/Word/Markdown/notes with the AI tutor side panel and Listen (Text-to-Speech: free browser voice, Gemini AI, or OpenAI).
   - Ask AI (/learn/ai): general AI chats with optional multi-document reading (up to 5 docs) and Whole-App Assistant mode.
   - Classes (/learn/classes): anyone can create a class with its own private class shelf, private class chat room, join links (instant or approval-gated), in-app invites, and Homework (drafts, locked published questions, 4 question types, due & late dates, server-side timer, manual & AI draft grading, appeals).
-  - Audio & Voice Notes: free Browser voice/dictation and Gemini AI voices/transcription (including uploading audio files into notes).
-  - Learn Settings (/learn/settings): bring your own Gemini and/or Claude API keys, pick default text models, and pick default TTS/STT voice & transcription engines.`;
+  - Audio & Voice Notes: free Browser voice/dictation and Gemini AI or OpenAI voices/transcription (including uploading audio files into notes).
+  - Learn Settings (/learn/settings): bring your own Gemini, Claude, and/or OpenAI API keys (with live model syncing), pick default text models, and pick default TTS/STT voice & transcription engines.`;
 
 const APP_CONTEXT_MAX_CHARS = 24000;
 

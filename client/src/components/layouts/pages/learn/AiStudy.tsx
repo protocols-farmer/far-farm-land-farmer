@@ -5,6 +5,7 @@
 // up to 5 documents of the library. On phones the list and the chat take turns.
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { formatDistanceToNow } from "date-fns";
@@ -26,6 +27,7 @@ import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import AiConversation from "./AiConversation";
 import { AiChatMenu, AiModelPicker, AiNeedsKey } from "./AiChatControls";
+import { LearnInlineError } from "./LearnInlineError";
 
 const WHOLE_APP_STARTERS = [
   "What homework do I have coming up?",
@@ -46,25 +48,28 @@ export default function AiStudy() {
   const updateChat = useUpdateAiChat();
   const { data: settingsData } = useAiSettings();
   const noKey = settingsData?.data.settings.provider === null;
+  const [pageError, setPageError] = useState<string | null>(null);
 
   const open = (id: string | null) => router.replace(id ? `/learn/ai?chat=${id}` : "/learn/ai", { scroll: false });
 
   const startChat = async (appContext = false) => {
+    setPageError(null);
     try {
       const result = await createChat.mutateAsync(appContext ? { appContext: true } : {});
       open(result.data.chat.id);
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't start a chat."));
+      setPageError(getErrorMessage(error, "We couldn't start a chat."));
     }
   };
 
   const toggleWholeApp = async (enabled: boolean) => {
     if (!chat) return;
+    setPageError(null);
     try {
       await updateChat.mutateAsync({ chatId: chat.id, appContext: enabled });
       toast.success(enabled ? "Whole-app mode turned on." : "Whole-app mode turned off.");
     } catch (error) {
-      toast.error(getErrorMessage(error, "We couldn't update whole-app mode."));
+      setPageError(getErrorMessage(error, "We couldn't update whole-app mode."));
     }
   };
 
@@ -121,6 +126,7 @@ export default function AiStudy() {
       </aside>
 
       <section className={cn("min-w-0 flex-1 flex-col", chatId ? "flex" : "hidden md:flex")}>
+        <LearnInlineError message={pageError} onDismiss={() => setPageError(null)} className="mx-3 mt-2" />
         {chatId && chat ? (
           <>
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
@@ -154,8 +160,8 @@ export default function AiStudy() {
                   onCheckedChange={(checked) => void toggleWholeApp(checked)}
                 />
               </div>
-              <AiModelPicker chat={chat} />
-              <AiChatMenu chat={chat} onDeleted={() => open(null)} />
+              <AiModelPicker chat={chat} onError={setPageError} />
+              <AiChatMenu chat={chat} onDeleted={() => open(null)} onError={setPageError} />
             </div>
             <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
               <AiConversation

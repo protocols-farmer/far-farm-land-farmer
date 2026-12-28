@@ -119,10 +119,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <body
-        className={`${comfortaa.variable} ${geistMono.variable} ${mobalys.variable} antialiased min-h-screen font-sans selection:bg-primary/30`}
-      >
+    <html
+      lang="en"
+      className={`${comfortaa.variable} ${geistMono.variable} ${mobalys.variable}`}
+      suppressHydrationWarning
+    >
+      <body className="antialiased min-h-screen font-sans selection:bg-primary/30">
         <Background />
         <QueryProvider>
           <ThemeProvider

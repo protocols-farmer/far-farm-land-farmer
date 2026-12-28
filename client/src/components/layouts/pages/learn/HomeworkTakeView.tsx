@@ -52,6 +52,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
+import { LearnInlineError } from "./LearnInlineError";
 
 const formatCountdown = (ms: number): string => {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -123,6 +124,18 @@ export default function HomeworkTakeView({
   const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
   const [appealMessage, setAppealMessage] = useState("");
   const [appealOpen, setAppealOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [appealError, setAppealError] = useState<string | null>(null);
+  const [questionErrors, setQuestionErrors] = useState<Record<string, string>>({});
+
+  const clearQuestionError = (questionId: string) => {
+    setQuestionErrors((prev) => {
+      if (!(questionId in prev)) return prev;
+      const next = { ...prev };
+      delete next[questionId];
+      return next;
+    });
+  };
 
   const [nowMs] = useState(() => Date.now());
   const answersByQuestion = new Map(sub?.answers.map((a) => [a.questionId, a]) ?? []);
@@ -131,15 +144,17 @@ export default function HomeworkTakeView({
   const isPastDue = homework.dueAt !== null && new Date(homework.dueAt).getTime() <= nowMs;
 
   const handleStart = async () => {
+    setActionError(null);
     try {
       await startHw.mutateAsync({ classId, homeworkId: homework.id });
       toast.success("Homework started.");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't start the homework."));
+      setActionError(getErrorMessage(err, "We couldn't start the homework."));
     }
   };
 
   const handleSaveMcq = async (questionId: string, indices: number[]) => {
+    clearQuestionError(questionId);
     setSavingQuestionId(questionId);
     try {
       await saveAnswer.mutateAsync({
@@ -150,10 +165,13 @@ export default function HomeworkTakeView({
       });
     } catch (err) {
       if (isApiError(err) && err.code === "HOMEWORK_AUTO_SUBMITTED") {
-        toast.error("Time ran out — your saved answers were submitted automatically.");
+        setActionError("Time ran out — your saved answers were submitted automatically.");
         onRefresh();
       } else {
-        toast.error(getErrorMessage(err, "We couldn't save that answer."));
+        setQuestionErrors((prev) => ({
+          ...prev,
+          [questionId]: getErrorMessage(err, "We couldn't save that answer."),
+        }));
       }
     } finally {
       setSavingQuestionId(null);
@@ -163,6 +181,7 @@ export default function HomeworkTakeView({
   const handleSaveText = async (questionId: string, text: string) => {
     const existing = answersByQuestion.get(questionId)?.answerText ?? "";
     if (text === existing) return;
+    clearQuestionError(questionId);
     setSavingQuestionId(questionId);
     try {
       await saveAnswer.mutateAsync({
@@ -173,10 +192,13 @@ export default function HomeworkTakeView({
       });
     } catch (err) {
       if (isApiError(err) && err.code === "HOMEWORK_AUTO_SUBMITTED") {
-        toast.error("Time ran out — your saved answers were submitted automatically.");
+        setActionError("Time ran out — your saved answers were submitted automatically.");
         onRefresh();
       } else {
-        toast.error(getErrorMessage(err, "We couldn't save that answer."));
+        setQuestionErrors((prev) => ({
+          ...prev,
+          [questionId]: getErrorMessage(err, "We couldn't save that answer."),
+        }));
       }
     } finally {
       setSavingQuestionId(null);
@@ -184,16 +206,20 @@ export default function HomeworkTakeView({
   };
 
   const handleFileUpload = async (questionId: string, file: File) => {
+    clearQuestionError(questionId);
     setSavingQuestionId(questionId);
     try {
       await uploadFile.mutateAsync({ classId, homeworkId: homework.id, questionId, file });
       toast.success(`Uploaded ${file.name}.`);
     } catch (err) {
       if (isApiError(err) && err.code === "HOMEWORK_AUTO_SUBMITTED") {
-        toast.error("Time ran out — your saved answers were submitted automatically.");
+        setActionError("Time ran out — your saved answers were submitted automatically.");
         onRefresh();
       } else {
-        toast.error(getErrorMessage(err, "We couldn't upload that file."));
+        setQuestionErrors((prev) => ({
+          ...prev,
+          [questionId]: getErrorMessage(err, "We couldn't upload that file."),
+        }));
       }
     } finally {
       setSavingQuestionId(null);
@@ -201,6 +227,7 @@ export default function HomeworkTakeView({
   };
 
   const handleSubmit = async () => {
+    setActionError(null);
     // Flush any unsaved text inputs first.
     for (const q of homework.questions) {
       if (q.kind === "short" || q.kind === "long") {
@@ -215,7 +242,7 @@ export default function HomeworkTakeView({
       toast.success("Homework submitted.");
       setSubmitConfirmOpen(false);
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't submit your homework."));
+      setActionError(getErrorMessage(err, "We couldn't submit your homework."));
       setSubmitConfirmOpen(false);
       onRefresh();
     }
@@ -223,9 +250,12 @@ export default function HomeworkTakeView({
 
   const handleAppeal = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAppealError(null);
     const parsed = homeworkAppealFormSchema.safeParse({ message: appealMessage });
     if (!parsed.success) {
-      toast.error(parsed.error.issues[0]?.message ?? "Please write at least 5 characters explaining what you want reviewed.");
+      setAppealError(
+        parsed.error.issues[0]?.message ?? "Please write at least 5 characters explaining what you want reviewed.",
+      );
       return;
     }
     try {
@@ -234,7 +264,7 @@ export default function HomeworkTakeView({
       setAppealOpen(false);
       setAppealMessage("");
     } catch (err) {
-      toast.error(getErrorMessage(err, "We couldn't submit your appeal."));
+      setAppealError(getErrorMessage(err, "We couldn't submit your appeal."));
     }
   };
 
@@ -311,6 +341,7 @@ export default function HomeworkTakeView({
                 The due date has passed — your submission will be marked late.
               </p>
             )}
+            <LearnInlineError message={actionError} onDismiss={() => setActionError(null)} />
             <Button onClick={() => void handleStart()} disabled={startHw.isPending} className="font-bold">
               {startHw.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Play className="mr-2 h-4 w-4" />}
               Start homework
@@ -372,6 +403,8 @@ export default function HomeworkTakeView({
         </div>
       </Card>
 
+      <LearnInlineError message={actionError} onDismiss={() => setActionError(null)} />
+
       {homework.questionFile && (
         <Card
           className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4"
@@ -429,8 +462,17 @@ export default function HomeworkTakeView({
               placeholder="Explain why you think a question deserves another look..."
               maxLength={LEARN_HOMEWORK_APPEAL_MAX_LENGTH}
             />
+            <LearnInlineError message={appealError} onDismiss={() => setAppealError(null)} />
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => setAppealOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setAppealOpen(false);
+                  setAppealError(null);
+                }}
+              >
                 Cancel
               </Button>
               <Button type="submit" size="sm" disabled={appealHw.isPending} className="font-bold">
@@ -619,6 +661,11 @@ export default function HomeworkTakeView({
                   <p className="mt-1 whitespace-pre-wrap text-foreground">{q.modelAnswer}</p>
                 </div>
               )}
+
+              <LearnInlineError
+                message={questionErrors[q.id] ?? null}
+                onDismiss={() => clearQuestionError(q.id)}
+              />
             </Card>
           );
         })}

@@ -9,24 +9,63 @@
 // Questions: "[slow]" answers slowly (for stopping), "[fail]" fails after the first
 // words, "[busy]" fails at once as a busy AI, "[decline]" declines.
 
-import { CLAUDE_DEFAULT_MODEL, CLAUDE_MODELS } from "./claude/claude.models.ts";
-import {
-  GEMINI_DEFAULT_MODEL,
-  GEMINI_DEFAULT_STT_MODEL,
-  GEMINI_DEFAULT_TTS_MODEL,
-  GEMINI_MODELS,
-  GEMINI_STT_MODELS,
-  GEMINI_TTS_MODELS,
-} from "./gemini/gemini.models.ts";
-import {
-  OPENAI_DEFAULT_MODEL,
-  OPENAI_DEFAULT_STT_MODEL,
-  OPENAI_DEFAULT_TTS_MODEL,
-  OPENAI_MODELS,
-  OPENAI_STT_MODELS,
-  OPENAI_TTS_MODELS,
-} from "./openai/openai.models.ts";
-import type { LearnAiProvider, LearnAiSyncedModels } from "./learn.types.ts";
+import type { LearnAiModelOption, LearnAiProvider, LearnAiSyncedModels } from "./learn.types.ts";
+
+// Offline test fixtures returned ONLY when checkTestKey() runs under NODE_ENV=test.
+// Production & development never use these — they always sync live from the provider's Models API.
+export const TEST_GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
+export const TEST_CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5";
+export const TEST_OPENAI_DEFAULT_MODEL = "gpt-5-mini";
+
+const TEST_GEMINI_CHAT: readonly LearnAiModelOption[] = [
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite", isDefault: true },
+  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite", isDefault: false },
+  { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash", isDefault: false },
+  { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash", isDefault: false },
+  { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash", isDefault: false },
+  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", isDefault: false },
+  { id: "gemini-4-helium", label: "Gemini 4 Helium", isDefault: false },
+  { id: "gemini-4-carbon", label: "Gemini 4 Carbon", isDefault: false },
+];
+
+const TEST_GEMINI_TTS: readonly LearnAiModelOption[] = [
+  { id: "gemini-3.8-flash-lite-tts", label: "Gemini 3.8 Flash Lite TTS", isDefault: true },
+  { id: "gemini-3.8-flash-tts", label: "Gemini 3.8 Flash TTS", isDefault: false },
+  { id: "gemini-3.1-flash-tts-preview", label: "Gemini 3.1 Flash TTS Preview", isDefault: false },
+];
+
+const TEST_GEMINI_STT: readonly LearnAiModelOption[] = [
+  { id: "gemini-3.5-transcribe", label: "Gemini 3.5 Transcribe", isDefault: true },
+  { id: "gemini-transcribe-1", label: "Gemini Transcribe 1", isDefault: false },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite", isDefault: false },
+];
+
+const TEST_CLAUDE_CHAT: readonly LearnAiModelOption[] = [
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", isDefault: true },
+  { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", isDefault: false },
+  { id: "claude-opus-5-6", label: "Claude Opus 5.6", isDefault: false },
+  { id: "claude-fable-5-2", label: "Claude Fable 5.2", isDefault: false },
+];
+
+const TEST_OPENAI_CHAT: readonly LearnAiModelOption[] = [
+  { id: "gpt-5-mini", label: "GPT-5 Mini", isDefault: true },
+  { id: "gpt-5", label: "GPT-5", isDefault: false },
+  { id: "gpt-4.1-mini", label: "GPT-4.1 Mini", isDefault: false },
+  { id: "gpt-4o-mini", label: "GPT-4o Mini", isDefault: false },
+  { id: "o4-mini", label: "o4-mini", isDefault: false },
+];
+
+const TEST_OPENAI_TTS: readonly LearnAiModelOption[] = [
+  { id: "gpt-4o-mini-tts", label: "GPT-4o Mini TTS", isDefault: true },
+  { id: "tts-1", label: "TTS-1", isDefault: false },
+  { id: "tts-1-hd", label: "TTS-1 HD", isDefault: false },
+];
+
+const TEST_OPENAI_STT: readonly LearnAiModelOption[] = [
+  { id: "gpt-4o-mini-transcribe", label: "GPT-4o Mini Transcribe", isDefault: true },
+  { id: "gpt-4o-transcribe", label: "GPT-4o Transcribe", isDefault: false },
+  { id: "whisper-1", label: "Whisper 1", isDefault: false },
+];
 
 export type TestAiProblem = { code: string; message: string };
 
@@ -50,7 +89,7 @@ export const checkTestKey = (
   }
   const withExtra = apiKey.startsWith("test-refreshed");
   if (provider === "gemini") {
-    const chat = GEMINI_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === GEMINI_DEFAULT_MODEL }));
+    const chat = [...TEST_GEMINI_CHAT];
     if (withExtra) {
       chat.push({ id: "gemini-4-helium-live", label: "Gemini 4 Helium Live", isDefault: false });
     }
@@ -58,13 +97,13 @@ export const checkTestKey = (
       ok: true,
       syncedModels: {
         chat: chat,
-        tts: GEMINI_TTS_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === GEMINI_DEFAULT_TTS_MODEL })),
-        stt: GEMINI_STT_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === GEMINI_DEFAULT_STT_MODEL })),
+        tts: [...TEST_GEMINI_TTS],
+        stt: [...TEST_GEMINI_STT],
       },
     };
   }
   if (provider === "claude") {
-    const chat = CLAUDE_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === CLAUDE_DEFAULT_MODEL }));
+    const chat = [...TEST_CLAUDE_CHAT];
     if (withExtra) {
       chat.push({ id: "claude-sonnet-5-7", label: "Claude Sonnet 5.7", isDefault: false });
     }
@@ -77,7 +116,7 @@ export const checkTestKey = (
       },
     };
   }
-  const chat = OPENAI_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === OPENAI_DEFAULT_MODEL }));
+  const chat = [...TEST_OPENAI_CHAT];
   if (withExtra) {
     chat.push({ id: "gpt-5-nano", label: "GPT-5 Nano", isDefault: false });
   }
@@ -85,8 +124,8 @@ export const checkTestKey = (
     ok: true,
     syncedModels: {
       chat: chat,
-      tts: OPENAI_TTS_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === OPENAI_DEFAULT_TTS_MODEL })),
-      stt: OPENAI_STT_MODELS.map((m) => ({ id: m.id, label: m.label, isDefault: m.id === OPENAI_DEFAULT_STT_MODEL })),
+      tts: [...TEST_OPENAI_TTS],
+      stt: [...TEST_OPENAI_STT],
     },
   };
 };

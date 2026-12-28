@@ -49,38 +49,74 @@ const GEMINI_KEY_CHECK_TIMEOUT_MS = 25000;
 
 export const explainGeminiError = (err: unknown): GeminiProblem => {
   if (err instanceof ApiError) {
-    const text = err.message;
-    if (err.status === 400 && /API[_ ]key|API_KEY_INVALID/i.test(text)) {
-      return { code: "AI_WRONG_KEY", message: "Google says this Gemini key isn't valid. Check it in Learn settings." };
+    const rawText = typeof err.message === "string" ? err.message.trim() : "";
+    let providerMessage = rawText;
+    let providerStatus = "";
+    const jsonStart = rawText.indexOf("{");
+    if (jsonStart !== -1) {
+      try {
+        const parsed = JSON.parse(rawText.slice(jsonStart)) as { error?: { message?: unknown; status?: unknown } };
+        if (typeof parsed.error?.message === "string" && parsed.error.message.trim() !== "") {
+          providerMessage = parsed.error.message.trim();
+        }
+        if (typeof parsed.error?.status === "string" && parsed.error.status.trim() !== "") {
+          providerStatus = parsed.error.status.trim();
+        }
+      } catch {
+        // Keep rawText as-is if it isn't valid JSON.
+      }
+    }
+    const cleanDetail = providerMessage.replace(/\s+/g, " ").slice(0, 400);
+    const statusLabel = providerStatus !== "" ? `HTTP ${err.status} ${providerStatus}` : `HTTP ${err.status}`;
+    const detailSuffix = cleanDetail !== "" ? ` (${statusLabel}: ${cleanDetail})` : ` (${statusLabel})`;
+
+    if (err.status === 400 && /API[_ ]key|API_KEY_INVALID/i.test(rawText)) {
+      return {
+        code: "AI_WRONG_KEY",
+        message: `Google says this Gemini key isn't valid. Check it in Learn settings.${detailSuffix}`,
+      };
     }
     if (err.status === 401 || err.status === 403) {
       return {
         code: "AI_NO_ACCESS",
-        message: "Google refused this Gemini key (it may be restricted or turned off). Check it in Google AI Studio.",
+        message: `Google refused this Gemini key (it may be restricted or turned off). Check it in Google AI Studio.${detailSuffix}`,
       };
     }
     if (err.status === 404) {
       return {
         code: "AI_MODEL_UNAVAILABLE",
-        message: "Google doesn't offer this Gemini model to your account. Pick another model.",
+        message: `Google doesn't offer this Gemini model to your account. Pick another model.${detailSuffix}`,
       };
     }
     if (err.status === 429) {
       return {
         code: "AI_LIMIT_REACHED",
-        message: "Your Gemini plan's limit for this model is reached (or it isn't in your plan). Wait a little, or pick another model.",
+        message: `Your Gemini plan's limit for this model is reached (or it isn't in your plan). Wait a little, or pick another model.${detailSuffix}`,
       };
     }
     if (err.status >= 500) {
-      return { code: "AI_BUSY", message: "Gemini is busy right now. Try again in a moment, or pick another model." };
+      return {
+        code: "AI_BUSY",
+        message: `Gemini is busy right now. Try again in a moment, or pick another model.${detailSuffix}`,
+      };
     }
-    return { code: "AI_FAILED", message: "Gemini couldn't answer this question. Try again." };
+    return {
+      code: "AI_FAILED",
+      message: `Gemini couldn't complete this request.${detailSuffix}`,
+    };
   }
   if (err instanceof TypeError) {
     // fetch failed: no connection to Google.
-    return { code: "AI_UNREACHABLE", message: "We couldn't reach Gemini. Try again in a moment." };
+    const detail = err.message.trim() !== "" ? ` (${err.message.trim().slice(0, 200)})` : "";
+    return { code: "AI_UNREACHABLE", message: `We couldn't reach Gemini. Try again in a moment.${detail}` };
   }
-  return { code: "AI_FAILED", message: "Gemini couldn't answer this question. Try again." };
+  if (err instanceof Error && err.message.trim() !== "") {
+    return {
+      code: "AI_FAILED",
+      message: `Gemini couldn't complete this request. (${err.message.trim().replace(/\s+/g, " ").slice(0, 300)})`,
+    };
+  }
+  return { code: "AI_FAILED", message: "Gemini couldn't complete this request. Try again." };
 };
 
 export const checkGeminiKey = async (
@@ -159,32 +195,13 @@ export const checkGeminiKey = async (
     }
   }
 
-  let defaultChatId = "";
-  const preferredChat = ["gemini-3.5-flash-lite", "gemini-3.8-flash-lite", "gemini-2.5-flash-lite"];
-  for (const candidate of preferredChat) {
-    if (chatRaw.some((m) => m.id === candidate)) {
-      defaultChatId = candidate;
-      break;
-    }
-  }
-  if (defaultChatId === "") {
-    const flashLite = chatRaw.find((m) => /flash-lite/i.test(m.id));
-    const flash = chatRaw.find((m) => /flash/i.test(m.id));
-    defaultChatId = flashLite?.id ?? flash?.id ?? chatRaw[0]?.id ?? "";
-  }
+  // Pick lightweight default models dynamically from whatever Google returned for this key.
+  const flashLiteChat = chatRaw.find((m) => /flash-lite/i.test(m.id));
+  const flashChat = chatRaw.find((m) => /flash/i.test(m.id));
+  const defaultChatId = flashLiteChat?.id ?? flashChat?.id ?? chatRaw[0]?.id ?? "";
 
-  let defaultTtsId = "";
-  const preferredTts = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"];
-  for (const candidate of preferredTts) {
-    if (ttsRaw.some((m) => m.id === candidate)) {
-      defaultTtsId = candidate;
-      break;
-    }
-  }
-  if (defaultTtsId === "") {
-    const flashLiteTts = ttsRaw.find((m) => /flash-lite/i.test(m.id));
-    defaultTtsId = flashLiteTts?.id ?? ttsRaw[0]?.id ?? "";
-  }
+  const flashLiteTts = ttsRaw.find((m) => /flash-lite/i.test(m.id));
+  const defaultTtsId = flashLiteTts?.id ?? ttsRaw[0]?.id ?? "";
 
   // Dedicated transcribe models plus the default flash chat model (Gemini multimodal can transcribe audio too).
   if (defaultChatId !== "" && !seenStt.has(defaultChatId)) {
@@ -195,18 +212,8 @@ export const checkGeminiKey = async (
     }
   }
 
-  let defaultSttId = "";
-  const preferredStt = ["gemini-3.5-transcribe", "gemini-transcribe-1"];
-  for (const candidate of preferredStt) {
-    if (sttRaw.some((m) => m.id === candidate)) {
-      defaultSttId = candidate;
-      break;
-    }
-  }
-  if (defaultSttId === "") {
-    const anyTranscribe = sttRaw.find((m) => /transcribe/i.test(m.id));
-    defaultSttId = anyTranscribe?.id ?? sttRaw[0]?.id ?? "";
-  }
+  const anyTranscribe = sttRaw.find((m) => /transcribe/i.test(m.id));
+  const defaultSttId = anyTranscribe?.id ?? sttRaw[0]?.id ?? "";
 
   return {
     ok: true,
@@ -219,7 +226,9 @@ export const checkGeminiKey = async (
 };
 
 export const streamGeminiAnswer = async (input: GeminiAnswerInput): Promise<GeminiAnswerResult> => {
-  const gemini = new GoogleGenAI({ apiKey: input.apiKey });
+  // Use v1beta everywhere so every model synced from v1beta models.list (including
+  // *-latest aliases and preview models) works consistently.
+  const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
 
   // Collapse consecutive same-role turns and strip any trailing unanswered user turn.
   const sanitizedHistory: { role: "user" | "assistant"; content: string }[] = [];
@@ -322,7 +331,7 @@ export type GeminiJsonResult = {
 };
 
 export const generateGeminiJson = async (input: GeminiJsonInput): Promise<GeminiJsonResult> => {
-  const gemini = new GoogleGenAI({ apiKey: input.apiKey });
+  const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
   const parts: Part[] = [];
   for (const image of input.images) {
     parts.push({ inlineData: { mimeType: image.mimeType, data: image.base64 } });
@@ -401,7 +410,7 @@ export const synthesizeGeminiSpeech = async (input: GeminiTtsInput): Promise<Gem
       contents: [
         {
           role: "user",
-          parts: [{ text: `Read the following text aloud naturally and clearly, without adding extra commentary:\n\n${input.text}` }],
+          parts: [{ text: input.text }],
         },
       ],
       config: {
