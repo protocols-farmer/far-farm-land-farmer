@@ -14,7 +14,6 @@ import { linkify } from "remarkable/linkify";
 import {
   AlertTriangle,
   ArrowUp,
-  BookOpen,
   Camera,
   Check,
   ChevronDown,
@@ -84,7 +83,6 @@ function Sources({ message }: { message: LearnAiMessage }) {
   }
   return (
     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-      <BookOpen className="h-3 w-3 shrink-0" aria-hidden />
       <span>Read:</span>
       {[...groups.entries()].map(([documentId, group]) => (
         <span key={documentId} className="inline-flex items-center gap-1">
@@ -171,10 +169,12 @@ function AnswerBlock({ message }: { message: LearnAiMessage }) {
           </p>
         )
       )}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Sources message={message} />
-        {message.content !== "" && <SpeakTextButton text={message.content} />}
-      </div>
+      <Sources message={message} />
+      {message.content !== "" && (
+        <div className="pt-1">
+          <SpeakTextButton text={message.content} />
+        </div>
+      )}
     </div>
   );
 }

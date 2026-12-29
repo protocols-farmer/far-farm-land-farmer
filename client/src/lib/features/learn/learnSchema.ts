@@ -11,6 +11,7 @@ import {
   LEARN_HOMEWORK_APPEAL_MAX_LENGTH,
   LEARN_HOMEWORK_APPEAL_MIN_LENGTH,
   LEARN_HOMEWORK_TITLE_MAX_LENGTH,
+  LEARN_NOTE_TEXT_MAX_LENGTH,
   LEARN_SHELF_DESCRIPTION_MAX_LENGTH,
   LEARN_SHELF_NAME_MAX_LENGTH,
   LEARN_STT_LANGUAGE_MAX_LENGTH,
@@ -131,6 +132,13 @@ export const voiceNoteFormSchema = z.object({
       LEARN_STT_LANGUAGE_MAX_LENGTH,
       `Language hint can be at most ${LEARN_STT_LANGUAGE_MAX_LENGTH} characters.`,
     ),
-  transcript: z.string().trim().min(1, "Record, upload audio, or type some text before saving."),
+  transcript: z
+    .string()
+    .trim()
+    .min(1, "Record, upload audio, or type some text before saving.")
+    .max(
+      LEARN_NOTE_TEXT_MAX_LENGTH,
+      `A voice note can be at most ${LEARN_NOTE_TEXT_MAX_LENGTH.toLocaleString()} characters.`,
+    ),
 });
 export type VoiceNoteFormValues = z.infer<typeof voiceNoteFormSchema>;

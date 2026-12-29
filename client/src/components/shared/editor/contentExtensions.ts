@@ -7,6 +7,10 @@
 import type { AnyExtension } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
+import Subscript from "@tiptap/extension-subscript";
+import Superscript from "@tiptap/extension-superscript";
+import { BlockMath, InlineMath } from "@tiptap/extension-mathematics";
+import "katex/dist/katex.min.css";
 import Link from "@tiptap/extension-link";
 import Image from "@tiptap/extension-image";
 import TextAlign from "@tiptap/extension-text-align";
@@ -21,13 +25,29 @@ import { TableRow } from "@tiptap/extension-table-row";
 import { TableHeader } from "@tiptap/extension-table-header";
 import { TableCell } from "@tiptap/extension-table-cell";
 import { CodeBlock } from "./CodeBlockView";
+import { PageMarker } from "./PageMarker";
 import { HeadingIds } from "@/lib/editor/headingIds";
+
+const ExclusiveSubscript = Subscript.extend({ excludes: "superscript" });
+const ExclusiveSuperscript = Superscript.extend({ excludes: "subscript" });
+
+export interface MathClickPayload {
+  mode: "inline" | "block";
+  latex: string;
+  pos: number;
+}
 
 /** Links people may add: web pages and e-mail addresses (the API allows the same). */
 export const isAllowedLinkHref = (href: string): boolean =>
   /^(https?:\/\/[^\s]+|mailto:[^\s]+)$/i.test(href);
 
-export const contentExtensions = ({ editable }: { editable: boolean }): AnyExtension[] => [
+export const contentExtensions = ({
+  editable,
+  onMathClick,
+}: {
+  editable: boolean;
+  onMathClick?: (payload: MathClickPayload) => void;
+}): AnyExtension[] => [
   StarterKit.configure({
     // Replaced below by the highlighted code block, the configured link and underline.
     codeBlock: false,
@@ -39,6 +59,32 @@ export const contentExtensions = ({ editable }: { editable: boolean }): AnyExten
   }),
   Typography,
   Underline,
+  ExclusiveSubscript,
+  ExclusiveSuperscript,
+  InlineMath.configure({
+    katexOptions: { displayMode: false, throwOnError: false },
+    onClick:
+      editable && onMathClick
+        ? (node, pos) =>
+            onMathClick({
+              mode: "inline",
+              latex: typeof node.attrs.latex === "string" ? node.attrs.latex : "",
+              pos,
+            })
+        : undefined,
+  }),
+  BlockMath.configure({
+    katexOptions: { displayMode: true, throwOnError: false },
+    onClick:
+      editable && onMathClick
+        ? (node, pos) =>
+            onMathClick({
+              mode: "block",
+              latex: typeof node.attrs.latex === "string" ? node.attrs.latex : "",
+              pos,
+            })
+        : undefined,
+  }),
   TextStyle,
   Color,
   Highlight.configure({ multicolor: true }),
@@ -66,5 +112,6 @@ export const contentExtensions = ({ editable }: { editable: boolean }): AnyExten
   TableHeader,
   TableCell,
   CodeBlock,
+  PageMarker,
   HeadingIds,
 ];

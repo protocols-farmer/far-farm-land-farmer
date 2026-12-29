@@ -46,6 +46,8 @@ import {
 import {
   LEARN_AUDIO_ENGINE_LABELS,
   LEARN_DOCUMENT_TITLE_MAX_LENGTH,
+  LEARN_NOTE_TEXT_MAX_LENGTH,
+  LEARN_PAGE_CHARS,
   LEARN_STT_AUDIO_MAX_BYTES,
   LEARN_STT_LANGUAGE_MAX_LENGTH,
   LEARN_TTS_TEXT_MAX_LENGTH,
@@ -796,7 +798,7 @@ export function SpeakTextButton({ text }: { text: string }) {
   const showCachedControls = isAiEngine && audioUrl !== null;
 
   return (
-    <div className="inline-flex max-w-full flex-col items-end gap-1">
+    <div className="inline-flex max-w-full flex-col items-start gap-1">
       <span className="inline-flex items-center border border-border/70 bg-background/50">
         <button
           type="button"
@@ -873,7 +875,7 @@ export function SpeakTextButton({ text }: { text: string }) {
               <ChevronDown className="h-2.5 w-2.5" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuContent align="start" className="w-48">
             <DropdownMenuLabel className="text-[11px]">Listen engine</DropdownMenuLabel>
             <DropdownMenuItem
               onClick={() => {
@@ -1193,6 +1195,134 @@ export function DictateButton({
   );
 }
 
+// ================================================================ MicLevelMeter (live recording bar)
+
+const METER_BARS = 16;
+
+function formatElapsed(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function MicLevelMeter({ stream }: { stream: MediaStream | null }) {
+  const [level, setLevel] = useState(0);
+  const [heardSound, setHeardSound] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!stream || typeof window === "undefined") return;
+    const AudioCtx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.7;
+    source.connect(analyser);
+
+    const samples = new Uint8Array(analyser.fftSize);
+    let rafId = 0;
+    let lastUpdate = 0;
+    let smoothed = 0;
+
+    const tick = (now: number) => {
+      analyser.getByteTimeDomainData(samples);
+      let sumSquares = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const centered = ((samples[i] ?? 128) - 128) / 128;
+        sumSquares += centered * centered;
+      }
+      const rms = Math.sqrt(sumSquares / samples.length);
+      // Scale RMS so normal conversation (~0.05-0.18) fills ~35%-80% of the meter.
+      const target = Math.min(100, Math.round(rms * 420));
+      smoothed = target > smoothed ? smoothed * 0.4 + target * 0.6 : smoothed * 0.8 + target * 0.2;
+
+      if (now - lastUpdate >= 60) {
+        lastUpdate = now;
+        const rounded = Math.round(smoothed);
+        setLevel(rounded);
+        if (rounded >= 8) {
+          setHeardSound(true);
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      source.disconnect();
+      analyser.disconnect();
+      void ctx.close().catch(() => {});
+    };
+  }, [stream]);
+
+  const activeBars = Math.round((level / 100) * METER_BARS);
+  const statusLabel = !stream
+    ? "Listening..."
+    : level >= 90
+      ? "Too loud"
+      : level >= 18
+        ? "Good level"
+        : !heardSound && elapsedSec >= 3
+          ? "Very quiet — check mic"
+          : "Listening...";
+  const statusClass =
+    level >= 90
+      ? "text-destructive"
+      : level >= 18
+        ? "text-primary"
+        : !heardSound && elapsedSec >= 3
+          ? "text-amber-500"
+          : "text-muted-foreground";
+
+  return (
+    <div
+      className="flex items-center gap-3 border border-primary/30 bg-primary/5 px-3 py-2 text-xs"
+      role="status"
+      aria-live="off"
+      data-testid="mic-level-meter"
+    >
+      <span className="inline-flex shrink-0 items-center gap-1.5 font-semibold tabular-nums text-foreground">
+        <span className="h-2 w-2 animate-pulse bg-destructive" aria-hidden />
+        <span>{formatElapsed(elapsedSec)}</span>
+      </span>
+
+      {stream && (
+        <div
+          className="flex h-3.5 min-w-0 flex-1 items-end gap-0.5"
+          aria-label={`Microphone volume ${level}%`}
+        >
+          {Array.from({ length: METER_BARS }).map((_, idx) => {
+            const lit = idx < activeBars;
+            const barColor = !lit
+              ? "bg-muted-foreground/20"
+              : idx >= 14
+                ? "bg-destructive"
+                : idx >= 11
+                  ? "bg-amber-500"
+                  : "bg-primary";
+            return <span key={idx} className={cn("h-full flex-1 transition-colors duration-75", barColor)} />;
+          })}
+        </div>
+      )}
+
+      <span className={cn("shrink-0 text-[11px] font-semibold", statusClass)}>{statusLabel}</span>
+    </div>
+  );
+}
+
 // ================================================================ VoiceNoteDialog (STT -> Saved Note)
 
 export function VoiceNoteDialog({
@@ -1230,11 +1360,19 @@ export function VoiceNoteDialog({
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [sttError, setSttError] = useState<string | null>(null);
+  const [meterStream, setMeterStream] = useState<MediaStream | null>(null);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+  const meterOwnedStreamRef = useRef<MediaStream | null>(null);
+
+  const stopMeterStream = () => {
+    meterOwnedStreamRef.current?.getTracks().forEach((t) => t.stop());
+    meterOwnedStreamRef.current = null;
+    setMeterStream(null);
+  };
 
   const engine: LearnAudioEngine = (() => {
     const candidate = engineOverride ?? settings?.audio.sttEngine ?? "browser";
@@ -1263,20 +1401,61 @@ export function VoiceNoteDialog({
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       recorderRef.current.stop();
     }
+    stopMeterStream();
   };
 
-  useEffect(() => {
-    if (!open) {
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
       stopMic();
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    onOpenChange(nextOpen);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        recorderRef.current.stop();
+      }
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      meterOwnedStreamRef.current?.getTracks().forEach((t) => t.stop());
+      meterOwnedStreamRef.current = null;
+    }
   }, [open]);
+
+  useEffect(
+    () => () => {
+      recognitionRef.current?.stop();
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        recorderRef.current.stop();
+      }
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      meterOwnedStreamRef.current?.getTracks().forEach((t) => t.stop());
+    },
+    [],
+  );
 
   const appendTranscript = (piece: string) => {
     const clean = piece.trim();
     if (!clean) return;
-    setTranscript((prev) => (prev.trim() ? `${prev.trim()}\n\n${clean}` : clean));
+    let hitLimit = false;
+    setTranscript((prev) => {
+      const next = prev.trim() ? `${prev.trim()}\n\n${clean}` : clean;
+      if (next.length > LEARN_NOTE_TEXT_MAX_LENGTH) {
+        hitLimit = true;
+        return next.slice(0, LEARN_NOTE_TEXT_MAX_LENGTH);
+      }
+      return next;
+    });
+    if (hitLimit) {
+      setSttError(
+        `Transcript reached the ${LEARN_NOTE_TEXT_MAX_LENGTH.toLocaleString()}-character limit and was trimmed.`,
+      );
+    }
   };
 
   const handleToggleRecord = async () => {
@@ -1308,6 +1487,7 @@ export function VoiceNoteDialog({
       recognition.onerror = (event) => {
         setRecording(false);
         recognitionRef.current = null;
+        stopMeterStream();
         if (event.error && event.error !== "aborted") {
           setSttError(`Browser dictation error: ${event.error}`);
         }
@@ -1315,6 +1495,7 @@ export function VoiceNoteDialog({
       recognition.onend = () => {
         setRecording(false);
         recognitionRef.current = null;
+        stopMeterStream();
       };
       recognitionRef.current = recognition;
       setRecording(true);
@@ -1323,6 +1504,21 @@ export function VoiceNoteDialog({
       } catch {
         setRecording(false);
         recognitionRef.current = null;
+        return;
+      }
+      // Best-effort live mic meter alongside browser dictation.
+      if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+        void navigator.mediaDevices
+          .getUserMedia({ audio: true })
+          .then((s) => {
+            if (recognitionRef.current !== recognition) {
+              s.getTracks().forEach((t) => t.stop());
+              return;
+            }
+            meterOwnedStreamRef.current = s;
+            setMeterStream(s);
+          })
+          .catch(() => {});
       }
       return;
     }
@@ -1339,6 +1535,7 @@ export function VoiceNoteDialog({
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
+      setMeterStream(stream);
       chunksRef.current = [];
       const recorder = new MediaRecorder(stream);
       recorderRef.current = recorder;
@@ -1347,6 +1544,7 @@ export function VoiceNoteDialog({
       };
       recorder.onstop = async () => {
         setRecording(false);
+        setMeterStream(null);
         stream.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
@@ -1376,30 +1574,24 @@ export function VoiceNoteDialog({
     }
   };
 
+  const isAiEngine =
+    (engine === "gemini" && hasGeminiKey) || (engine === "openai" && hasOpenAiKey);
+
   const handleAudioFileUpload = async (file: File) => {
     setSttError(null);
-    if (!hasAnySttKey) {
-      setSttError("Uploading audio files for transcription uses your Gemini or OpenAI key in Learn settings.");
+    if (!isAiEngine) {
+      setSttError(
+        hasAnySttKey
+          ? "Switch the engine to Gemini AI or OpenAI to transcribe audio files."
+          : "Uploading audio files for transcription requires a Gemini or OpenAI key in Learn settings.",
+      );
       return;
     }
     if (file.size > LEARN_STT_AUDIO_MAX_BYTES) {
       setSttError("Audio files can be at most 20 MB.");
       return;
     }
-    const fileEngine: "gemini" | "openai" =
-      engine === "openai" && hasOpenAiKey
-        ? "openai"
-        : engine === "gemini" && hasGeminiKey
-          ? "gemini"
-          : hasGeminiKey
-            ? "gemini"
-            : "openai";
-    const fileModel =
-      fileEngine === engine
-        ? sttModel
-        : fileEngine === "openai"
-          ? (settings?.audio.openaiSttModel ?? undefined)
-          : (settings?.audio.sttModel ?? undefined);
+    const fileEngine: "gemini" | "openai" = engine === "openai" ? "openai" : "gemini";
 
     setTranscribing(true);
     try {
@@ -1407,7 +1599,7 @@ export function VoiceNoteDialog({
         file,
         fileName: file.name,
         engine: fileEngine,
-        model: fileModel,
+        model: sttModel,
         language: language.trim() || undefined,
       });
       appendTranscript(res.data.text);
@@ -1432,7 +1624,7 @@ export function VoiceNoteDialog({
     }
     const cleanTitle = parsed.data.title || "Voice note";
     const cleanTranscript = parsed.data.transcript;
-    const html = transcriptToNoteHtml(cleanTranscript);
+    const html = transcriptToNoteHtml(cleanTranscript, { paginate: true, pageChars: LEARN_PAGE_CHARS });
     try {
       if (classId) {
         const res = await createClassNote.mutateAsync({ classId, title: cleanTitle, html });
@@ -1461,16 +1653,17 @@ export function VoiceNoteDialog({
   const saving = createNote.isPending || createClassNote.isPending;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden sm:max-w-lg">
+        <DialogHeader className="shrink-0">
           <DialogTitle>New voice note</DialogTitle>
           <DialogDescription>
             Dictate with your microphone or upload an audio clip to transcribe and save as an editable note.
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={(e) => void handleSaveNote(e)} className="space-y-4">
+        <form onSubmit={(e) => void handleSaveNote(e)} className="flex min-h-0 flex-1 flex-col gap-4">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           {/* Engine & model row */}
           <div className="flex flex-wrap items-center gap-2 border bg-muted/20 p-3">
             <Select
@@ -1537,39 +1730,41 @@ export function VoiceNoteDialog({
                 )}
               </Button>
 
-              <Label
-                htmlFor="voice-note-audio-file"
-                className={cn(
-                  "inline-flex h-8 cursor-pointer items-center gap-1.5 border bg-background px-2.5 text-xs font-bold transition-colors hover:bg-accent",
-                  (!hasAnySttKey || transcribing) && "cursor-not-allowed opacity-50",
-                )}
-                title={
-                  hasAnySttKey
-                    ? "Upload audio file to transcribe with AI"
-                    : "Add a Gemini or OpenAI key in Learn settings to transcribe audio files"
-                }
-              >
-                {transcribing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FileAudio className="h-3.5 w-3.5 text-primary" />
-                )}
-                Upload audio
-              </Label>
-              <input
-                id="voice-note-audio-file"
-                type="file"
-                className="sr-only"
-                accept=".wav,.mp3,.m4a,.webm,.ogg,.oga,.flac,.aac,audio/*"
-                disabled={!hasAnySttKey || transcribing}
-                onChange={(e) => {
-                  const picked = e.target.files?.[0];
-                  if (picked) void handleAudioFileUpload(picked);
-                  e.target.value = "";
-                }}
-              />
+              {isAiEngine && (
+                <>
+                  <Label
+                    htmlFor="voice-note-audio-file"
+                    className={cn(
+                      "inline-flex h-8 cursor-pointer items-center gap-1.5 border bg-background px-2.5 text-xs font-bold transition-colors hover:bg-accent",
+                      transcribing && "cursor-not-allowed opacity-50",
+                    )}
+                    title={`Upload audio file to transcribe with ${LEARN_AUDIO_ENGINE_LABELS[engine]}`}
+                  >
+                    {transcribing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FileAudio className="h-3.5 w-3.5 text-primary" />
+                    )}
+                    Upload audio
+                  </Label>
+                  <input
+                    id="voice-note-audio-file"
+                    type="file"
+                    className="sr-only"
+                    accept=".wav,.mp3,.m4a,.webm,.ogg,.oga,.flac,.aac,audio/*"
+                    disabled={transcribing}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0];
+                      if (picked) void handleAudioFileUpload(picked);
+                      e.target.value = "";
+                    }}
+                  />
+                </>
+              )}
             </div>
           </div>
+
+          {open && recording && <MicLevelMeter stream={meterStream} />}
 
           {sttError && (
             <div
@@ -1589,13 +1784,19 @@ export function VoiceNoteDialog({
             </div>
           )}
 
-          {!hasAnySttKey && (
+          {engine === "browser" && (
             <p className="text-xs text-muted-foreground">
-              Want audio file transcription or AI speech-to-text?{" "}
-              <Link href="/learn/settings" className="font-semibold text-primary hover:underline">
-                Add your Gemini or OpenAI key in Learn settings
-              </Link>
-              .
+              Browser mode supports live mic dictation only.{" "}
+              {hasAnySttKey ? (
+                "Switch the engine to Gemini AI or OpenAI above to upload audio files."
+              ) : (
+                <>
+                  <Link href="/learn/settings" className="font-semibold text-primary hover:underline">
+                    Add your Gemini or OpenAI key in Learn settings
+                  </Link>{" "}
+                  for AI speech-to-text and audio file uploads.
+                </>
+              )}
             </p>
           )}
 
@@ -1611,7 +1812,7 @@ export function VoiceNoteDialog({
                 id="voice-note-title"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Irrigation field notes"
+                placeholder="e.g. Lecture notes"
                 maxLength={LEARN_DOCUMENT_TITLE_MAX_LENGTH}
               />
             </div>
@@ -1621,7 +1822,7 @@ export function VoiceNoteDialog({
                   Shelf
                 </Label>
                 <Select value={effectiveShelfId} onValueChange={setShelfId}>
-                  <SelectTrigger id="voice-note-shelf" aria-label="Shelf">
+                  <SelectTrigger id="voice-note-shelf" aria-label="Shelf" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1653,14 +1854,19 @@ export function VoiceNoteDialog({
           </div>
 
           <div className="space-y-1">
-            <Label htmlFor="voice-note-transcript" className="text-xs">
-              Transcript
-            </Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="voice-note-transcript" className="text-xs">
+                Transcript
+              </Label>
+              <FieldCounter count={transcript.length} max={LEARN_NOTE_TEXT_MAX_LENGTH} />
+            </div>
             <Textarea
               id="voice-note-transcript"
               rows={6}
               value={transcript}
+              maxLength={LEARN_NOTE_TEXT_MAX_LENGTH}
               onChange={(e) => setTranscript(e.target.value)}
+              className="field-sizing-fixed h-44 min-h-28 max-h-64 resize-y overflow-y-auto"
               placeholder={
                 transcribing
                   ? "Transcribing audio..."
@@ -1670,12 +1876,17 @@ export function VoiceNoteDialog({
               }
             />
           </div>
+          </div>
 
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <DialogFooter className="shrink-0 border-t pt-3">
+            <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={saving || transcribing || !transcript.trim()} className="font-bold">
+            <Button
+              type="submit"
+              disabled={saving || transcribing || !transcript.trim() || transcript.length > LEARN_NOTE_TEXT_MAX_LENGTH}
+              className="font-bold"
+            >
               {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Save as note
             </Button>

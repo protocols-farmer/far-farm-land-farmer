@@ -219,7 +219,22 @@ try {
   check("an editable copy of the PDF is a note on the same shelf", copy.status === 201 && copyDoc?.kind === "note" && copyDoc.shelfId === courseId && copyDoc.title === "Soil and light (editable)" && copyDoc.pageCount === 2, copy.json);
   const copyRead = await call(a, "GET", `/learn/documents/${copyDoc?.id}`);
   const copyHtml: string = copyRead.json?.data?.document?.bodyHtml ?? "";
-  check("its pages are headed and the text is there", copyHtml.includes("<h2>Page 1</h2>") && copyHtml.includes("<h2>Page 2</h2>") && copyHtml.includes("Photosynthesis turns sunlight into sugar."), copyHtml);
+  check(
+    "its pages have page-marker dividers and the text is there",
+    copyHtml.includes('data-type="page-marker"') &&
+      copyHtml.includes('data-page="1"') &&
+      copyHtml.includes('data-page="2"') &&
+      copyHtml.includes("Photosynthesis turns sunlight into sugar."),
+    copyHtml,
+  );
+  const editedCopy = await call(a, "PATCH", `/learn/documents/${copyDoc?.id}`, {
+    html: '<div data-type="page-marker" data-page="1"></div><p>Updated page one.</p><div data-type="page-marker" data-page="9"></div><p></p><div data-type="page-marker" data-page="4"></div><p>Updated page three.</p>',
+  });
+  check(
+    "editing a note with page markers preserves exact page count (including blank pages) and renumbers sequentially",
+    editedCopy.status === 200 && editedCopy.json?.data?.document?.pageCount === 3,
+    editedCopy.json,
+  );
   const docxCopy = await call(a, "POST", `/learn/documents/${docxDoc?.id}/editable-copy`);
   const docxCopyRead = await call(a, "GET", `/learn/documents/${docxCopy.json?.data?.document?.id}`);
   check("a Word copy keeps its formatting", docxCopyRead.json?.data?.document?.bodyHtml?.includes("<strong>Irrigation plan</strong>"), docxCopyRead.json);

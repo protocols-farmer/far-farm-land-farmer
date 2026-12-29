@@ -228,11 +228,11 @@ function ReportForm() {
     <Card>
       <CardContent className="pt-6">
         <form onSubmit={submit} className="space-y-6" noValidate>
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-            <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-[12rem_minmax(0,1fr)]">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="issue-type">What kind</Label>
               <Select value={type} onValueChange={(value) => setType(value as IssueType)}>
-                <SelectTrigger id="issue-type">
+                <SelectTrigger id="issue-type" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -244,10 +244,13 @@ function ReportForm() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="issue-severity">How serious</Label>
               <Select value={severity} onValueChange={(value) => setSeverity(value as IssueSeverity)}>
-                <SelectTrigger id="issue-severity">
+                <SelectTrigger
+                  id="issue-severity"
+                  className="w-full [&_[data-slot=select-value]]:block [&_[data-slot=select-value]]:truncate"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

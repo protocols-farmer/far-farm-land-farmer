@@ -341,9 +341,11 @@ export const useLearnFile = (path: string | null) =>
     queryKey: learnKeys.file(path ?? ""),
     queryFn: ({ signal }) => fetchLearnFile(path!, signal),
     enabled: path !== null,
-    staleTime: 5 * 60 * 1000,
-    gcTime: 5 * 60 * 1000,
+    // Uploaded PDFs are immutable: never re-fetch identical bytes and cause react-pdf reloads.
+    staleTime: Infinity,
+    gcTime: 10 * 60 * 1000,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: 1,
   });
 

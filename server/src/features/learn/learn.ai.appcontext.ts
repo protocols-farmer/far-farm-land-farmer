@@ -13,7 +13,9 @@ import { inspect } from "node:util";
 import { pool } from "../../db/psql.ts";
 import type { LearnAiSource } from "./learn.types.ts";
 
-const APP_GUIDE_TEXT = `Far Farm Land features and pages:
+const APP_GUIDE_TEXT = `About Far Farm Land: a knowledge-sharing community and learning platform ("a community for curious minds") where people publish ideas, projects, guides, and study together. "Far Farm Land" is just the brand name — it is not a farming or agriculture site.
+
+Far Farm Land features and pages:
 - Home & Community Posts (/ , /posts): share Projects (with versioned Journey timelines), Guides (step-by-step sections), Blogs, Articles, Resources, Showcases, and Discussions. Create posts at /posts/create; view liked (/liked), saved (/saved), and your own posts (/posts/my).
 - Opportunities (/opportunities): community jobs, contracts, and gigs with filters by work mode and employment type; post new ones at /opportunities/create.
 - App Updates (/updates): official platform releases, community announcements, and marketing updates.

@@ -15,7 +15,8 @@ import sanitizeHtml from "sanitize-html";
 import { pool } from "../../db/psql.ts";
 import { cloudinary, cloudinaryAgent } from "../../db/cloudinary.ts";
 import { CLOUDINARY_ENABLED, CLOUDINARY_FOLDER } from "../../config/env.ts";
-import { CONTENT_SANITIZE_OPTIONS, TEXT_ONLY_OPTIONS } from "../posts/posts.sanitize.ts";
+import { CONTENT_SANITIZE_OPTIONS } from "../posts/posts.sanitize.ts";
+import { prepareNoteHtmlAndPages } from "./learn.pages.ts";
 import {
   LEARN_DOCUMENT_TITLE_MAX_LENGTH,
   LEARN_DOCUMENTS_MAX_PER_USER,
@@ -911,47 +912,7 @@ export const createNote = async (
     return { outcome: "too_many_documents" };
   }
 
-  const bodyHtml = sanitizeHtml(input.html.replace(/\u0000/g, ""), CONTENT_SANITIZE_OPTIONS);
-  // The note's text, with a blank line after every block, for search and the AI.
-  const withBreaks = bodyHtml
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|h1|h2|h3|li|blockquote|pre|tr|div)>/gi, "$&\n\n");
-  const noteText = sanitizeHtml(withBreaks, TEXT_ONLY_OPTIONS)
-    .replace(/&nbsp;/g, " ")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&");
-  const pageTexts: string[] = [];
-  let current = "";
-  for (const paragraph of noteText.split(/\n{2,}/)) {
-    const trimmed = paragraph.trim();
-    if (trimmed === "") {
-      continue;
-    }
-    if (current !== "" && current.length + trimmed.length + 2 > LEARN_PAGE_CHARS) {
-      pageTexts.push(current);
-      current = "";
-    }
-    if (trimmed.length > LEARN_PAGE_CHARS) {
-      let rest = trimmed;
-      while (rest.length > LEARN_PAGE_CHARS) {
-        pageTexts.push(rest.slice(0, LEARN_PAGE_CHARS));
-        rest = rest.slice(LEARN_PAGE_CHARS);
-      }
-      current = rest;
-      continue;
-    }
-    if (current === "") {
-      current = trimmed;
-    } else {
-      current = `${current}\n\n${trimmed}`;
-    }
-  }
-  if (current !== "") {
-    pageTexts.push(current);
-  }
+  const { bodyHtml, pageTexts } = prepareNoteHtmlAndPages(input.html);
   const pageNumbers: number[] = [];
   for (let index = 0; index < pageTexts.length; index++) {
     pageNumbers.push(index + 1);
@@ -1188,47 +1149,11 @@ export const updateDocument = async (
     shelfOrder = input.shelfOrder;
   }
   let bodyHtml: string | null = null;
-  const pageTexts: string[] = [];
+  let pageTexts: string[] = [];
   if (input.html !== undefined) {
-    bodyHtml = sanitizeHtml(input.html.replace(/\u0000/g, ""), CONTENT_SANITIZE_OPTIONS);
-    const withBreaks = bodyHtml
-      .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/<\/(p|h1|h2|h3|li|blockquote|pre|tr|div)>/gi, "$&\n\n");
-    const noteText = sanitizeHtml(withBreaks, TEXT_ONLY_OPTIONS)
-      .replace(/&nbsp;/g, " ")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&amp;/g, "&");
-    let current = "";
-    for (const paragraph of noteText.split(/\n{2,}/)) {
-      const trimmed = paragraph.trim();
-      if (trimmed === "") {
-        continue;
-      }
-      if (current !== "" && current.length + trimmed.length + 2 > LEARN_PAGE_CHARS) {
-        pageTexts.push(current);
-        current = "";
-      }
-      if (trimmed.length > LEARN_PAGE_CHARS) {
-        let rest = trimmed;
-        while (rest.length > LEARN_PAGE_CHARS) {
-          pageTexts.push(rest.slice(0, LEARN_PAGE_CHARS));
-          rest = rest.slice(LEARN_PAGE_CHARS);
-        }
-        current = rest;
-        continue;
-      }
-      if (current === "") {
-        current = trimmed;
-      } else {
-        current = `${current}\n\n${trimmed}`;
-      }
-    }
-    if (current !== "") {
-      pageTexts.push(current);
-    }
+    const prepared = prepareNoteHtmlAndPages(input.html);
+    bodyHtml = prepared.bodyHtml;
+    pageTexts = prepared.pageTexts;
   }
   const pageNumbers: number[] = [];
   for (let index = 0; index < pageTexts.length; index++) {
@@ -1462,13 +1387,14 @@ export const createEditableCopy = async (userId: string, documentId: string): Pr
       html = `${html}<p>${escaped.replace(/\n/g, "<br>")}</p>`;
     }
   } else if (sourceRow.kind === "pdf") {
-    // A PDF gives lines, not paragraphs: a line that ends a sentence (or a short
-    // line, often a heading) ends the paragraph.
+    // Emit a dedicated page-marker divider for every PDF page (including blank / image-only
+    // pages) so page numbers stay 1-to-1 with the original PDF and survive future edits.
     for (const page of pages.rows) {
+      html = `${html}<div data-type="page-marker" data-page="${page.page_number}"></div>`;
       if (page.content.trim() === "") {
+        html = `${html}<p></p>`;
         continue;
       }
-      html = `${html}<h2>Page ${page.page_number}</h2>`;
       let paragraph = "";
       for (const line of page.content.split("\n")) {
         const trimmed = line.trim();

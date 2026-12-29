@@ -164,6 +164,8 @@ export const LEARN_FILE_MAX_BYTES = 25 * 1024 * 1024;
 export const LEARN_SHELF_NAME_MAX_LENGTH = 60;
 export const LEARN_SHELF_DESCRIPTION_MAX_LENGTH = 300;
 export const LEARN_DOCUMENT_TITLE_MAX_LENGTH = 150;
+export const LEARN_NOTE_TEXT_MAX_LENGTH = 100000;
+export const LEARN_PAGE_CHARS = 3000;
 
 export const formatBytes = (bytes: number) => {
   if (bytes < 1024) return `${bytes} B`;

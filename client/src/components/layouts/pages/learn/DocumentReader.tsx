@@ -32,6 +32,7 @@ import { useClassDocuments } from "@/lib/features/learn/learnClassesQueries";
 import {
   LEARN_AI_SELECTION_MAX_LENGTH,
   LEARN_KIND_LABELS,
+  LEARN_NOTE_TEXT_MAX_LENGTH,
   type LearnDocument,
 } from "@/lib/features/learn/learnTypes";
 import RichTextEditor from "@/components/layouts/pages/posts/RichTextEditor";
@@ -73,7 +74,7 @@ const capturePdfPage = async (page: number): Promise<Blob | null> => {
   return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), "image/jpeg", 0.85));
 };
 
-const NOTE_MAX_CHARACTERS = 100000;
+const NOTE_MAX_CHARACTERS = LEARN_NOTE_TEXT_MAX_LENGTH;
 
 function ClassShelfBooks({ document }: { document: LearnDocument }) {
   const classId = document.classId!;
@@ -238,7 +239,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
   };
 
   const aiContext = {
-    currentPage: isPdf ? currentPage : document.pageCount > 0 ? 1 : undefined,
+    currentPage: currentPage ?? (document.pageCount > 0 ? 1 : undefined),
     pageCount: document.pageCount > 0 ? document.pageCount : undefined,
     documentTitle: document.title,
     selection: selection || undefined,
@@ -304,151 +305,155 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
       )}
 
       <section className="flex min-w-0 flex-1 flex-col">
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
-          <Button asChild variant="ghost" size="icon" className="h-8 w-8 shrink-0 lg:hidden">
-            <Link href={backHref} aria-label={isClassDoc ? "Back to the class" : "Back to the shelf"}>
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="hidden h-8 w-8 shrink-0 lg:inline-flex"
-            onClick={() => setSidebarOpen((open) => !open)}
-            aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-          >
-            {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
-          </Button>
-          <div className="min-w-36 flex-1">
-            <h1 className="truncate text-sm font-bold md:text-base" title={document.title}>
-              {document.title}
-            </h1>
-            <p className="truncate text-xs text-muted-foreground">
-              <Link href={backHref} className="hover:text-foreground hover:underline">
-                {backLabel}
+        <div className="shrink-0 space-y-2 border-b px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Button asChild variant="ghost" size="icon" className="h-8 w-8 shrink-0 lg:hidden">
+              <Link href={backHref} aria-label={isClassDoc ? "Back to the class" : "Back to the shelf"}>
+                <ArrowLeft className="h-4 w-4" />
               </Link>
-              {` · ${LEARN_KIND_LABELS[document.kind]}`}
-              {document.pageCount > 0 && ` · ${document.pageCount} ${document.pageCount === 1 ? "page" : "pages"}`}
-              {!canEdit && " · Read only"}
-            </p>
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="hidden h-8 w-8 shrink-0 lg:inline-flex"
+              onClick={() => setSidebarOpen((open) => !open)}
+              aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            >
+              {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
+            </Button>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-sm font-bold md:text-base" title={document.title}>
+                {document.title}
+              </h1>
+              <p className="truncate text-xs text-muted-foreground">
+                <Link href={backHref} className="hover:text-foreground hover:underline">
+                  {backLabel}
+                </Link>
+                {` · ${LEARN_KIND_LABELS[document.kind]}`}
+                {document.pageCount > 0 && ` · ${document.pageCount} ${document.pageCount === 1 ? "page" : "pages"}`}
+                {!canEdit && " · Read only"}
+              </p>
+            </div>
           </div>
 
-          {!isEditing && (
-            <>
-              <Button
-                size="sm"
-                variant={listenOpen ? "secondary" : "outline"}
-                onClick={() => setListenOpen((open) => !open)}
-                className="shrink-0 font-bold"
-                aria-label="Listen"
-              >
-                Listen
-              </Button>
-              <Button
-                size="sm"
-                variant={aiOpen ? "secondary" : "outline"}
-                onClick={toggleAi}
-                className="relative shrink-0 font-bold"
-                aria-label="AI tutor"
-              >
-                AI tutor
-                {selection && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 bg-primary" aria-hidden />}
-              </Button>
-            </>
-          )}
-          {isEditing ? (
-            <div className="flex shrink-0 gap-2">
-              <DictateButton
-                label="Dictate"
-                disabled={updateDocument.isPending}
-                onError={setDictateError}
-                onTranscript={(piece) => {
-                  setDictateError(null);
-                  const base = draft ?? document.bodyHtml ?? "";
-                  const nextHtml = `${base}${transcriptToNoteHtml(piece)}`;
-                  setDraft(nextHtml);
-                  setEditorSeed((prev) => ({ version: (prev?.version ?? 0) + 1, html: nextHtml }));
-                  toast.success("Dictation added to note.");
-                }}
-              />
-              <Button variant="outline" size="sm" onClick={cancelEditing} disabled={updateDocument.isPending}>
-                Cancel
-              </Button>
-              <Button size="sm" onClick={() => void save()} disabled={updateDocument.isPending} className="font-bold">
-                {updateDocument.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Save
-              </Button>
-            </div>
-          ) : canEdit ? (
-            <div className="flex shrink-0 items-center gap-1">
-              {isNote ? (
-                <Button size="sm" variant="outline" onClick={() => setEditing(true)} className="font-bold">
-                  Edit
-                </Button>
-              ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            {!isEditing && (
+              <>
                 <Button
                   size="sm"
-                  variant="outline"
-                  onClick={() => void makeCopy()}
-                  disabled={editableCopy.isPending}
-                  className="hidden font-bold sm:inline-flex"
+                  variant={listenOpen ? "secondary" : "outline"}
+                  onClick={() => setListenOpen((open) => !open)}
+                  className="shrink-0 font-bold"
+                  aria-label="Listen"
                 >
-                  {editableCopy.isPending && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
-                  Make editable
+                  Listen
                 </Button>
-              )}
-              {!isClassDoc && (
-                <Button size="sm" variant="ghost" onClick={() => setDialog("share")} className="hidden font-bold sm:inline-flex">
-                  Share
-                  {document.shareToken && document.sharesCount > 0 && (
-                    <span className="ml-1 text-xs text-muted-foreground tabular-nums">({document.sharesCount})</span>
-                  )}
+                <Button
+                  size="sm"
+                  variant={aiOpen ? "secondary" : "outline"}
+                  onClick={toggleAi}
+                  className="relative shrink-0 font-bold"
+                  aria-label="AI tutor"
+                >
+                  AI tutor
+                  {selection && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 bg-primary" aria-hidden />}
                 </Button>
-              )}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Document options">
-                    <MoreVertical className="h-4 w-4" />
+              </>
+            )}
+            {isEditing ? (
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <DictateButton
+                  label="Dictate"
+                  disabled={updateDocument.isPending}
+                  onError={setDictateError}
+                  onTranscript={(piece) => {
+                    setDictateError(null);
+                    const base = draft ?? document.bodyHtml ?? "";
+                    const nextHtml = `${base}${transcriptToNoteHtml(piece)}`;
+                    setDraft(nextHtml);
+                    setEditorSeed((prev) => ({ version: (prev?.version ?? 0) + 1, html: nextHtml }));
+                    toast.success("Dictation added to note.");
+                  }}
+                />
+                <Button variant="outline" size="sm" onClick={cancelEditing} disabled={updateDocument.isPending}>
+                  Cancel
+                </Button>
+                <Button size="sm" onClick={() => void save()} disabled={updateDocument.isPending} className="font-bold">
+                  {updateDocument.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Save
+                </Button>
+              </div>
+            ) : canEdit ? (
+              <div className="flex shrink-0 flex-wrap items-center gap-1">
+                {isNote ? (
+                  <Button size="sm" variant="outline" onClick={() => setEditing(true)} className="font-bold">
+                    Edit
                   </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setDialog("rename")}>Rename</DropdownMenuItem>
-                  {!isClassDoc && (
-                    <DropdownMenuItem onClick={() => setDialog("move")}>Move to shelf</DropdownMenuItem>
-                  )}
-                  {!isClassDoc && (
-                    <DropdownMenuItem onClick={() => setDialog("share")} className="sm:hidden">
-                      Share
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void makeCopy()}
+                    disabled={editableCopy.isPending}
+                    className="hidden font-bold sm:inline-flex"
+                  >
+                    {editableCopy.isPending && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
+                    Make editable
+                  </Button>
+                )}
+                {!isClassDoc && (
+                  <Button size="sm" variant="ghost" onClick={() => setDialog("share")} className="hidden font-bold sm:inline-flex">
+                    Share
+                    {document.shareToken && document.sharesCount > 0 && (
+                      <span className="ml-1 text-xs text-muted-foreground tabular-nums">({document.sharesCount})</span>
+                    )}
+                  </Button>
+                )}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Document options">
+                      <MoreVertical className="h-4 w-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onClick={() => setDialog("rename")}>Rename</DropdownMenuItem>
+                    {!isClassDoc && (
+                      <DropdownMenuItem onClick={() => setDialog("move")}>Move to shelf</DropdownMenuItem>
+                    )}
+                    {!isClassDoc && (
+                      <DropdownMenuItem onClick={() => setDialog("share")} className="sm:hidden">
+                        Share
+                      </DropdownMenuItem>
+                    )}
+                    {!isNote && (
+                      <DropdownMenuItem onClick={() => void makeCopy()} className="sm:hidden">
+                        Make an editable copy
+                      </DropdownMenuItem>
+                    )}
+                    {document.hasFile && (
+                      <DropdownMenuItem asChild>
+                        <a href={learnFileUrl(filePath)} download>
+                          Download the original
+                        </a>
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onClick={() => setDialog("delete")} className="text-destructive focus:text-destructive">
+                      Delete
                     </DropdownMenuItem>
-                  )}
-                  {!isNote && (
-                    <DropdownMenuItem onClick={() => void makeCopy()} className="sm:hidden">
-                      Make an editable copy
-                    </DropdownMenuItem>
-                  )}
-                  {document.hasFile && (
-                    <DropdownMenuItem asChild>
-                      <a href={learnFileUrl(filePath)} download>
-                        Download the original
-                      </a>
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => setDialog("delete")} className="text-destructive focus:text-destructive">
-                    Delete
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          ) : (
-            document.hasFile && (
-              <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
-                <a href={learnFileUrl(filePath)} download>
-                  Download
-                </a>
-              </Button>
-            )
-          )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            ) : (
+              document.hasFile && (
+                <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
+                  <a href={learnFileUrl(filePath)} download>
+                    Download
+                  </a>
+                </Button>
+              )
+            )}
+          </div>
         </div>
 
         <LearnInlineError
@@ -468,19 +473,20 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
         )}
 
         {isEditing ? (
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <LearnInlineError
               message={dictateError}
               onDismiss={() => setDictateError(null)}
-              className="mx-auto mt-3 w-full max-w-3xl"
+              className="mx-auto mt-3 w-full max-w-3xl shrink-0"
             />
-            <div className="mx-auto w-full max-w-3xl px-4 py-6 md:px-8">
+            <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-4 py-4 md:px-8">
               <RichTextEditor
                 key={editorSeed?.version ?? 0}
                 initialContent={editorSeed?.html ?? document.bodyHtml ?? ""}
                 onChange={setDraft}
                 maxCharacters={NOTE_MAX_CHARACTERS}
                 allowPictures={false}
+                allowPageBreaks
                 pictureRefusedMessage="Pictures can't be added to notes yet."
                 placeholder="Write your note... (Markdown can be pasted too)"
               />

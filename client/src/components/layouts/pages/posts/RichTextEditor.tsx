@@ -22,8 +22,8 @@ import CharacterCount from "@tiptap/extension-character-count";
 import Dropcursor from "@tiptap/extension-dropcursor";
 import FileHandler from "@tiptap/extension-file-handler";
 
-import MenuBar from "./MenuBar";
-import { contentExtensions } from "@/components/shared/editor/contentExtensions";
+import MenuBar, { type MathDraft } from "./MenuBar";
+import { contentExtensions, type MathClickPayload } from "@/components/shared/editor/contentExtensions";
 import { looksLikeCode, markdownToHtml } from "@/lib/editor/markdownPaste";
 import {
   CONTENT_IMAGE_MAX_BYTES,
@@ -50,6 +50,8 @@ interface RichTextEditorProps {
   pictureRefusedMessage?: string;
   /** false = no picture button (pictures are dropped by the API for this field). */
   allowPictures?: boolean;
+  /** true = show Page break button in the toolbar (Learn notes). */
+  allowPageBreaks?: boolean;
 }
 
 export default function RichTextEditor({
@@ -62,8 +64,10 @@ export default function RichTextEditor({
   placeholder = "Start typing... (Markdown and code can be pasted too)",
   pictureRefusedMessage = "Pictures can't be pasted here. Use the image field of this form instead.",
   allowPictures = true,
+  allowPageBreaks = false,
 }: RichTextEditorProps) {
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
+  const [mathDraft, setMathDraft] = useState<MathDraft | null>(null);
   const [uploadingCount, setUploadingCount] = useState(0);
 
   // The editor's callbacks are created once: they read the latest props from refs.
@@ -129,7 +133,13 @@ export default function RichTextEditor({
 
   const editor = useEditor({
     extensions: [
-      ...contentExtensions({ editable: true }),
+      ...contentExtensions({
+        editable: true,
+        onMathClick: (payload: MathClickPayload) => {
+          setLinkDraft(null);
+          setMathDraft(payload);
+        },
+      }),
       BubbleMenuExtension,
       FloatingMenuExtension,
       Dropcursor.configure({ color: "var(--primary)", width: 2 }),
@@ -231,14 +241,23 @@ export default function RichTextEditor({
         <MenuBar
           editor={editor}
           linkDraft={linkDraft}
-          onLinkDraftChange={setLinkDraft}
+          onLinkDraftChange={(next) => {
+            if (next !== null) setMathDraft(null);
+            setLinkDraft(next);
+          }}
+          mathDraft={mathDraft}
+          onMathDraftChange={(next) => {
+            if (next !== null) setLinkDraft(null);
+            setMathDraft(next);
+          }}
           allowImageUpload={allowImageUpload}
           onPickImages={(files) => void insertPictures(editor, files)}
           allowPictures={allowPictures}
+          allowPageBreaks={allowPageBreaks}
         />
       </div>
 
-      <div className="grow overflow-y-auto bg-background custom-scrollbar">
+      <div className="min-h-0 grow overflow-y-auto bg-background custom-scrollbar">
         {/* BUBBLE MENU */}
         <BubbleMenu
           editor={editor}
@@ -316,7 +335,7 @@ export default function RichTextEditor({
         <EditorContent editor={editor} />
       </div>
 
-      <div className="flex flex-wrap justify-between items-center gap-2 px-4 py-2 border-t text-xs text-muted-foreground bg-card/50">
+      <div className="flex shrink-0 flex-wrap justify-between items-center gap-2 px-4 py-2 border-t text-xs text-muted-foreground bg-card/50">
         <div className="flex items-center gap-3">
           <span>{words.toLocaleString()} words</span>
           {uploadingCount > 0 && (

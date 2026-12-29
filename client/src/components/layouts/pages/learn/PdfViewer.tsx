@@ -7,7 +7,7 @@
 "use client";
 
 import "react-pdf/dist/Page/TextLayer.css";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { Loader2, Minus, Plus, ScanLine } from "lucide-react";
 
@@ -42,8 +42,9 @@ export default function PdfViewer({ data, initialPage, onPageChange }: PdfViewer
   const [failed, setFailed] = useState(false);
 
   // pdf.js takes the bytes over (it moves them to its worker): give it its own copy,
-  // made once per file.
-  const file = useMemo(() => ({ data: new Uint8Array(data.slice(0)) }), [data]);
+  // made once per mounted PdfViewer (keyed by document.id) so react-pdf never reloads
+  // with an identical byte buffer.
+  const [file] = useState(() => ({ data: new Uint8Array(data.slice(0)) }));
 
   useEffect(() => {
     const element = scrollRef.current;

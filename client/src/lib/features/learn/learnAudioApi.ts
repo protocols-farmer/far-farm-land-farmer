@@ -227,22 +227,84 @@ export const cleanTextForSpeech = (raw: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** Escapes plain text paragraphs into clean HTML for saving as a Learn note. */
-export const transcriptToNoteHtml = (transcript: string): string => {
-  const paragraphs = transcript
+const escapeHtmlParagraph = (text: string): string => {
+  const escaped = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\n/g, "<br />");
+  return `<p>${escaped}</p>`;
+};
+
+/** Splits an overly long single paragraph cleanly near sentence/word boundaries. */
+const splitOversizedParagraph = (paragraph: string, maxChars: number): string[] => {
+  const chunks: string[] = [];
+  let rest = paragraph;
+  while (rest.length > maxChars) {
+    const window = rest.slice(0, maxChars);
+    const minBreak = Math.floor(maxChars * 0.6);
+    const sentenceEnd = Math.max(window.lastIndexOf(". "), window.lastIndexOf("? "), window.lastIndexOf("! "));
+    let splitAt = sentenceEnd >= minBreak ? sentenceEnd + 1 : window.lastIndexOf(" ");
+    if (splitAt < minBreak) splitAt = maxChars;
+    const piece = rest.slice(0, splitAt).trim();
+    if (piece) chunks.push(piece);
+    rest = rest.slice(splitAt).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
+};
+
+/**
+ * Escapes plain text paragraphs into clean HTML for saving as a Learn note.
+ * When `paginate` is true and the text exceeds `pageChars` (default 3,000),
+ * inserts `<div data-type="page-marker" data-page="N"></div>` dividers between
+ * pages so the reader and AI tutor track pages 1-to-1.
+ */
+export const transcriptToNoteHtml = (
+  transcript: string,
+  options?: { paginate?: boolean; pageChars?: number },
+): string => {
+  const rawParagraphs = transcript
     .replace(/\r\n?/g, "\n")
     .split(/\n{2,}/)
     .map((p) => p.trim())
     .filter(Boolean);
-  if (paragraphs.length === 0) return "<p></p>";
-  return paragraphs
-    .map((p) => {
-      const escaped = p
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/\n/g, "<br />");
-      return `<p>${escaped}</p>`;
-    })
+  if (rawParagraphs.length === 0) return "<p></p>";
+
+  if (!options?.paginate) {
+    return rawParagraphs.map(escapeHtmlParagraph).join("");
+  }
+
+  const pageChars = options.pageChars ?? 3000;
+  const pages: string[][] = [];
+  let current: string[] = [];
+  let currentLen = 0;
+
+  for (const para of rawParagraphs) {
+    const pieces = para.length > pageChars ? splitOversizedParagraph(para, pageChars) : [para];
+    for (const piece of pieces) {
+      if (current.length > 0 && currentLen + piece.length + 2 > pageChars) {
+        pages.push(current);
+        current = [];
+        currentLen = 0;
+      }
+      current.push(piece);
+      currentLen += (current.length > 1 ? 2 : 0) + piece.length;
+    }
+  }
+  if (current.length > 0) {
+    pages.push(current);
+  }
+
+  // Single-page transcripts stay clean without page dividers.
+  if (pages.length <= 1) {
+    return (pages[0] ?? rawParagraphs).map(escapeHtmlParagraph).join("");
+  }
+
+  return pages
+    .map(
+      (pageParas, index) =>
+        `<div data-type="page-marker" data-page="${index + 1}"></div>${pageParas.map(escapeHtmlParagraph).join("")}`,
+    )
     .join("");
 };

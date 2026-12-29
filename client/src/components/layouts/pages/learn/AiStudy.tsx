@@ -9,7 +9,6 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { formatDistanceToNow } from "date-fns";
-import toast from "react-hot-toast";
 import { ArrowLeft, Loader2 } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
@@ -18,22 +17,19 @@ import {
   useAiChats,
   useAiSettings,
   useCreateAiChat,
-  useUpdateAiChat,
 } from "@/lib/features/learn/learnAiQueries";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import AiConversation from "./AiConversation";
 import { AiChatMenu, AiModelPicker, AiNeedsKey } from "./AiChatControls";
 import { LearnInlineError } from "./LearnInlineError";
 
-const WHOLE_APP_STARTERS = [
-  "What homework do I have coming up?",
-  "Summarize my shelves and classes",
-  "How do classes and join links work in Far Farm Land?",
-  "Find community guides or opportunities for me",
+const GENERAL_STARTERS = [
+  "What can I do in Far Farm Land?",
+  "Where do I create a post or guide?",
+  "How do shelves, classes, and homework work?",
+  "Help me study a topic step by step",
 ];
 
 export default function AiStudy() {
@@ -45,31 +41,19 @@ export default function AiStudy() {
   const { data: chatData, isError } = useAiChat(chatId);
   const chat = chatData?.data.chat;
   const createChat = useCreateAiChat();
-  const updateChat = useUpdateAiChat();
   const { data: settingsData } = useAiSettings();
   const noKey = settingsData?.data.settings.provider === null;
   const [pageError, setPageError] = useState<string | null>(null);
 
   const open = (id: string | null) => router.replace(id ? `/learn/ai?chat=${id}` : "/learn/ai", { scroll: false });
 
-  const startChat = async (appContext = false) => {
+  const startChat = async () => {
     setPageError(null);
     try {
-      const result = await createChat.mutateAsync(appContext ? { appContext: true } : {});
+      const result = await createChat.mutateAsync({});
       open(result.data.chat.id);
     } catch (error) {
       setPageError(getErrorMessage(error, "We couldn't start a chat."));
-    }
-  };
-
-  const toggleWholeApp = async (enabled: boolean) => {
-    if (!chat) return;
-    setPageError(null);
-    try {
-      await updateChat.mutateAsync({ chatId: chat.id, appContext: enabled });
-      toast.success(enabled ? "Whole-app mode turned on." : "Whole-app mode turned off.");
-    } catch (error) {
-      setPageError(getErrorMessage(error, "We couldn't update whole-app mode."));
     }
   };
 
@@ -106,17 +90,7 @@ export default function AiStudy() {
               )}
               aria-current={item.id === chatId ? "true" : undefined}
             >
-              <span className="flex w-full items-center gap-1.5 text-sm font-semibold">
-                <span className="truncate">{item.title}</span>
-                {item.appContext && (
-                  <span
-                    className="shrink-0 bg-primary/15 px-1.5 py-px text-[10px] font-semibold text-primary"
-                    aria-label="Whole-app assistant"
-                  >
-                    App
-                  </span>
-                )}
-              </span>
+              <span className="w-full truncate text-sm font-semibold">{item.title}</span>
               <span className="text-[11px] text-muted-foreground">
                 {formatDistanceToNow(new Date(item.updatedAt), { addSuffix: true })}
               </span>
@@ -138,27 +112,10 @@ export default function AiStudy() {
                   {chat.title}
                 </h2>
                 <p className="truncate text-xs text-muted-foreground">
-                  {chat.appContext
-                    ? "Whole-app mode · knows your shelves, classes, homework & public community"
-                    : chat.contextDocuments.length === 0
-                      ? "Reads no documents"
-                      : `Reads ${chat.contextDocuments.map((document) => document.title).join(", ")}`}
+                  {chat.contextDocuments.length === 0
+                    ? "Reads no documents"
+                    : `Reads ${chat.contextDocuments.map((document) => document.title).join(", ")}`}
                 </p>
-              </div>
-              <div
-                className="flex shrink-0 items-center gap-2 border bg-muted/30 px-2.5 py-1"
-                title="Give this AI live awareness of Far Farm Land features, your shelves, classes, homework, and public posts/opportunities"
-              >
-                <Label htmlFor="whole-app-mode-switch" className="cursor-pointer text-xs font-bold">
-                  Whole-app
-                </Label>
-                <Switch
-                  id="whole-app-mode-switch"
-                  aria-label="Whole-app mode"
-                  checked={chat.appContext}
-                  disabled={updateChat.isPending}
-                  onCheckedChange={(checked) => void toggleWholeApp(checked)}
-                />
               </div>
               <AiModelPicker chat={chat} onError={setPageError} />
               <AiChatMenu chat={chat} onDeleted={() => open(null)} onError={setPageError} />
@@ -167,15 +124,9 @@ export default function AiStudy() {
               <AiConversation
                 key={chat.id}
                 chatId={chat.id}
-                emptyHint={
-                  chat.appContext
-                    ? "Whole-app mode is on. Ask about Far Farm Land features, your shelves, classes, homework, or community posts and opportunities."
-                    : "Ask anything. Add documents to this chat and the AI will read the pages that match your question."
-                }
-                starterPrompts={chat.appContext ? WHOLE_APP_STARTERS : undefined}
-                placeholder={
-                  chat.appContext ? "Ask anything about Far Farm Land..." : "Ask a question..."
-                }
+                emptyHint="Ask about anything or how to use Far Farm Land. You can also attach up to 5 documents from your shelves using the counter above."
+                starterPrompts={GENERAL_STARTERS}
+                placeholder="Ask a question..."
               />
             </div>
           </>
@@ -197,27 +148,17 @@ export default function AiStudy() {
           <div className="flex flex-1 flex-col items-start justify-center gap-3 p-8 text-left">
             <h2 className="text-xl font-bold">Ask the AI anything</h2>
             <p className="max-w-md text-sm text-muted-foreground">
-              Start a chat, and give it up to 5 documents from your library to read. To ask about one document, open it
-              in your{" "}
+              Ask general questions, get help navigating Far Farm Land, or attach up to 5 documents from your shelves.
+              To study a single document side-by-side, open it in your{" "}
               <Link href="/learn" className="font-semibold text-primary hover:underline">
                 library
               </Link>
               .
             </p>
-            <div className="flex flex-wrap gap-2">
-              <Button onClick={() => void startChat(false)} disabled={createChat.isPending} className="font-bold">
-                {createChat.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Start a chat
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => void startChat(true)}
-                disabled={createChat.isPending}
-                className="font-bold"
-              >
-                Ask about Far Farm Land
-              </Button>
-            </div>
+            <Button onClick={() => void startChat()} disabled={createChat.isPending} className="font-bold">
+              {createChat.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Start a chat
+            </Button>
           </div>
         )}
       </section>

@@ -382,6 +382,79 @@ blockquote p {
   -webkit-text-security: disc;
 }
 
+/* TipTap KaTeX math nodes (inline & block formulas in Posts, Guides, Opportunities, and Learn Notes). */
+.tiptap-mathematics-render {
+  display: inline-block;
+  padding: 0 0.2rem;
+  vertical-align: baseline;
+}
+
+.tiptap-mathematics-render[data-type="block-math"] {
+  display: block;
+  margin: 1rem 0;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  text-align: center;
+  border: 1px solid var(--border);
+  background-color: color-mix(in oklch, var(--muted) 35%, transparent);
+}
+
+.tiptap-mathematics-render--editable {
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.tiptap-mathematics-render--editable:hover {
+  background-color: color-mix(in oklch, var(--primary) 12%, transparent);
+}
+
+.tiptap-mathematics-render[data-type="block-math"].tiptap-mathematics-render--editable:hover {
+  border-color: var(--primary);
+}
+
+.inline-math-error,
+.block-math-error {
+  color: var(--destructive);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}
+
+/* TipTap PageMarker dividers (Learn notes & editable PDF copies). */
+.tiptap-page-marker {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1.75rem 0 1rem;
+  user-select: none;
+}
+
+.tiptap-page-marker:first-child {
+  margin-top: 0;
+}
+
+.tiptap-page-marker::before,
+.tiptap-page-marker::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background-color: var(--border);
+}
+
+.tiptap-page-marker-label {
+  border: 1px solid var(--border);
+  background-color: var(--muted);
+  color: var(--muted-foreground);
+  padding: 0.15rem 0.55rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.ProseMirror-selectednode.tiptap-page-marker .tiptap-page-marker-label {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
 /* ---------------------------------------------------------------------------
    Archive look (home page): parchment case files, ink stamps, spotlight.
    --------------------------------------------------------------------------- */

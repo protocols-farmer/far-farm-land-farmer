@@ -5,15 +5,15 @@
 // the dialog that picks those documents (at most 5).
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useForm, useWatch, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import toast from "react-hot-toast";
-import { Loader2, MoreVertical, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, MoreVertical, Search } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
-import { useDocuments } from "@/lib/features/learn/learnQueries";
+import { useDocuments, useShelves } from "@/lib/features/learn/learnQueries";
 import { useAiSettings, useDeleteAiChat, useUpdateAiChat } from "@/lib/features/learn/learnAiQueries";
 import {
   LEARN_AI_CHAT_TITLE_MAX_LENGTH,
@@ -301,11 +301,68 @@ function ContextDocumentsDialog({ chat, onClose }: { chat: LearnAiChat; onClose:
   const [search, setSearch] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string[]>(chat.contextDocuments.map((document) => document.id));
-  const { data, isLoading } = useDocuments(null, "");
-  const all = (data?.data.documents ?? []).filter((document) => document.id !== chat.documentId);
-  const term = search.trim().toLowerCase();
-  const shown = term ? all.filter((document) => document.title.toLowerCase().includes(term)) : all;
+  const [openShelves, setOpenShelves] = useState<Record<string, boolean>>({});
+  const { data: shelvesData, isLoading: shelvesLoading } = useShelves();
+  const { data, isLoading: docsLoading } = useDocuments(null, "");
+  const isLoading = shelvesLoading || docsLoading;
+
   const full = chosen.length >= LEARN_AI_CONTEXT_DOCUMENTS_MAX;
+  const term = search.trim().toLowerCase();
+
+  const shelfGroups = useMemo(() => {
+    const shelves = shelvesData?.data.shelves ?? [];
+    const allDocs = (data?.data.documents ?? []).filter((document) => document.id !== chat.documentId);
+    const docsByShelf = new Map<string, typeof allDocs>();
+    for (const doc of allDocs) {
+      const bucket = docsByShelf.get(doc.shelfId) ?? [];
+      bucket.push(doc);
+      docsByShelf.set(doc.shelfId, bucket);
+    }
+
+    const groups: Array<{ id: string; name: string; documents: typeof allDocs }> = [];
+    const seen = new Set<string>();
+    for (const shelf of shelves) {
+      seen.add(shelf.id);
+      const shelfDocs = docsByShelf.get(shelf.id) ?? [];
+      if (shelfDocs.length === 0) continue;
+      if (term) {
+        const shelfMatches = shelf.name.toLowerCase().includes(term);
+        const filteredDocs = shelfMatches
+          ? shelfDocs
+          : shelfDocs.filter((doc) => doc.title.toLowerCase().includes(term));
+        if (filteredDocs.length > 0) {
+          groups.push({ id: shelf.id, name: shelf.name, documents: filteredDocs });
+        }
+      } else {
+        groups.push({ id: shelf.id, name: shelf.name, documents: shelfDocs });
+      }
+    }
+
+    // Any remaining documents whose shelf isn't in personal shelves (fallback bucket)
+    const ungrouped: typeof allDocs = [];
+    for (const [shelfId, shelfDocs] of docsByShelf.entries()) {
+      if (seen.has(shelfId)) continue;
+      const filteredDocs = term
+        ? shelfDocs.filter((doc) => doc.title.toLowerCase().includes(term))
+        : shelfDocs;
+      ungrouped.push(...filteredDocs);
+    }
+    if (ungrouped.length > 0) {
+      groups.push({ id: "__other__", name: "Other documents", documents: ungrouped });
+    }
+
+    return groups;
+  }, [shelvesData, data, chat.documentId, term]);
+
+  const isShelfOpen = (shelfId: string, docs: Array<{ id: string }>) => {
+    if (term) return true;
+    if (shelfId in openShelves) return openShelves[shelfId];
+    return docs.some((doc) => chosen.includes(doc.id)) || shelfGroups.length === 1;
+  };
+
+  const toggleShelf = (shelfId: string, currentlyOpen: boolean) => {
+    setOpenShelves((current) => ({ ...current, [shelfId]: !currentlyOpen }));
+  };
 
   const toggle = (documentId: string) => {
     setChosen((current) =>
@@ -331,8 +388,8 @@ function ContextDocumentsDialog({ chat, onClose }: { chat: LearnAiChat; onClose:
           <DialogTitle>Documents this chat reads</DialogTitle>
           <DialogDescription>
             {chat.documentTitle
-              ? `Besides "${chat.documentTitle}", pick up to ${LEARN_AI_CONTEXT_DOCUMENTS_MAX} more. The AI reads the pages that match each question.`
-              : `Pick up to ${LEARN_AI_CONTEXT_DOCUMENTS_MAX} documents. The AI reads the pages that match each question.`}
+              ? `Besides "${chat.documentTitle}", open a shelf and pick up to ${LEARN_AI_CONTEXT_DOCUMENTS_MAX} more. The AI reads the pages that match each question.`
+              : `Open a shelf and pick up to ${LEARN_AI_CONTEXT_DOCUMENTS_MAX} documents. The AI reads the pages that match each question.`}
           </DialogDescription>
         </DialogHeader>
         <LearnInlineError message={saveError} onDismiss={() => setSaveError(null)} />
@@ -341,39 +398,79 @@ function ContextDocumentsDialog({ chat, onClose }: { chat: LearnAiChat; onClose:
           <Input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Find a document..."
+            placeholder="Find a shelf or document..."
             className="pl-9"
-            aria-label="Find a document"
+            aria-label="Find a shelf or document"
           />
         </div>
-        <ul className="max-h-72 space-y-0.5 overflow-y-auto border p-1" aria-label="Your documents">
+        <div className="max-h-72 divide-y overflow-y-auto border" aria-label="Your documents">
           {isLoading && (
-            <li className="flex justify-center py-6">
+            <div className="flex justify-center py-6">
               <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-            </li>
+            </div>
           )}
-          {!isLoading && shown.length === 0 && (
-            <li className="px-3 py-4 text-left text-sm text-muted-foreground">No documents found.</li>
+          {!isLoading && shelfGroups.length === 0 && (
+            <p className="px-3 py-4 text-left text-sm text-muted-foreground">No documents found.</p>
           )}
-          {shown.map((document) => {
-            const checked = chosen.includes(document.id);
-            const disabled = !checked && full;
-            return (
-              <li key={document.id}>
-                <label
-                  className={cn(
-                    "flex cursor-pointer items-center gap-3 px-2 py-2 text-sm hover:bg-accent",
-                    disabled && "cursor-not-allowed opacity-50",
+          {!isLoading &&
+            shelfGroups.map((group) => {
+              const expanded = isShelfOpen(group.id, group.documents);
+              const selectedInShelf = group.documents.filter((doc) => chosen.includes(doc.id)).length;
+              return (
+                <div key={group.id}>
+                  <button
+                    type="button"
+                    onClick={() => toggleShelf(group.id, expanded)}
+                    aria-expanded={expanded}
+                    className="flex w-full items-center gap-2 bg-muted/25 px-2.5 py-2 text-left text-xs font-bold transition-colors hover:bg-accent"
+                  >
+                    {expanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{group.name}</span>
+                    {selectedInShelf > 0 && (
+                      <span className="shrink-0 bg-primary/15 px-1.5 py-px text-[11px] font-semibold text-primary tabular-nums">
+                        {selectedInShelf} picked
+                      </span>
+                    )}
+                    <span className="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums">
+                      {group.documents.length}
+                    </span>
+                  </button>
+                  {expanded && (
+                    <ul className="space-y-0.5 border-t bg-background/40 p-1">
+                      {group.documents.map((document) => {
+                        const checked = chosen.includes(document.id);
+                        const disabled = !checked && full;
+                        return (
+                          <li key={document.id}>
+                            <label
+                              className={cn(
+                                "flex cursor-pointer items-center gap-3 px-2 py-2 pl-6 text-sm hover:bg-accent",
+                                disabled && "cursor-not-allowed opacity-50",
+                              )}
+                            >
+                              <Checkbox
+                                checked={checked}
+                                disabled={disabled}
+                                onCheckedChange={() => toggle(document.id)}
+                              />
+                              <span className="min-w-0 flex-1 truncate">{document.title}</span>
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {LEARN_KIND_LABELS[document.kind]}
+                              </span>
+                            </label>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   )}
-                >
-                  <Checkbox checked={checked} disabled={disabled} onCheckedChange={() => toggle(document.id)} />
-                  <span className="min-w-0 flex-1 truncate">{document.title}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">{LEARN_KIND_LABELS[document.kind]}</span>
-                </label>
-              </li>
-            );
-          })}
-        </ul>
+                </div>
+              );
+            })}
+        </div>
         <p className="text-xs text-muted-foreground">
           {chosen.length} of {LEARN_AI_CONTEXT_DOCUMENTS_MAX} chosen
         </p>

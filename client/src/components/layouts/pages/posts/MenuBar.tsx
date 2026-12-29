@@ -1,12 +1,16 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Editor } from "@tiptap/react";
+import katex from "katex";
 
 import "@tiptap/extension-link";
 import "@tiptap/extension-color";
 import "@tiptap/extension-text-style";
 import "@tiptap/extension-underline";
+import "@tiptap/extension-subscript";
+import "@tiptap/extension-superscript";
+import "@tiptap/extension-mathematics";
 import "@tiptap/extension-highlight";
 import "@tiptap/extension-text-align";
 import "@tiptap/extension-table";
@@ -14,7 +18,43 @@ import "@tiptap/extension-task-list";
 import "@tiptap/extension-code-block-lowlight";
 import "@tiptap/extension-image";
 
-import { Heading1, Heading2, Heading3, Bold, Italic, Strikethrough, Underline, Highlighter, AlignLeft, AlignCenter, AlignRight, List, ListOrdered, ListChecks, Quote, Code, Minus, Undo, Redo, Image as ImageIcon, Link as LinkIcon, Paintbrush, Table as TableIcon, Trash2, Columns, Rows, Pilcrow, Eraser, X, Check, Upload } from "lucide-react";
+import {
+  Heading1,
+  Heading2,
+  Heading3,
+  Bold,
+  Italic,
+  Strikethrough,
+  Underline,
+  Subscript as SubscriptIcon,
+  Superscript as SuperscriptIcon,
+  Sigma,
+  Highlighter,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  List,
+  ListOrdered,
+  ListChecks,
+  Quote,
+  Code,
+  Minus,
+  SeparatorHorizontal,
+  Undo,
+  Redo,
+  Image as ImageIcon,
+  Link as LinkIcon,
+  Paintbrush,
+  Table as TableIcon,
+  Trash2,
+  Columns,
+  Rows,
+  Pilcrow,
+  Eraser,
+  X,
+  Check,
+  Upload,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Separator } from "@/components/ui/separator";
 import { isAllowedLinkHref } from "@/components/shared/editor/contentExtensions";
@@ -68,32 +108,121 @@ function IconButton({
   );
 }
 
+export interface MathDraft {
+  mode: "inline" | "block";
+  latex: string;
+  /** Defined when editing an existing math node at this ProseMirror position. */
+  pos?: number;
+}
+
 interface MenuBarProps {
   editor: Editor | null;
   /** The link being edited (null = not editing). Shared with the bubble menu. */
   linkDraft: string | null;
   onLinkDraftChange: (draft: string | null) => void;
+  /** The LaTeX formula being inserted or edited (null = closed). */
+  mathDraft: MathDraft | null;
+  onMathDraftChange: (draft: MathDraft | null) => void;
   /** Pictures can be uploaded from the device (post content only). */
   allowImageUpload: boolean;
   onPickImages: (files: File[]) => void;
   /** false = no picture button at all (opportunities: the API drops pictures). */
   allowPictures?: boolean;
+  /** true = show Page break button (Learn notes). */
+  allowPageBreaks?: boolean;
 }
 
 export default function MenuBar({
   editor,
   linkDraft,
   onLinkDraftChange,
+  mathDraft,
+  onMathDraftChange,
   allowImageUpload,
   onPickImages,
   allowPictures = true,
+  allowPageBreaks = false,
 }: MenuBarProps) {
   const [linkError, setLinkError] = useState("");
   const [imageDraft, setImageDraft] = useState<string | null>(null);
   const [imageError, setImageError] = useState("");
+  const [mathError, setMathError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const mathPreview = useMemo(() => {
+    if (!mathDraft) return { html: "", error: "" };
+    const trimmed = mathDraft.latex.trim();
+    if (!trimmed) return { html: "", error: "" };
+    try {
+      const html = katex.renderToString(trimmed, {
+        displayMode: mathDraft.mode === "block",
+        throwOnError: true,
+      });
+      return { html, error: "" };
+    } catch (err) {
+      return {
+        html: "",
+        error: err instanceof Error ? err.message.replace(/^KaTeX parse error:\s*/i, "") : "Invalid LaTeX expression.",
+      };
+    }
+  }, [mathDraft]);
+
   if (!editor) return null;
+
+  const closeMath = () => {
+    onMathDraftChange(null);
+    setMathError("");
+  };
+
+  const handleMathSubmit = () => {
+    if (!mathDraft) return;
+    const latex = mathDraft.latex.trim();
+    if (!latex) {
+      if (mathDraft.pos !== undefined) {
+        if (mathDraft.mode === "block") {
+          editor.chain().focus().deleteBlockMath({ pos: mathDraft.pos }).run();
+        } else {
+          editor.chain().focus().deleteInlineMath({ pos: mathDraft.pos }).run();
+        }
+        closeMath();
+        return;
+      }
+      setMathError("Enter a LaTeX formula (for example: H_2O or \\frac{a}{b}).");
+      return;
+    }
+    if (latex.length > 1000) {
+      setMathError("Formulas can be at most 1,000 characters.");
+      return;
+    }
+    if (mathDraft.pos !== undefined) {
+      if (mathDraft.mode === "block") {
+        editor.chain().focus().updateBlockMath({ latex, pos: mathDraft.pos }).run();
+      } else {
+        editor.chain().focus().updateInlineMath({ latex, pos: mathDraft.pos }).run();
+      }
+    } else {
+      const chain = editor.chain().focus();
+      if (!editor.state.selection.empty) {
+        chain.deleteSelection();
+      }
+      if (mathDraft.mode === "block") {
+        chain.insertBlockMath({ latex }).run();
+      } else {
+        chain.insertInlineMath({ latex }).run();
+      }
+    }
+    closeMath();
+  };
+
+  const handleMathDelete = () => {
+    if (!mathDraft || mathDraft.pos === undefined) return;
+    if (mathDraft.mode === "block") {
+      editor.chain().focus().deleteBlockMath({ pos: mathDraft.pos }).run();
+    } else {
+      editor.chain().focus().deleteInlineMath({ pos: mathDraft.pos }).run();
+    }
+    closeMath();
+  };
 
   const closeLink = () => {
     onLinkDraftChange(null);
@@ -224,6 +353,75 @@ export default function MenuBar({
           </div>
           {imageError && <p className="text-xs font-medium text-destructive">{imageError}</p>}
         </div>
+      ) : mathDraft !== null ? (
+        <div className="flex w-full flex-col gap-1.5 px-2 py-1.5 animate-in fade-in slide-in-from-top-1">
+          <div className="flex w-full flex-wrap items-center gap-2">
+            {mathDraft.pos === undefined ? (
+              <div className="inline-flex shrink-0 border bg-background text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => onMathDraftChange({ ...mathDraft, mode: "inline" })}
+                  className={cn(
+                    "px-2 py-1 transition-colors",
+                    mathDraft.mode === "inline"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Inline
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onMathDraftChange({ ...mathDraft, mode: "block" })}
+                  className={cn(
+                    "border-l px-2 py-1 transition-colors",
+                    mathDraft.mode === "block"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Block
+                </button>
+              </div>
+            ) : (
+              <span className="shrink-0 border bg-muted px-2 py-1 text-xs font-semibold text-muted-foreground">
+                {mathDraft.mode === "block" ? "Block math" : "Inline math"}
+              </span>
+            )}
+            <input
+              autoFocus
+              aria-label="LaTeX formula"
+              className={cn(inputClass, "font-mono text-xs")}
+              placeholder="LaTeX, e.g. E = mc^2 or \\frac{a}{b}"
+              value={mathDraft.latex}
+              onChange={(e) => {
+                onMathDraftChange({ ...mathDraft, latex: e.target.value });
+                setMathError("");
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleMathSubmit();
+                }
+                if (e.key === "Escape") closeMath();
+              }}
+            />
+            <IconButton onClick={handleMathSubmit} Icon={Check} label="Apply formula" className="text-primary" />
+            {mathDraft.pos !== undefined && (
+              <IconButton onClick={handleMathDelete} Icon={Trash2} label="Remove formula" className="text-destructive" />
+            )}
+            <IconButton onClick={closeMath} Icon={X} label="Cancel" className="text-muted-foreground" />
+          </div>
+          {mathPreview.html && (
+            <div
+              className="overflow-x-auto border bg-background px-3 py-1.5 text-sm"
+              dangerouslySetInnerHTML={{ __html: mathPreview.html }}
+            />
+          )}
+          {(mathError || mathPreview.error) && (
+            <p className="text-xs font-medium text-destructive">{mathError || mathPreview.error}</p>
+          )}
+        </div>
       ) : (
         <>
           {/* --- History Group --- */}
@@ -278,6 +476,18 @@ export default function MenuBar({
               isActive={editor.isActive("strike")}
               Icon={Strikethrough}
               label="Strikethrough"
+            />
+            <IconButton
+              onClick={() => editor.chain().focus().toggleSubscript().run()}
+              isActive={editor.isActive("subscript")}
+              Icon={SubscriptIcon}
+              label="Subscript (Ctrl+,)"
+            />
+            <IconButton
+              onClick={() => editor.chain().focus().toggleSuperscript().run()}
+              isActive={editor.isActive("superscript")}
+              Icon={SuperscriptIcon}
+              label="Superscript (Ctrl+.)"
             />
             <IconButton
               onClick={() =>
@@ -432,6 +642,19 @@ export default function MenuBar({
               Icon={Code}
               label="Code block"
             />
+            <IconButton
+              onClick={() => {
+                setMathError("");
+                onLinkDraftChange(null);
+                setImageDraft(null);
+                const { from, to } = editor.state.selection;
+                const selected = from !== to ? editor.state.doc.textBetween(from, to, " ").trim() : "";
+                onMathDraftChange({ mode: "inline", latex: selected });
+              }}
+              isActive={editor.isActive("inlineMath") || editor.isActive("blockMath")}
+              Icon={Sigma}
+              label="Math formula (LaTeX)"
+            />
             {allowPictures && (
               <IconButton
                 onClick={() => {
@@ -447,6 +670,13 @@ export default function MenuBar({
               Icon={Minus}
               label="Horizontal rule"
             />
+            {allowPageBreaks && (
+              <IconButton
+                onClick={() => editor.chain().focus().insertPageMarker().run()}
+                Icon={SeparatorHorizontal}
+                label="Insert page break"
+              />
+            )}
           </div>
 
           {/* --- Table Actions (Dynamic) --- */}

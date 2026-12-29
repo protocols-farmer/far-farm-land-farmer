@@ -4,6 +4,7 @@
 // formatted text, a text file as it is. Used for your own documents and for shared ones.
 "use client";
 
+import { useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
 import { Download, Loader2 } from "lucide-react";
 
@@ -37,6 +38,71 @@ export default function DocumentContent({
 }) {
   const isPdf = document.kind === "pdf";
   const file = useLearnFile(isPdf ? filePath : null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const onPageChangeRef = useRef(onPageChange);
+  const lastReportedPageRef = useRef<number | null>(null);
+  const initialScrolledRef = useRef(false);
+
+  useEffect(() => {
+    onPageChangeRef.current = onPageChange;
+  }, [onPageChange]);
+
+  // For notes / HTML documents that contain PageMarker dividers, track which page
+  // section is currently in view as the reader scrolls (and jump to initialPage once).
+  useEffect(() => {
+    if (isPdf) return;
+    const container = scrollRef.current;
+    if (!container) return;
+
+    lastReportedPageRef.current = null;
+    initialScrolledRef.current = false;
+
+    const getMarkers = () =>
+      Array.from(container.querySelectorAll<HTMLElement>('[data-type="page-marker"]'));
+
+    const updateVisiblePage = () => {
+      const markers = getMarkers();
+      if (markers.length === 0) return;
+
+      if (!initialScrolledRef.current && initialPage && initialPage > 1) {
+        const target = markers.find((el) => Number(el.dataset.page) === initialPage);
+        if (target) {
+          initialScrolledRef.current = true;
+          target.scrollIntoView({ block: "start" });
+          lastReportedPageRef.current = initialPage;
+          onPageChangeRef.current?.(initialPage);
+          return;
+        }
+      }
+
+      const containerRect = container.getBoundingClientRect();
+      const threshold = containerRect.top + Math.min(140, containerRect.height * 0.3);
+      let active = Number(markers[0]?.dataset.page) || 1;
+      for (const marker of markers) {
+        if (marker.getBoundingClientRect().top <= threshold) {
+          const parsed = Number(marker.dataset.page);
+          if (Number.isInteger(parsed) && parsed >= 1) active = parsed;
+        } else {
+          break;
+        }
+      }
+      if (lastReportedPageRef.current !== active) {
+        lastReportedPageRef.current = active;
+        onPageChangeRef.current?.(active);
+      }
+    };
+
+    const handleScroll = () => updateVisiblePage();
+    container.addEventListener("scroll", handleScroll, { passive: true });
+    const observer = new MutationObserver(() => updateVisiblePage());
+    observer.observe(container, { childList: true, subtree: true });
+    updateVisiblePage();
+
+    return () => {
+      container.removeEventListener("scroll", handleScroll);
+      observer.disconnect();
+    };
+  }, [isPdf, document.id, document.bodyHtml, initialPage]);
 
   if (isPdf) {
     if (file.isLoading) {
@@ -56,11 +122,11 @@ export default function DocumentContent({
         </div>
       );
     }
-    return <PdfViewer data={file.data} initialPage={initialPage} onPageChange={onPageChange} />;
+    return <PdfViewer key={document.id} data={file.data} initialPage={initialPage} onPageChange={onPageChange} />;
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
       {document.kind === "docx" && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
           <span>Shown from the Word file. Pictures and some layouts aren&apos;t kept.</span>
