@@ -32,6 +32,7 @@ import {
   LEARN_FILE_MAX_BYTES,
   LEARN_KIND_LABELS,
   LEARN_UPLOAD_ACCEPT,
+  validateLearnLibraryFile,
   type LearnBookCoverColor,
   type LearnBookCoverStyle,
   type LearnClass,
@@ -450,19 +451,27 @@ export function ClassUploadDialog({
   const previewKind = firstFile ? previewKindForClassFile(firstFile.name) : "PDF";
 
   const onDrop = (accepted: File[], rejected: FileRejection[]) => {
-    if (rejected.length > 0) {
-      const reasons = rejected.map((bad) => {
-        const tooLarge = bad.errors.some((e) => e.code === "file-too-large");
-        return tooLarge
+    const reasons: string[] = [];
+    for (const bad of rejected) {
+      const tooLarge = bad.errors.some((e) => e.code === "file-too-large");
+      reasons.push(
+        tooLarge
           ? `${bad.file.name} is over 25 MB.`
-          : `${bad.file.name} isn't a supported type (PDF, Word .docx, .txt or .md).`;
-      });
-      setDropError(reasons.join("\n"));
-    } else {
-      setDropError(null);
+          : `${bad.file.name} isn't a supported type (PDF, Word .docx, .txt or .md).`,
+      );
     }
-    if (accepted.length > 0) {
-      setQueue((previous) => [...previous, ...accepted.map((file) => ({ file, status: "waiting" as const }))]);
+    const valid: File[] = [];
+    for (const file of accepted) {
+      const problem = validateLearnLibraryFile(file);
+      if (problem) {
+        reasons.push(problem);
+      } else {
+        valid.push(file);
+      }
+    }
+    setDropError(reasons.length > 0 ? reasons.join("\n") : null);
+    if (valid.length > 0) {
+      setQueue((previous) => [...previous, ...valid.map((file) => ({ file, status: "waiting" as const }))]);
     }
   };
 
@@ -519,7 +528,7 @@ export function ClassUploadDialog({
         <DialogHeader>
           <DialogTitle>Add files to class</DialogTitle>
           <DialogDescription>
-            PDF, Word (.docx), text (.txt) and Markdown (.md) files, up to 25 MB each. All class members can read them.
+            PDF or Word (.docx) up to 25 MB; text (.txt) or Markdown (.md) up to 2 MB. All class members can read them.
           </DialogDescription>
         </DialogHeader>
 
@@ -533,7 +542,7 @@ export function ClassUploadDialog({
         >
           <input {...getInputProps()} />
           <p className="text-sm font-semibold">Drop files here, or click to pick</p>
-          <p className="text-xs text-muted-foreground">PDF, DOCX, TXT, MD · up to 25 MB</p>
+          <p className="text-xs text-muted-foreground">PDF, DOCX up to 25 MB · TXT, MD up to 2 MB</p>
         </div>
 
         <LearnInlineError message={dropError} onDismiss={() => setDropError(null)} />

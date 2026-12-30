@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import toast from "react-hot-toast";
 import { Loader2 } from "lucide-react";
 
@@ -120,10 +120,14 @@ function ClassCard({ learnClass }: { learnClass: LearnClass }) {
 
 export default function LearnClasses() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const initialTab: ClassesTab | null =
+    tabParam === "owned" || tabParam === "joined" || tabParam === "invites" ? tabParam : null;
   const [createOpen, setCreateOpen] = useState(false);
   const [actingInviteId, setActingInviteId] = useState<string | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
-  const [chosenTab, setChosenTab] = useState<ClassesTab | null>(null);
+  const [chosenTab, setChosenTab] = useState<ClassesTab | null>(initialTab);
 
   const { data: classesData, isLoading: classesLoading, isError, refetch } = useClasses();
   const {

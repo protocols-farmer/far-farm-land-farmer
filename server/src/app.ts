@@ -196,6 +196,7 @@ app.use(
     credentials: true,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
     allowedHeaders: ["Content-Type"],
+    exposedHeaders: ["X-Learn-Audio-Provider", "X-Learn-Audio-Model", "X-Learn-Audio-Voice"],
     maxAge: 600,
   }),
 );
@@ -239,6 +240,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 // The Resend webhook is signed over its exact bytes: keep them raw (express.json then
 // skips it, the body is already read).
 app.use("/api/v1/email/webhooks/resend", express.raw({ type: "*/*", limit: "256kb" }));
+// Learn notes & editable copies support up to 300k HTML chars (~1 MB JSON payload).
+app.use("/api/v1/learn", express.json({ limit: "1mb" }));
 app.use(express.json({ limit: "100kb" }));
 app.use(cookieParser());
 

@@ -11,6 +11,7 @@ import toast from "react-hot-toast";
 import {
   ArrowDown,
   ArrowUp,
+  FileUp,
   Loader2,
   Plus,
   Save,
@@ -20,16 +21,21 @@ import {
 } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
+import { useAiSettings } from "@/lib/features/learn/learnAiQueries";
 import {
   homeworkQuestionFileUrl,
   useDeleteHomework,
   useDeleteHomeworkQuestionFile,
+  useExtractHomeworkQuestions,
   usePublishHomework,
   useUpdateHomework,
   useUploadHomeworkQuestionFile,
 } from "@/lib/features/learn/learnHomeworkQueries";
 import {
   formatBytes,
+  formatPoints,
+  hasAtMostTwoDecimals,
+  LEARN_AI_PROVIDER_LABELS,
   LEARN_HOMEWORK_ANSWER_FILES_MAX,
   LEARN_HOMEWORK_DOC_ACCEPT,
   LEARN_HOMEWORK_INSTRUCTIONS_TEXT_MAX,
@@ -37,6 +43,9 @@ import {
   LEARN_HOMEWORK_OPTION_MAX_LENGTH,
   LEARN_HOMEWORK_PROMPT_MAX_LENGTH,
   LEARN_HOMEWORK_TITLE_MAX_LENGTH,
+  roundPoints,
+  validateLearnHomeworkFile,
+  type LearnAiProvider,
   type LearnHomeworkDetail,
   type LearnHomeworkQuestionInput,
   type LearnHomeworkQuestionKind,
@@ -47,13 +56,17 @@ import RichTextEditor from "@/components/layouts/pages/posts/RichTextEditor";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
-import HomeworkAnswerSheetPanel from "./HomeworkAnswerSheetPanel";
+import HomeworkAnswerSheetPanel, {
+  GradingAiModelSelect,
+  type SelectedAiModel,
+} from "./HomeworkAnswerSheetPanel";
 import { LearnInlineError } from "./LearnInlineError";
 import { HomeworkMarkdownTextarea } from "./HomeworkMarkdown";
 
@@ -105,14 +118,17 @@ export default function HomeworkDraftEditor({
   homework: LearnHomeworkDetail;
 }) {
   const router = useRouter();
+  const { data: aiSettingsData } = useAiSettings();
   const updateHomework = useUpdateHomework();
   const publishHomework = usePublishHomework();
   const deleteHomework = useDeleteHomework();
   const uploadQuestionFile = useUploadHomeworkQuestionFile();
   const deleteQuestionFile = useDeleteHomeworkQuestionFile();
+  const extractQuestions = useExtractHomeworkQuestions();
 
   const [title, setTitle] = useState(homework.title);
   const [instructions, setInstructions] = useState(homework.instructions);
+  const [instructionsKey, setInstructionsKey] = useState(0);
   const [dueLocal, setDueLocal] = useState(toLocalDatetimeInput(homework.dueAt));
   const [closesLocal, setClosesLocal] = useState(toLocalDatetimeInput(homework.closesAt));
   const [timeLimitText, setTimeLimitText] = useState(
@@ -120,10 +136,29 @@ export default function HomeworkDraftEditor({
   );
   const [questions, setQuestions] = useState<DraftQuestion[]>(() => makeInitialQuestions(homework));
   const [draftTab, setDraftTab] = useState<"builder" | "answer-sheet">("builder");
+  const [builderMode, setBuilderMode] = useState<"manual" | "ai-import">("manual");
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importMode, setImportMode] = useState<"replace" | "append">("replace");
+  const [importInstructions, setImportInstructions] = useState(() => homework.instructions.trim() === "");
+  const [selectedAi, setSelectedAi] = useState<SelectedAiModel>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [aiImportNotice, setAiImportNotice] = useState<{
+    fileName: string;
+    count: number;
+    provider: LearnAiProvider;
+    model: string;
+  } | null>(null);
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [replaceQuestionsConfirmOpen, setReplaceQuestionsConfirmOpen] = useState(false);
+  const [removeQuestionSheetConfirmOpen, setRemoveQuestionSheetConfirmOpen] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [questionSheetError, setQuestionSheetError] = useState<string | null>(null);
+
+  const aiSettings = aiSettingsData?.data.settings;
+  const hasAnyAiKey = aiSettings
+    ? aiSettings.providers.gemini.hasKey || aiSettings.providers.claude.hasKey || aiSettings.providers.openai.hasKey
+    : false;
 
   const buildPayloadQuestions = (): LearnHomeworkQuestionInput[] | null => {
     const out: LearnHomeworkQuestionInput[] = [];
@@ -134,6 +169,20 @@ export default function HomeworkDraftEditor({
         setEditorError(`Question ${i + 1} needs a prompt.`);
         return null;
       }
+      const rawPoints = Number(q.points);
+      if (!Number.isFinite(rawPoints) || rawPoints < 0.01 || rawPoints > 1000) {
+        setEditorError(`Question ${i + 1}: points must be between 0.01 and 1000.`);
+        return null;
+      }
+      if (!hasAtMostTwoDecimals(rawPoints)) {
+        setEditorError(`Question ${i + 1}: points can have at most 2 decimal places (e.g. 0.5, 0.25, 3.5).`);
+        return null;
+      }
+      const cleanPoints = roundPoints(rawPoints);
+      const existingId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q.localId)
+        ? q.localId
+        : undefined;
+
       if (q.kind === "mcq") {
         const cleanedOptions = q.options.map((o) => o.trim());
         if (cleanedOptions.length < 2 || cleanedOptions.some((o) => !o)) {
@@ -146,9 +195,10 @@ export default function HomeworkDraftEditor({
           return null;
         }
         out.push({
+          ...(existingId ? { id: existingId } : {}),
           kind: "mcq",
           prompt,
-          points: Math.max(1, Math.min(1000, Math.round(Number(q.points)) || 1)),
+          points: cleanPoints,
           options: cleanedOptions,
           allowMultiple: q.allowMultiple,
           correctOptionIndices: q.allowMultiple ? validCorrect : [validCorrect[0]!],
@@ -158,16 +208,18 @@ export default function HomeworkDraftEditor({
           ? Math.max(2, Math.min(LEARN_HOMEWORK_ANSWER_FILES_MAX, Math.round(Number(q.maxFiles)) || 2))
           : 1;
         out.push({
+          ...(existingId ? { id: existingId } : {}),
           kind: "file",
           prompt,
-          points: Math.max(1, Math.min(1000, Math.round(Number(q.points)) || 1)),
+          points: cleanPoints,
           maxFiles: clampedMaxFiles,
         });
       } else {
         out.push({
+          ...(existingId ? { id: existingId } : {}),
           kind: q.kind,
           prompt,
-          points: Math.max(1, Math.min(1000, Math.round(Number(q.points)) || 1)),
+          points: cleanPoints,
         });
       }
     }
@@ -255,6 +307,11 @@ export default function HomeworkDraftEditor({
 
   const handleUploadQuestionSheet = async (file: File) => {
     setQuestionSheetError(null);
+    const problem = validateLearnHomeworkFile(file, { allowImages: false });
+    if (problem) {
+      setQuestionSheetError(problem);
+      return;
+    }
     try {
       await uploadQuestionFile.mutateAsync({ classId, homeworkId: homework.id, file });
       toast.success(`Attached "${file.name}".`);
@@ -267,9 +324,65 @@ export default function HomeworkDraftEditor({
     setQuestionSheetError(null);
     try {
       await deleteQuestionFile.mutateAsync({ classId, homeworkId: homework.id });
+      setRemoveQuestionSheetConfirmOpen(false);
       toast.success("Question sheet removed.");
     } catch (err) {
+      setRemoveQuestionSheetConfirmOpen(false);
       setQuestionSheetError(getErrorMessage(err, "We couldn't remove the question sheet."));
+    }
+  };
+
+  const handleExtractFromFile = async () => {
+    if (!importFile) return;
+    setImportError(null);
+    try {
+      const res = await extractQuestions.mutateAsync({
+        classId,
+        homeworkId: homework.id,
+        file: importFile,
+        provider: selectedAi?.provider,
+        model: selectedAi?.model,
+      });
+      const extracted = res.data.extracted;
+      const mapped: DraftQuestion[] = extracted.questions.map((q, idx) => ({
+        localId: `ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: q.kind,
+        prompt: q.prompt,
+        points: String(q.points),
+        options: q.options && q.options.length >= 2 ? q.options : ["", ""],
+        allowMultiple: q.kind === "mcq" ? q.allowMultiple : false,
+        allowMultipleFiles: q.kind === "file" && q.maxFiles > 1,
+        maxFiles: q.kind === "file" && q.maxFiles > 1 ? String(q.maxFiles) : "2",
+        correctOptionIndices:
+          q.kind === "mcq" && q.correctOptionIndices && q.correctOptionIndices.length > 0
+            ? q.correctOptionIndices
+            : [0],
+      }));
+      if (questions.length > 0 && importMode === "append") {
+        setQuestions((prev) => [...prev, ...mapped]);
+      } else {
+        setQuestions(mapped);
+      }
+      if (importInstructions && extracted.instructions.trim() !== "") {
+        setInstructions(extracted.instructions);
+        setInstructionsKey((k) => k + 1);
+      }
+      if (timeLimitText.trim() === "" && extracted.timeLimitMinutes !== null) {
+        setTimeLimitText(String(extracted.timeLimitMinutes));
+      }
+      setAiImportNotice({
+        fileName: importFile.name,
+        count: mapped.length,
+        provider: extracted.provider,
+        model: extracted.model,
+      });
+      setImportFile(null);
+      setBuilderMode("manual");
+      toast.success(
+        `Extracted ${mapped.length} ${mapped.length === 1 ? "question" : "questions"}. Review and click Save draft.`,
+      );
+    } catch (err) {
+      setImportError(getErrorMessage(err, "We couldn't extract questions from that file."));
     }
   };
 
@@ -310,10 +423,13 @@ export default function HomeworkDraftEditor({
     setQuestions((prev) => prev.filter((q) => q.localId !== localId));
   };
 
-  const totalPoints = questions.reduce(
-    (sum, q) => sum + Math.max(0, Math.min(1000, Math.round(Number(q.points)) || 0)),
-    0,
-  );
+  const totalPoints =
+    questions.reduce((sum, q) => {
+      const n = Number(q.points);
+      if (!Number.isFinite(n) || n <= 0) return sum;
+      return sum + Math.round(Math.min(1000, n) * 100);
+    }, 0) / 100;
+  const totalPointsLabel = formatPoints(totalPoints);
   const busy = updateHomework.isPending || publishHomework.isPending;
 
   return (
@@ -323,7 +439,7 @@ export default function HomeworkDraftEditor({
         <div className="flex items-center gap-2">
           <span className="bg-muted px-2 py-0.5 text-xs font-bold text-muted-foreground">Draft</span>
           <span className="text-xs text-muted-foreground">
-            {questions.length} {questions.length === 1 ? "question" : "questions"} · {totalPoints} pts total
+            {questions.length} {questions.length === 1 ? "question" : "questions"} · {totalPointsLabel} pts total
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -392,8 +508,8 @@ export default function HomeworkDraftEditor({
         <HomeworkAnswerSheetPanel key={homework.id} classId={classId} homework={homework} />
       ) : (
         <>
-      {/* Settings card */}
-      <Card className="space-y-4 border bg-card p-5">
+          {/* Settings card: always visible whether building questions manually or importing with AI */}
+          <Card className="space-y-4 border bg-card p-5">
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <Label htmlFor="hw-title">Title</Label>
@@ -410,6 +526,7 @@ export default function HomeworkDraftEditor({
           <Label>Instructions (optional)</Label>
           <div className="min-h-48">
             <RichTextEditor
+              key={instructionsKey}
               initialContent={instructions}
               onChange={setInstructions}
               maxCharacters={LEARN_HOMEWORK_INSTRUCTIONS_TEXT_MAX}
@@ -469,9 +586,8 @@ export default function HomeworkDraftEditor({
             <div className="space-y-0.5">
               <Label htmlFor="hw-question-sheet">Question sheet file (optional)</Label>
               <p className="text-xs text-muted-foreground">
-                Attach a PDF, Word (.docx), text, Markdown, or source code file containing questions, readings, or
-                starter code. Students can open it while taking this homework, and AI grading reads it alongside your
-                answer sheet.
+                Attach a PDF or Word (.docx) up to 25 MB, or text, Markdown, or source code up to 2 MB. Students can
+                open it while taking this homework, and AI grading reads it alongside your answer sheet.
               </p>
             </div>
           </div>
@@ -503,7 +619,7 @@ export default function HomeworkDraftEditor({
                   size="sm"
                   variant="ghost"
                   disabled={deleteQuestionFile.isPending}
-                  onClick={() => void handleRemoveQuestionSheet()}
+                  onClick={() => setRemoveQuestionSheetConfirmOpen(true)}
                   className="h-8 text-xs font-bold text-destructive hover:text-destructive"
                 >
                   {deleteQuestionFile.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
@@ -543,16 +659,206 @@ export default function HomeworkDraftEditor({
 
       {/* Questions */}
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-bold text-muted-foreground">
               Questions ({questions.length})
             </h2>
             <span className="border bg-muted/40 px-2 py-0.5 text-xs font-bold tabular-nums text-foreground">
-              Total: {totalPoints} {totalPoints === 1 ? "pt" : "pts"}
+              Total: {totalPointsLabel} {totalPoints === 1 ? "pt" : "pts"}
             </span>
           </div>
+          <div className="flex items-center gap-1 border bg-muted/20 p-1" role="tablist" aria-label="Question creation mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={builderMode === "manual"}
+              onClick={() => setBuilderMode("manual")}
+              className={cn(
+                "px-3.5 py-1.5 text-xs font-bold transition-colors",
+                builderMode === "manual"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Build manually
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={builderMode === "ai-import"}
+              onClick={() => setBuilderMode("ai-import")}
+              className={cn(
+                "px-3.5 py-1.5 text-xs font-bold transition-colors",
+                builderMode === "ai-import"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Import from file (AI)
+            </button>
+          </div>
         </div>
+
+        {builderMode === "ai-import" ? (
+          <Card className="space-y-4 border bg-card p-5" data-testid="hw-ai-import-panel">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold">Import questions from a file with AI</h3>
+              <p className="text-xs text-muted-foreground">
+                Upload a PDF or Word (.docx) up to 25 MB, or text, Markdown, or code up to 2 MB. AI fills the questions
+                (plus Instructions and Time limit above when empty) so you can review and edit before saving.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-muted-foreground">AI model:</span>
+              <GradingAiModelSelect
+                value={selectedAi}
+                onChange={setSelectedAi}
+                disabled={extractQuestions.isPending}
+              />
+            </div>
+
+            <div className="space-y-2 border-t pt-4">
+              <Label htmlFor="hw-ai-import-file" className="text-xs font-bold">
+                Question file
+              </Label>
+              {importFile ? (
+                <div className="flex items-center justify-between gap-2 border bg-muted/20 px-3 py-2 text-xs">
+                  <span className="min-w-0 truncate font-semibold">
+                    {importFile.name}{" "}
+                    <span className="font-normal text-muted-foreground">({formatBytes(importFile.size)})</span>
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={extractQuestions.isPending}
+                    onClick={() => setImportFile(null)}
+                    className="h-7 px-2 text-xs font-bold text-destructive hover:text-destructive"
+                  >
+                    Remove
+                  </Button>
+                </div>
+              ) : (
+                <div>
+                  <Label
+                    htmlFor="hw-ai-import-file"
+                    className="inline-flex cursor-pointer items-center gap-2 border border-dashed px-4 py-3 text-xs font-bold transition-colors hover:bg-accent"
+                  >
+                    <FileUp className="h-4 w-4 text-primary" />
+                    Choose question file (PDF, DOCX up to 25 MB · TXT, MD, code up to 2 MB)
+                  </Label>
+                  <input
+                    id="hw-ai-import-file"
+                    type="file"
+                    className="sr-only"
+                    accept={LEARN_HOMEWORK_DOC_ACCEPT}
+                    disabled={extractQuestions.isPending}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0];
+                      if (picked) {
+                        const problem = validateLearnHomeworkFile(picked, { allowImages: false });
+                        if (problem) {
+                          setImportError(problem);
+                          setImportFile(null);
+                        } else {
+                          setImportFile(picked);
+                          setImportError(null);
+                        }
+                      }
+                      e.target.value = "";
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {questions.length > 0 && (
+              <div className="space-y-2 border-t pt-4">
+                <p className="text-xs font-bold">Existing questions ({questions.length})</p>
+                <div className="flex flex-wrap gap-4 text-xs">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="radio"
+                      name="hw-ai-import-mode"
+                      checked={importMode === "replace"}
+                      onChange={() => setImportMode("replace")}
+                      className="h-3.5 w-3.5 accent-primary"
+                    />
+                    <span>Replace existing questions</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="radio"
+                      name="hw-ai-import-mode"
+                      checked={importMode === "append"}
+                      onChange={() => setImportMode("append")}
+                      className="h-3.5 w-3.5 accent-primary"
+                    />
+                    <span>Append below existing questions</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs">
+              <Checkbox
+                checked={importInstructions}
+                onCheckedChange={(v) => setImportInstructions(v === true)}
+              />
+              <span>Also fill Instructions above if found in the file</span>
+            </label>
+
+            <LearnInlineError message={importError} onDismiss={() => setImportError(null)} />
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+              <p className="text-[11px] text-muted-foreground">
+                Nothing is saved automatically. After extraction you can edit everything in Build manually.
+              </p>
+              <Button
+                type="button"
+                disabled={!hasAnyAiKey || !importFile || extractQuestions.isPending}
+                onClick={() => {
+                  if (questions.length > 0 && importMode === "replace") {
+                    setReplaceQuestionsConfirmOpen(true);
+                  } else {
+                    void handleExtractFromFile();
+                  }
+                }}
+                className="font-bold"
+              >
+                {extractQuestions.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {extractQuestions.isPending ? "Extracting questions..." : "Extract questions with AI"}
+              </Button>
+            </div>
+          </Card>
+        ) : (
+          <>
+            {aiImportNotice && (
+              <Card
+                className="flex flex-row flex-wrap items-center justify-between gap-3 border border-primary/40 bg-primary/5 p-3.5 text-xs"
+                data-testid="hw-ai-import-notice"
+              >
+                <p>
+                  <span className="font-bold text-primary">
+                    Extracted {aiImportNotice.count} {aiImportNotice.count === 1 ? "question" : "questions"}
+                  </span>{" "}
+                  from <span className="font-semibold">{aiImportNotice.fileName}</span> (
+                  {LEARN_AI_PROVIDER_LABELS[aiImportNotice.provider]} · {aiImportNotice.model}). Review prompts, points,
+                  and Multiple choice correct answers, then click <span className="font-bold">Save draft</span>.
+                </p>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setAiImportNotice(null)}
+                  className="h-7 px-2 text-xs font-bold"
+                >
+                  Dismiss
+                </Button>
+              </Card>
+            )}
 
         {questions.length === 0 ? (
           <div className="border border-dashed bg-muted/15 p-8 text-left text-sm text-muted-foreground">
@@ -598,17 +904,23 @@ export default function HomeworkDraftEditor({
                     <Input
                       id={`pts-${q.localId}`}
                       type="number"
-                      min={1}
+                      min={0.01}
                       max={1000}
+                      step="any"
                       value={q.points}
                       onChange={(e) =>
                         updateQuestion(q.localId, (cur) => ({ ...cur, points: e.target.value }))
                       }
                       onBlur={() =>
-                        updateQuestion(q.localId, (cur) => ({
-                          ...cur,
-                          points: String(Math.max(1, Math.min(1000, Math.round(Number(cur.points)) || 1))),
-                        }))
+                        updateQuestion(q.localId, (cur) => {
+                          const raw = Number(cur.points);
+                          if (!Number.isFinite(raw) || cur.points.trim() === "") {
+                            return { ...cur, points: "1" };
+                          }
+                          if (raw < 0.01) return { ...cur, points: "0.01" };
+                          if (raw > 1000) return { ...cur, points: "1000" };
+                          return cur;
+                        })
                       }
                       className="h-8 w-20 text-xs tabular-nums"
                     />
@@ -850,7 +1162,7 @@ export default function HomeworkDraftEditor({
           {questions.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="border bg-muted/40 px-2 py-0.5 text-xs font-bold tabular-nums text-foreground">
-                Total: {totalPoints} {totalPoints === 1 ? "pt" : "pts"}
+                Total: {totalPointsLabel} {totalPoints === 1 ? "pt" : "pts"}
               </span>
               <Button
                 type="button"
@@ -870,6 +1182,8 @@ export default function HomeworkDraftEditor({
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
         </>
       )}
@@ -892,6 +1206,33 @@ export default function HomeworkDraftEditor({
         confirmLabel="Delete draft"
         pending={deleteHomework.isPending}
         onConfirm={() => void handleDelete()}
+      />
+
+      <ConfirmDeleteDialog
+        open={replaceQuestionsConfirmOpen}
+        onOpenChange={setReplaceQuestionsConfirmOpen}
+        title={`Replace all ${questions.length} existing ${questions.length === 1 ? "question" : "questions"}?`}
+        description="Extracting from this file will replace every question currently in this draft. Nothing is saved until you click Save draft."
+        confirmLabel="Replace & extract"
+        pending={extractQuestions.isPending}
+        onConfirm={() => {
+          setReplaceQuestionsConfirmOpen(false);
+          void handleExtractFromFile();
+        }}
+      />
+
+      <ConfirmDeleteDialog
+        open={removeQuestionSheetConfirmOpen}
+        onOpenChange={setRemoveQuestionSheetConfirmOpen}
+        title="Remove question sheet file?"
+        description={
+          homework.questionFile
+            ? `"${homework.questionFile.fileName}" will be permanently removed from this draft.`
+            : ""
+        }
+        confirmLabel="Remove file"
+        pending={deleteQuestionFile.isPending}
+        onConfirm={() => void handleRemoveQuestionSheet()}
       />
     </div>
   );

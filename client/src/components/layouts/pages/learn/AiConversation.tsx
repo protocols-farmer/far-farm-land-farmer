@@ -47,6 +47,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { LearnInlineError } from "./LearnInlineError";
 import FieldCounter from "@/components/shared/FieldCounter";
 import { DictateButton, SpeakTextButton } from "./LearnAudioControls";
 
@@ -164,7 +165,7 @@ function AnswerBlock({ message }: { message: LearnAiMessage }) {
       ) : (
         message.status !== "complete" && (
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--grade-missed)]" />
             {STATUS_NOTES[message.status]}
           </p>
         )
@@ -506,6 +507,9 @@ function Composer({
         image: picture,
       });
     } catch (error) {
+      // Restore the member's prompt/image so a pre-stream error never wipes unsaved text.
+      setText((curr) => (curr === "" ? question : curr));
+      if (picture) setImage((curr) => curr ?? picture);
       setInlineError(getErrorMessage(error, "The AI couldn't answer. Please try again."));
     }
   };
@@ -580,8 +584,11 @@ function Composer({
                 <Camera className="mr-2 h-4 w-4" /> Picture of page {context.currentPage}
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onClick={() => fileInputRef.current?.click()}>
-              <ImagePlus className="mr-2 h-4 w-4" /> Upload a picture
+            <DropdownMenuItem onClick={() => fileInputRef.current?.click()} className="flex flex-col items-start gap-0.5">
+              <span className="flex items-center">
+                <ImagePlus className="mr-2 h-4 w-4" /> Upload a picture
+              </span>
+              <span className="pl-6 text-[11px] text-muted-foreground">JPG, PNG, or WebP · up to 4 MB</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -644,25 +651,7 @@ function Composer({
           </Button>
         )}
       </div>
-      {inlineError && (
-        <div
-          role="alert"
-          className="mt-2 flex items-start justify-between gap-2 border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
-        >
-          <span className="flex min-w-0 items-start gap-1.5">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span className="whitespace-pre-wrap break-words">{inlineError}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setInlineError(null)}
-            aria-label="Dismiss error"
-            className="shrink-0 opacity-75 hover:opacity-100"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+      <LearnInlineError message={inlineError} onDismiss={() => setInlineError(null)} className="mt-2" />
       {tooLong && (
         <p className="mt-1 text-xs text-destructive">Please shorten the question.</p>
       )}
@@ -700,6 +689,8 @@ export default function AiConversation({
       disabledReason = "Add your Gemini, Claude, or OpenAI key in Learn settings to ask questions.";
     } else if (!settings.providers[provider].hasKey) {
       disabledReason = `Add your ${LEARN_AI_PROVIDER_LABELS[provider]} key in Learn settings, or pick another model.`;
+    } else if (settings.providers[provider].models.length === 0) {
+      disabledReason = `No chat models are synced for ${LEARN_AI_PROVIDER_LABELS[provider]}. Refresh models in Learn settings or pick another provider.`;
     }
   }
 
@@ -726,25 +717,7 @@ export default function AiConversation({
         onPickStarterPrompt={(prompt) => void sendStarterPrompt(prompt)}
         loading={isLoading}
       />
-      {starterError && (
-        <div
-          role="alert"
-          className="mx-3 mb-2 flex items-start justify-between gap-2 border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
-        >
-          <span className="flex min-w-0 items-start gap-1.5">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span className="whitespace-pre-wrap break-words">{starterError}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setStarterError(null)}
-            aria-label="Dismiss error"
-            className="shrink-0 opacity-75 hover:opacity-100"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+      <LearnInlineError message={starterError} onDismiss={() => setStarterError(null)} className="mx-3 mb-2" />
       {isError && (
         <p className="px-4 py-2 text-xs text-destructive">{getErrorMessage(error, "We couldn't load this chat.")}</p>
       )}

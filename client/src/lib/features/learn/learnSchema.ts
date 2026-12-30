@@ -61,7 +61,6 @@ export const aiKeyFormSchema = z.object({
       message: "That doesn't look like a key (it has spaces or unusual characters).",
     }),
 });
-export type AiKeyFormValues = z.infer<typeof aiKeyFormSchema>;
 
 export const classFormSchema = z.object({
   name: z
@@ -94,7 +93,6 @@ export const classInviteSchema = z.object({
         ),
     ),
 });
-export type ClassInviteFormValues = z.infer<typeof classInviteSchema>;
 
 export const homeworkTitleFormSchema = z.object({
   title: z
@@ -118,7 +116,6 @@ export const homeworkAppealFormSchema = z.object({
       `An appeal can be at most ${LEARN_HOMEWORK_APPEAL_MAX_LENGTH} characters.`,
     ),
 });
-export type HomeworkAppealFormValues = z.infer<typeof homeworkAppealFormSchema>;
 
 export const voiceNoteFormSchema = z.object({
   title: z
@@ -141,4 +138,3 @@ export const voiceNoteFormSchema = z.object({
       `A voice note can be at most ${LEARN_NOTE_TEXT_MAX_LENGTH.toLocaleString()} characters.`,
     ),
 });
-export type VoiceNoteFormValues = z.infer<typeof voiceNoteFormSchema>;

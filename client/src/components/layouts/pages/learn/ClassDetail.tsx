@@ -663,7 +663,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
                 : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
-            Homework
+            Homework ({learnClass.homeworkCount})
           </button>
           <button
             type="button"
@@ -858,8 +858,6 @@ export default function ClassDetail({ classId }: { classId: string }) {
                       aria-selected={active}
                       onClick={() => {
                         setMembersSubTab(sub.id);
-                        void refetchClass();
-                        if (sub.id === "history") void refetchHistory();
                       }}
                       className={cn(
                         "inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold whitespace-nowrap transition-colors",

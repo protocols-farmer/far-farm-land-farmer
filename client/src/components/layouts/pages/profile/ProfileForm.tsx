@@ -345,7 +345,7 @@ export default function ProfileForm({
               />
             </div>
 
-            <div className="px-8 relative -mt-16 mb-8 flex items-end gap-4">
+            <div className="px-8 relative -mt-16 mb-8 flex flex-wrap items-end gap-4">
               <div className="relative h-32 w-32 shrink-0 group">
                 <Avatar className="h-full w-full border-4 border-background ring-2 ring-primary">
                   <AvatarImage
@@ -386,6 +386,9 @@ export default function ProfileForm({
                   <Trash2 className="mr-1 h-4 w-4" /> Remove avatar
                 </Button>
               )}
+              <p className="text-xs text-muted-foreground">
+                JPG, PNG, or WebP · Avatar up to 5 MB, Banner up to 8 MB.
+              </p>
             </div>
           </CardContent>
 

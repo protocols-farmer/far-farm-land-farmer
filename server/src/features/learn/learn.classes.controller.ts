@@ -254,7 +254,7 @@ export const acceptClassInviteController = async (req: Request, res: Response): 
       roomId: result.chatRoomId,
       isDirectMessage: false,
     });
-    await publishToUser(result.ownerId, result.chatRoomId, "ROSTER_UPDATED", {});
+    await publishToMembers(result.chatRoomId, "LEARN_SYNC", { classId: result.classId }, authUser.userId);
     await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: result.classId });
   } catch (err) {
     process.stderr.write(
@@ -308,7 +308,6 @@ export const declineClassInviteController = async (req: Request, res: Response):
     return;
   }
   try {
-    await publishToUser(result.ownerId, "", "ROSTER_UPDATED", {});
     await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: result.classId });
   } catch (err) {
     process.stderr.write(
@@ -446,7 +445,7 @@ export const joinClassByTokenController = async (req: Request, res: Response): P
       roomId: result.chatRoomId,
       isDirectMessage: false,
     });
-    await publishToUser(result.ownerId, result.chatRoomId, "ROSTER_UPDATED", {});
+    await publishToMembers(result.chatRoomId, "LEARN_SYNC", { classId: result.classId }, authUser.userId);
     await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: result.classId });
   } catch (err) {
     process.stderr.write(
@@ -598,10 +597,15 @@ export const deleteClassController = async (req: Request, res: Response): Promis
   }
   if (result.chatRoomId !== "") {
     try {
-      await publishToMembers(result.chatRoomId, "ROOM_DELETED", {
-        roomId: result.chatRoomId,
-        name: result.chatRoomName,
-      });
+      await publishToMembers(
+        result.chatRoomId,
+        "ROOM_DELETED",
+        {
+          roomId: result.chatRoomId,
+          name: result.chatRoomName,
+        },
+        authUser.userId,
+      );
     } catch (err) {
       process.stderr.write(
         `[LEARN_CLASS_DELETE] Broadcasting ROOM_DELETED for ${result.chatRoomId} failed: ${inspect(err, { depth: null })}\n`,
@@ -761,6 +765,7 @@ export const inviteToClassController = async (req: Request, res: Response): Prom
     }
     try {
       await publishToUser(result.member.userId, "", "LEARN_SYNC", { classId: classId.data });
+      await publishToMembers(result.chatRoomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
     } catch (syncErr) {
       process.stderr.write(
         `[LEARN_CLASS_INVITE] Sending LEARN_SYNC to ${result.member.userId} failed: ${inspect(syncErr, { depth: null })}\n`,
@@ -776,7 +781,7 @@ export const inviteToClassController = async (req: Request, res: Response): Prom
       type: "LEARN_CLASS_INVITE",
       title: `Invited to ${result.className}`,
       body: `@${result.ownerUsername} invited you to join ${result.className}.`,
-      link: "/learn/classes",
+      link: "/learn/classes?tab=invites",
       postId: null,
       opportunityId: null,
     });
@@ -934,6 +939,7 @@ export const approveClassRequestController = async (req: Request, res: Response)
   }
   try {
     await publishToUser(result.member.userId, "", "LEARN_SYNC", { classId: classId.data });
+    await publishToMembers(result.chatRoomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
   } catch (syncErr) {
     process.stderr.write(
       `[LEARN_CLASS_REQ_APPROVE] Sending LEARN_SYNC to ${result.member.userId} failed: ${inspect(syncErr, { depth: null })}\n`,
@@ -1045,7 +1051,7 @@ export const leaveClassController = async (req: Request, res: Response): Promise
   try {
     await publishToUser(authUser.userId, result.chatRoomId, "ROOM_LEFT", { roomId: result.chatRoomId });
     await publishToRoom(result.chatRoomId, "USER_LEFT", { user: { id: authUser.userId } });
-    await publishToUser(result.ownerId, result.chatRoomId, "ROSTER_UPDATED", {});
+    await publishToMembers(result.chatRoomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
     await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: classId.data });
     await markOfflineInRoom(result.chatRoomId, authUser.userId);
   } catch (err) {
@@ -1117,8 +1123,12 @@ export const removeClassMemberController = async (req: Request, res: Response): 
     return;
   }
   try {
-    await publishToUser(targetUserId.data, result.chatRoomId, "ROOM_LEFT", { roomId: result.chatRoomId });
+    await publishToUser(targetUserId.data, result.chatRoomId, "USER_KICKED", {
+      roomId: result.chatRoomId,
+      reason: `Removed from class "${result.className}"`,
+    });
     await publishToUser(targetUserId.data, "", "LEARN_SYNC", { classId: classId.data });
+    await publishToMembers(result.chatRoomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
     await publishToRoom(result.chatRoomId, "USER_LEFT", { user: { id: targetUserId.data } });
     await markOfflineInRoom(result.chatRoomId, targetUserId.data);
   } catch (err) {
@@ -1198,7 +1208,11 @@ export const banClassMemberController = async (req: Request, res: Response): Pro
 
   if (result.wasMember) {
     try {
-      await publishToUser(targetUserId.data, result.chatRoomId, "ROOM_LEFT", { roomId: result.chatRoomId });
+      const banReason = parsed.data.reason.trim();
+      await publishToUser(targetUserId.data, result.chatRoomId, "USER_BANNED", {
+        roomId: result.chatRoomId,
+        reason: banReason || `Banned from class "${result.className}"`,
+      });
       await publishToRoom(result.chatRoomId, "USER_LEFT", { user: { id: targetUserId.data } });
       await markOfflineInRoom(result.chatRoomId, targetUserId.data);
     } catch (err) {
@@ -1225,6 +1239,9 @@ export const banClassMemberController = async (req: Request, res: Response): Pro
   }
   try {
     await publishToUser(targetUserId.data, "", "LEARN_SYNC", { classId: classId.data });
+    if (result.chatRoomId !== "") {
+      await publishToMembers(result.chatRoomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
+    }
   } catch (syncErr) {
     process.stderr.write(
       `[LEARN_CLASS_BAN] Sending LEARN_SYNC to ${targetUserId.data} failed: ${inspect(syncErr, { depth: null })}\n`,

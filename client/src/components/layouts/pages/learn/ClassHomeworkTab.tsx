@@ -2,11 +2,11 @@
 //
 // Dedicated Homework tabs inside a class (/learn/classes/[classId]?tab=homework&hwTab=...):
 //   - Teacher (6 tabs): Drafts | Published | Ungraded | Graded | Released | Appeals
-//   - Student (4 tabs): Homeworks | Submitted | Graded | Appeals
+//   - Student (4 tabs): Pending | Submitted | Graded | Appeals
 // Horizontally scrollable tab strip on mobile; zero filter dropdown clutter.
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { formatDistanceToNow } from "date-fns";
@@ -29,10 +29,12 @@ import {
   useHomeworkWorkspace,
   useReleaseAllHomeworkGrades,
   useReleaseHomeworkSubmission,
+  useSetAllHomeworkAppealAccess,
   useSetHomeworkAppealAccess,
 } from "@/lib/features/learn/learnHomeworkQueries";
 import {
   formatLateDuration,
+  formatPoints,
   LEARN_HOMEWORK_APPEAL_MAX_LENGTH,
   LEARN_HOMEWORK_TITLE_MAX_LENGTH,
   type LearnHomeworkAppeal,
@@ -77,7 +79,7 @@ const TEACHER_TABS: readonly { id: TeacherHwTab; label: string }[] = [
 ];
 
 const STUDENT_TABS: readonly { id: StudentHwTab; label: string }[] = [
-  { id: "homeworks", label: "Homeworks" },
+  { id: "homeworks", label: "Pending" },
   { id: "submitted", label: "Submitted" },
   { id: "graded", label: "Graded" },
   { id: "appeals", label: "Appeals" },
@@ -133,7 +135,7 @@ function TeacherHomeworkCard({ classId, hw }: { classId: string; hw: LearnHomewo
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <span>
-              {hw.questionCount} {hw.questionCount === 1 ? "question" : "questions"} · {hw.maxScore} pts
+              {hw.questionCount} {hw.questionCount === 1 ? "question" : "questions"} · {formatPoints(hw.maxScore)} pts
             </span>
             {hw.dueAt && (
               <span className="inline-flex items-center gap-1">
@@ -214,7 +216,7 @@ function TeacherAppealCard({
   };
 
   return (
-    <Card className="space-y-4 border border-amber-500/40 bg-card p-5">
+    <Card className="space-y-4 border border-[var(--grade-missed-border)] bg-card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <Avatar className="h-9 w-9 shrink-0 border">
@@ -231,7 +233,7 @@ function TeacherAppealCard({
             <p className="truncate text-xs text-muted-foreground">
               {appeal.homeworkTitle} · Appeal #{appeal.roundNumber} · Current score:{" "}
               <span className="font-semibold text-foreground tabular-nums">
-                {appeal.previousScore ?? 0}/{appeal.maxScore}
+                {formatPoints(appeal.previousScore ?? 0)}/{formatPoints(appeal.maxScore)}
               </span>
             </p>
           </div>
@@ -314,7 +316,7 @@ function TeacherGradedRowCard({
   onError: (msg: string | null) => void;
 }) {
   const releaseSub = useReleaseHomeworkSubmission();
-  const [canAppeal, setCanAppeal] = useState(!sub.appealRegradePending);
+  const [canAppeal, setCanAppeal] = useState(false);
 
   const handleRelease = async () => {
     onError(null);
@@ -349,10 +351,10 @@ function TeacherGradedRowCard({
             <div className="flex flex-wrap items-center gap-2">
               <p className="truncate text-sm font-bold">{sub.student.displayName}</p>
               <span className="bg-primary/15 px-2 py-0.5 text-xs font-bold tabular-nums text-primary">
-                {sub.totalScore ?? 0} / {sub.maxScore}
+                {formatPoints(sub.totalScore ?? 0)} / {formatPoints(sub.maxScore)}
               </span>
               {sub.appealRegradePending && (
-                <span className="bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                <span className="bg-[var(--grade-missed-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--grade-missed)]">
                   Appeal re-grade
                 </span>
               )}
@@ -401,14 +403,20 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
   const createHomework = useCreateHomework();
   const releaseAll = useReleaseAllHomeworkGrades();
   const setAppealAccess = useSetHomeworkAppealAccess();
+  const setAllAppealAccess = useSetAllHomeworkAppealAccess();
 
   const [newOpen, setNewOpen] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [releaseAllCanAppeal, setReleaseAllCanAppeal] = useState(true);
+  const [releaseAllCanAppeal, setReleaseAllCanAppeal] = useState(false);
   const [studentSort, setStudentSort] = useState<StudentSortMode>("all");
   const [togglingSubId, setTogglingSubId] = useState<string | null>(null);
-  const [nowMs] = useState(() => Date.now());
+  const [bulkAppealTarget, setBulkAppealTarget] = useState<"open" | "close" | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const form = useForm<HomeworkTitleFormValues>({
     resolver: zodResolver(homeworkTitleFormSchema) as Resolver<HomeworkTitleFormValues>,
@@ -481,6 +489,28 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
       setActionError(getErrorMessage(err, "We couldn't update appeal access."));
     } finally {
       setTogglingSubId(null);
+    }
+  };
+
+  const handleSetAllReleasedAppeals = async (nextCanAppeal: boolean) => {
+    setActionError(null);
+    setBulkAppealTarget(nextCanAppeal ? "open" : "close");
+    try {
+      const res = await setAllAppealAccess.mutateAsync({ classId, canAppeal: nextCanAppeal });
+      const n = res.data.updatedCount;
+      if (n === 0) {
+        toast.success(nextCanAppeal ? "Appeals are already open on all released marks." : "Appeals are already closed on all released marks.");
+      } else {
+        toast.success(
+          nextCanAppeal
+            ? `Opened appeals on ${n} released ${n === 1 ? "mark" : "marks"}.`
+            : `Closed appeals on ${n} released ${n === 1 ? "mark" : "marks"}.`,
+        );
+      }
+    } catch (err) {
+      setActionError(getErrorMessage(err, "We couldn't update appeal access."));
+    } finally {
+      setBulkAppealTarget(null);
     }
   };
 
@@ -619,7 +649,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                   key={sub.id}
                   className={cn(
                     "border bg-card p-4",
-                    sub.appealRegradePending && "border-amber-500/50 bg-amber-500/5",
+                    sub.appealRegradePending && "border-[var(--grade-missed-border)] bg-[var(--grade-missed-bg)]",
                   )}
                 >
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -634,7 +664,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="truncate text-sm font-bold">{sub.student.displayName}</p>
                           {sub.appealRegradePending && (
-                            <span className="bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                            <span className="bg-[var(--grade-missed-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--grade-missed)]">
                               Approved appeal (re-grade)
                             </span>
                           )}
@@ -645,7 +675,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                           )}
                           {sub.aiDraft && (
                             <span className="bg-primary/15 px-1.5 py-0.5 text-[11px] font-bold text-primary">
-                              AI draft: {sub.aiDraft.totalScore}/{sub.maxScore}
+                              AI draft: {formatPoints(sub.aiDraft.totalScore)}/{formatPoints(sub.maxScore)}
                             </span>
                           )}
                         </div>
@@ -727,7 +757,54 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
 
         {/* Tab 5: Released */}
         {teacherTab === "released" && (
-          <div className="space-y-3">
+          <div className="space-y-4">
+            {workspace.released.length > 0 && (() => {
+              const appealsOpenCount = workspace.released.filter((s) => s.canAppeal).length;
+              const totalReleased = workspace.released.length;
+              const bulkBusy = setAllAppealAccess.isPending;
+              return (
+                <Card className="flex flex-row flex-wrap items-center justify-between gap-3 border bg-muted/20 p-4">
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-bold">
+                      Appeals open on {appealsOpenCount} of {totalReleased} released{" "}
+                      {totalReleased === 1 ? "mark" : "marks"}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Allow or close appeals across every released mark in this class at once.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={bulkBusy || appealsOpenCount === totalReleased}
+                      onClick={() => void handleSetAllReleasedAppeals(true)}
+                      className="font-bold"
+                    >
+                      {bulkBusy && bulkAppealTarget === "open" && (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Allow all appeals
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={bulkBusy || appealsOpenCount === 0}
+                      onClick={() => void handleSetAllReleasedAppeals(false)}
+                      className="font-bold"
+                    >
+                      {bulkBusy && bulkAppealTarget === "close" && (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Close all appeals
+                    </Button>
+                  </div>
+                </Card>
+              );
+            })()}
+
             {workspace.released.length === 0 ? (
               <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/15 p-8 text-left">
                 <h3 className="text-base font-bold">No released marks yet</h3>
@@ -736,73 +813,75 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                 </p>
               </div>
             ) : (
-              workspace.released.map((sub) => {
-                const busy = togglingSubId === sub.id;
-                return (
-                  <Card key={sub.id} className="border bg-card p-4">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <Avatar className="h-9 w-9 shrink-0 border">
-                          <AvatarImage src={sub.student.profileImage || undefined} />
-                          <AvatarFallback className="bg-muted text-xs font-bold">
-                            {sub.student.username.slice(0, 2).toUpperCase()}
-                          </AvatarFallback>
-                        </Avatar>
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="truncate text-sm font-bold">{sub.student.displayName}</p>
-                            <span className="bg-primary/15 px-2 py-0.5 text-xs font-bold tabular-nums text-primary">
-                              {sub.totalScore ?? 0} / {sub.maxScore}
-                            </span>
-                            {sub.latestAppealDecision === "approved" && (
-                              <span className="bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                                Re-graded
+              <div className="space-y-3">
+                {workspace.released.map((sub) => {
+                  const busy = togglingSubId === sub.id || setAllAppealAccess.isPending;
+                  return (
+                    <Card key={sub.id} className="border bg-card p-4">
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <Avatar className="h-9 w-9 shrink-0 border">
+                            <AvatarImage src={sub.student.profileImage || undefined} />
+                            <AvatarFallback className="bg-muted text-xs font-bold">
+                              {sub.student.username.slice(0, 2).toUpperCase()}
+                            </AvatarFallback>
+                          </Avatar>
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="truncate text-sm font-bold">{sub.student.displayName}</p>
+                              <span className="bg-primary/15 px-2 py-0.5 text-xs font-bold tabular-nums text-primary">
+                                {formatPoints(sub.totalScore ?? 0)} / {formatPoints(sub.maxScore)}
                               </span>
-                            )}
-                            {sub.latestAppealDecision === "rejected" && (
-                              <span className="bg-destructive/15 px-2 py-0.5 text-[11px] font-bold text-destructive">
-                                Appeal not approved
-                              </span>
-                            )}
-                            <span
-                              className={cn(
-                                "px-2 py-0.5 text-[11px] font-semibold",
-                                sub.canAppeal
-                                  ? "border text-muted-foreground"
-                                  : "bg-muted text-muted-foreground",
+                              {sub.latestAppealDecision === "approved" && (
+                                <span className="bg-[var(--grade-missed-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--grade-missed)]">
+                                  Re-graded
+                                </span>
                               )}
-                            >
-                              {sub.canAppeal ? "Appeals open" : "Final · appeals closed"}
-                            </span>
+                              {sub.latestAppealDecision === "rejected" && (
+                                <span className="bg-destructive/15 px-2 py-0.5 text-[11px] font-bold text-destructive">
+                                  Appeal not approved
+                                </span>
+                              )}
+                              <span
+                                className={cn(
+                                  "px-2 py-0.5 text-[11px] font-semibold",
+                                  sub.canAppeal
+                                    ? "border text-muted-foreground"
+                                    : "bg-muted text-muted-foreground",
+                                )}
+                              >
+                                {sub.canAppeal ? "Appeals open" : "Final · appeals closed"}
+                              </span>
+                            </div>
+                            <p className="truncate text-xs text-muted-foreground">
+                              {sub.homeworkTitle}
+                              {sub.releasedAt &&
+                                ` · Released ${formatDistanceToNow(new Date(sub.releasedAt), { addSuffix: true })}`}
+                            </p>
                           </div>
-                          <p className="truncate text-xs text-muted-foreground">
-                            {sub.homeworkTitle}
-                            {sub.releasedAt &&
-                              ` · Released ${formatDistanceToNow(new Date(sub.releasedAt), { addSuffix: true })}`}
-                          </p>
                         </div>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-3">
-                        <div className="flex items-center gap-2">
-                          <Label htmlFor={`appeal-switch-${sub.id}`} className="text-xs text-muted-foreground">
-                            Allow appeal
-                          </Label>
-                          <Switch
-                            id={`appeal-switch-${sub.id}`}
-                            checked={sub.canAppeal}
-                            disabled={busy}
-                            onCheckedChange={(checked) => void handleToggleReleasedAppeal(sub, checked)}
-                          />
+                        <div className="flex flex-wrap items-center gap-3">
+                          <div className="flex items-center gap-2">
+                            <Label htmlFor={`appeal-switch-${sub.id}`} className="text-xs text-muted-foreground">
+                              Allow appeal
+                            </Label>
+                            <Switch
+                              id={`appeal-switch-${sub.id}`}
+                              checked={sub.canAppeal}
+                              disabled={busy}
+                              onCheckedChange={(checked) => void handleToggleReleasedAppeal(sub, checked)}
+                            />
+                          </div>
+                          <Button asChild size="sm" variant="outline" className="font-bold">
+                            <Link href={`/learn/classes/${classId}/homework/${sub.homeworkId}?sub=${sub.id}`}>View</Link>
+                          </Button>
                         </div>
-                        <Button asChild size="sm" variant="outline" className="font-bold">
-                          <Link href={`/learn/classes/${classId}/homework/${sub.homeworkId}?sub=${sub.id}`}>View</Link>
-                        </Button>
                       </div>
-                    </div>
-                  </Card>
-                );
-              })
+                    </Card>
+                  );
+                })}
+              </div>
             )}
           </div>
         )}
@@ -1022,14 +1101,14 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                             </span>
                           )}
                           {inProgress && (
-                            <span className="bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                            <span className="bg-[var(--grade-missed-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--grade-missed)]">
                               In progress
                             </span>
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span>
-                            {hw.questionCount} {hw.questionCount === 1 ? "question" : "questions"} · {hw.maxScore} pts
+                            {hw.questionCount} {hw.questionCount === 1 ? "question" : "questions"} · {formatPoints(hw.maxScore)} pts
                           </span>
                           {hw.dueAt && (
                             <span className={cn("inline-flex items-center gap-1", urgency && "font-semibold text-destructive")}>
@@ -1073,7 +1152,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                 key={sub.id}
                 className={cn(
                   "border bg-card p-4",
-                  sub.appealRegradePending && "border-amber-500/50 bg-amber-500/5",
+                  sub.appealRegradePending && "border-[var(--grade-missed-border)] bg-[var(--grade-missed-bg)]",
                 )}
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1086,7 +1165,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                         {sub.homeworkTitle}
                       </Link>
                       {sub.appealRegradePending ? (
-                        <span className="bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                        <span className="bg-[var(--grade-missed-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--grade-missed)]">
                           Appeal approved · Re-grading
                         </span>
                       ) : (
@@ -1109,7 +1188,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                         : sub.submittedAt
                           ? `Submitted ${formatDistanceToNow(new Date(sub.submittedAt), { addSuffix: true })}`
                           : "Submitted"}{" "}
-                      · {sub.maxScore} pts possible
+                      · {formatPoints(sub.maxScore)} pts possible
                     </p>
                   </div>
                   <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
@@ -1145,16 +1224,16 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                         {sub.homeworkTitle}
                       </Link>
                       <span className="bg-primary/15 px-2 py-0.5 text-xs font-bold tabular-nums text-primary">
-                        {sub.totalScore ?? 0} / {sub.maxScore}
+                        {formatPoints(sub.totalScore ?? 0)} / {formatPoints(sub.maxScore)}
                       </span>
                       {sub.status === "appealed" ? (
-                        <span className="bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                        <span className="bg-[var(--grade-missed-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--grade-missed)]">
                           Appeal under review
                         </span>
                       ) : (
                         <>
                           {sub.latestAppealDecision === "approved" && (
-                            <span className="bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                            <span className="bg-[var(--grade-missed-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--grade-missed)]">
                               Re-graded
                             </span>
                           )}
@@ -1215,7 +1294,7 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
             </div>
           ) : (
             workspace.appeals.map((ap) => (
-              <Card key={ap.id} className="space-y-2.5 border border-amber-500/40 bg-card p-4">
+              <Card key={ap.id} className="space-y-2.5 border border-[var(--grade-missed-border)] bg-card p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1228,14 +1307,14 @@ export default function ClassHomeworkTab({ classId, isOwner }: { classId: string
                       <span className="border px-1.5 py-0.5 text-[11px] font-semibold text-muted-foreground">
                         Appeal #{ap.roundNumber}
                       </span>
-                      <span className="bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                      <span className="bg-[var(--grade-missed-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--grade-missed)]">
                         Under review
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground">
                       {ap.previousScore !== null && (
                         <span className="tabular-nums">
-                          Score at appeal: {ap.previousScore}/{ap.maxScore}
+                          Score at appeal: {formatPoints(ap.previousScore)}/{formatPoints(ap.maxScore)}
                         </span>
                       )}
                       {" · "}

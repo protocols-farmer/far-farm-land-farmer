@@ -3,7 +3,7 @@
 // TanStack Query hooks for Learn's library (/learn). Lists keep showing their previous
 // results while a new search loads (keepPreviousData), like chat's lists.
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { API_URL, ApiError, apiRequest } from "@/lib/api/client";
+import { API_URL, ApiError, apiRequest, endSession, refreshSession } from "@/lib/api/client";
 import type {
   LearnBookCoverColor,
   LearnBookCoverStyle,
@@ -84,6 +84,7 @@ export const useDeleteShelf = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: learnKeys.shelves });
       queryClient.invalidateQueries({ queryKey: learnKeys.documentLists });
+      queryClient.invalidateQueries({ queryKey: ["learn", "documents", "one"] });
       queryClient.invalidateQueries({ queryKey: ["learn", "ai"] });
     },
   });
@@ -97,17 +98,24 @@ export const useShareShelf = () => {
         method: "POST",
         json: { enabled },
       }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: learnKeys.shelves }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: learnKeys.shelves });
+      queryClient.invalidateQueries({ queryKey: ["learn", "shared"] });
+    },
   });
 };
 
 export const useRecordShelfShare = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (shelfId: string) =>
-      apiRequest<{ data: { sharesCount: number } }>(`/learn/shelves/${id(shelfId)}/shares`, {
+    mutationFn: (arg: string | { shelfId: string; shareToken?: string }) => {
+      const shelfId = typeof arg === "string" ? arg : arg.shelfId;
+      const shareToken = typeof arg === "string" ? undefined : arg.shareToken;
+      return apiRequest<{ data: { sharesCount: number } }>(`/learn/shelves/${id(shelfId)}/shares`, {
         method: "POST",
-      }),
+        ...(shareToken ? { json: { shareToken } } : {}),
+      });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: learnKeys.shelves });
       queryClient.invalidateQueries({ queryKey: ["learn", "shared"] });
@@ -230,9 +238,10 @@ export const useUpdateDocument = () => {
     onSuccess: (_data, args) => {
       refreshLibrary(queryClient);
       queryClient.invalidateQueries({ queryKey: learnKeys.document(args.documentId) });
-      // Also refresh class shelves when editing/renaming a class document in DocumentReader.
+      // Also refresh class shelves and AI chat titles when editing/renaming a document.
       queryClient.invalidateQueries({ queryKey: ["learn", "classes", "docs"] });
       queryClient.invalidateQueries({ queryKey: ["learn", "classes", "list"] });
+      queryClient.invalidateQueries({ queryKey: ["learn", "ai"] });
     },
   });
 };
@@ -283,6 +292,7 @@ export const useShareDocument = () => {
     onSuccess: (_data, args) => {
       queryClient.invalidateQueries({ queryKey: learnKeys.documentLists });
       queryClient.invalidateQueries({ queryKey: learnKeys.document(args.documentId) });
+      queryClient.invalidateQueries({ queryKey: ["learn", "shared"] });
     },
   });
 };
@@ -290,11 +300,16 @@ export const useShareDocument = () => {
 export const useRecordDocumentShare = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (documentId: string) =>
-      apiRequest<{ data: { sharesCount: number } }>(`/learn/documents/${id(documentId)}/shares`, {
+    mutationFn: (arg: string | { documentId: string; shareToken?: string }) => {
+      const documentId = typeof arg === "string" ? arg : arg.documentId;
+      const shareToken = typeof arg === "string" ? undefined : arg.shareToken;
+      return apiRequest<{ data: { sharesCount: number } }>(`/learn/documents/${id(documentId)}/shares`, {
         method: "POST",
-      }),
-    onSuccess: (_data, documentId) => {
+        ...(shareToken ? { json: { shareToken } } : {}),
+      });
+    },
+    onSuccess: (_data, arg) => {
+      const documentId = typeof arg === "string" ? arg : arg.documentId;
       queryClient.invalidateQueries({ queryKey: learnKeys.documentLists });
       queryClient.invalidateQueries({ queryKey: learnKeys.document(documentId) });
       queryClient.invalidateQueries({ queryKey: ["learn", "shared"] });
@@ -325,10 +340,21 @@ export const useEditableCopy = () => {
  */
 const fetchLearnFile = async (path: string, signal: AbortSignal): Promise<ArrayBuffer> => {
   const get = () => fetch(`${API_URL}${path}`, { credentials: "include", cache: "no-store", signal });
-  let response = await get();
-  if (response.status === 401) {
-    await apiRequest("/learn/shelves", { signal });
+  let response: Response;
+  try {
     response = await get();
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiError(0, { code: "NETWORK_ERROR", message: "We couldn't reach Far Farm Land. Check your connection and try again." });
+  }
+  if (response.status === 401) {
+    const refreshErr = await refreshSession();
+    if (refreshErr === null) {
+      response = await get();
+    } else {
+      endSession("expired");
+      throw refreshErr;
+    }
   }
   if (!response.ok) {
     let body: { code?: string; message?: string } = {};

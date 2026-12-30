@@ -332,7 +332,7 @@ const handleUpgrade = async (req: http.IncomingMessage, socket: Duplex, head: Bu
 // --- Connection lifecycle -------------------------------------------------------------
 
 /** Which rooms this person is in: they get those rooms' unread updates. */
-const loadMemberRooms = async (connection: ChatConnection): Promise<void> => {
+const loadMemberRooms = async (connection: ChatConnection, isInitial = false): Promise<void> => {
   let result;
   try {
     result = await pool.query<{ room_id: string }>(`SELECT room_id FROM chat_members WHERE user_id = $1`, [
@@ -347,6 +347,26 @@ const loadMemberRooms = async (connection: ChatConnection): Promise<void> => {
   const rooms = new Set<string>();
   for (const row of result.rows) {
     rooms.add(row.room_id);
+  }
+  if (isInitial) {
+    // Preserve any ROOM_JOINED added while the initial query was in flight.
+    for (const joinedRoomId of connection.memberRooms) {
+      rooms.add(joinedRoomId);
+    }
+  } else {
+    // Evict any subscribed room the member is no longer in (safety net if a ROOM_LEFT pub/sub event was missed).
+    for (const subscribedRoomId of [...connection.rooms]) {
+      if (!rooms.has(subscribedRoomId)) {
+        connection.rooms.delete(subscribedRoomId);
+        const roomConnections = connectionsByRoom.get(subscribedRoomId);
+        if (roomConnections !== undefined) {
+          roomConnections.delete(connection);
+          if (roomConnections.size === 0) {
+            connectionsByRoom.delete(subscribedRoomId);
+          }
+        }
+      }
+    }
   }
   connection.memberRooms = rooms;
 };
@@ -378,7 +398,7 @@ const openConnection = (
   }
   userConnections.add(connection);
   void markOnline(null, connection.userId);
-  void loadMemberRooms(connection);
+  void loadMemberRooms(connection, true);
 
   ws.on("pong", () => {
     connection.isAlive = true;
@@ -629,6 +649,7 @@ const subscribeRoom = async (connection: ChatConnection, roomId: string): Promis
       return;
     }
     connection.rooms.add(roomId);
+    connection.memberRooms.add(roomId);
     let roomConnections = connectionsByRoom.get(roomId);
     if (roomConnections === undefined) {
       roomConnections = new Set<ChatConnection>();

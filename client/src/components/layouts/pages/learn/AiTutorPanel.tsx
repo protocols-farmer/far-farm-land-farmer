@@ -31,7 +31,9 @@ export default function AiTutorPanel({
   const { data, isLoading } = useAiChats({ documentId });
   const chats = data?.data.chats ?? [];
   const [chosenId, setChosenId] = useState<string | null>(null);
-  const chatId = chosenId ?? chats[0]?.id ?? null;
+  const [deletedId, setDeletedId] = useState<string | null>(null);
+  const remainingChats = deletedId ? chats.filter((c) => c.id !== deletedId) : chats;
+  const chatId = chosenId ?? remainingChats[0]?.id ?? null;
   const { data: chatData } = useAiChat(chatId);
   const chat = chatData?.data.chat;
   const createChat = useCreateAiChat();
@@ -117,7 +119,16 @@ export default function AiTutorPanel({
             >
               <Plus className="h-4 w-4" />
             </Button>
-            {chat && <AiChatMenu chat={chat} onDeleted={() => setChosenId(null)} onError={setPanelError} />}
+            {chat && (
+              <AiChatMenu
+                chat={chat}
+                onDeleted={() => {
+                  setDeletedId(chat.id);
+                  setChosenId(null);
+                }}
+                onError={setPanelError}
+              />
+            )}
           </div>
           <AiConversation
             key={chatId}

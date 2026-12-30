@@ -42,13 +42,20 @@ export const runLearnCleanup = async (): Promise<void> => {
         );
         let removedFiles = 0;
         for (const file of files.rows) {
+          let destroyRes: { result?: unknown } | undefined;
           try {
             // Built first: the SDK's types don't list `agent`, which it does pass on.
             const destroyOptions = { resource_type: "raw", type: "private", invalidate: true, agent: cloudinaryAgent };
-            await cloudinary.uploader.destroy(file.public_id, destroyOptions);
+            destroyRes = (await cloudinary.uploader.destroy(file.public_id, destroyOptions)) as { result?: unknown };
           } catch (err) {
             process.stderr.write(
               `[LEARN_CLEANUP] Removing library file ${file.public_id} from Cloudinary failed: ${inspect(err, { depth: null })}\n`,
+            );
+            continue;
+          }
+          if (destroyRes?.result !== "ok" && destroyRes?.result !== "not found") {
+            process.stderr.write(
+              `[LEARN_CLEANUP] Cloudinary refused removing ${file.public_id} (result=${inspect(destroyRes?.result, { depth: null })}); keeping in trash for retry.\n`,
             );
             continue;
           }

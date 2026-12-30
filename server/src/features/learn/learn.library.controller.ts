@@ -26,6 +26,7 @@ import multer from "multer";
 import { z } from "zod";
 import { redis } from "../../db/redis.ts";
 import { cloudinary } from "../../db/cloudinary.ts";
+import { publishToMembers } from "../chat/chat.events.ts";
 import {
   LEARN_UPLOAD_LIMIT_PER_ACCOUNT,
   LEARN_UPLOAD_LIMIT_WINDOW_SECONDS,
@@ -569,6 +570,15 @@ export const updateDocumentController = async (req: Request, res: Response): Pro
     });
     return;
   }
+  if (result.classSync !== null) {
+    try {
+      await publishToMembers(result.classSync.chatRoomId, "LEARN_SYNC", { classId: result.classSync.classId }, authUser.userId);
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_DOCUMENT_UPDATE] Sending LEARN_SYNC for class ${result.classSync.classId} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
+  }
   res.status(200).json({ data: { document: result.document } });
 };
 
@@ -637,6 +647,15 @@ export const deleteDocumentController = async (req: Request, res: Response): Pro
   if (result.outcome === "not_found") {
     documentNotFound(res);
     return;
+  }
+  if (result.classSync !== null) {
+    try {
+      await publishToMembers(result.classSync.chatRoomId, "LEARN_SYNC", { classId: result.classSync.classId }, authUser.userId);
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_DOCUMENT_DELETE] Sending LEARN_SYNC for class ${result.classSync.classId} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
   }
   res.status(200).json({ data: { deleted: true } });
 };
@@ -715,6 +734,15 @@ export const editableCopyController = async (req: Request, res: Response): Promi
     res.status(422).json({ error: { code: "TOO_LONG", message: "This document is too long to turn into a note." } });
     return;
   }
+  if (result.classSync !== null) {
+    try {
+      await publishToMembers(result.classSync.chatRoomId, "LEARN_SYNC", { classId: result.classSync.classId }, authUser.userId);
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_EDITABLE_COPY] Sending LEARN_SYNC for class ${result.classSync.classId} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
+  }
   res.status(201).json({ data: { document: result.document } });
 };
 
@@ -785,7 +813,12 @@ export const documentFileController = async (req: Request, res: Response): Promi
     await new Promise<void>((resolve, reject) => {
       const body = Readable.fromWeb(upstream.body as WebReadableStream<Uint8Array>);
       body.on("error", reject);
-      res.on("close", () => resolve());
+      res.on("close", () => {
+        if (!body.destroyed) {
+          body.destroy();
+        }
+        resolve();
+      });
       body.pipe(res);
     });
   } catch (err) {
@@ -917,7 +950,12 @@ export const sharedDocumentFileController = async (req: Request, res: Response):
     await new Promise<void>((resolve, reject) => {
       const body = Readable.fromWeb(upstream.body as WebReadableStream<Uint8Array>);
       body.on("error", reject);
-      res.on("close", () => resolve());
+      res.on("close", () => {
+        if (!body.destroyed) {
+          body.destroy();
+        }
+        resolve();
+      });
       body.pipe(res);
     });
   } catch (err) {
@@ -941,6 +979,16 @@ export const recordShelfShareController = async (req: Request, res: Response): P
     shelfNotFound(res);
     return;
   }
+  const rawToken = typeof (req.body as Record<string, unknown> | undefined)?.["shareToken"] === "string"
+    ? (req.body as Record<string, unknown>)["shareToken"]
+    : undefined;
+  const parsedToken = rawToken !== undefined ? learnShareTokenSchema.safeParse(rawToken) : null;
+  if (parsedToken !== null && !parsedToken.success) {
+    shelfNotFound(res);
+    return;
+  }
+  const shareToken = parsedToken?.success ? parsedToken.data : null;
+
   const dedupeKey = `${REDIS_KEY_PREFIX}learn-shelf-share:${shelfId.data}:user:${authUser.userId}`;
   let countIt = false;
   try {
@@ -951,7 +999,7 @@ export const recordShelfShareController = async (req: Request, res: Response): P
   }
   let result;
   try {
-    result = await recordShelfShare(shelfId.data, countIt);
+    result = await recordShelfShare(authUser.userId, shelfId.data, countIt, shareToken);
   } catch (err) {
     process.stderr.write(`[LEARN_SHELF_SHARE_COUNT] Recording share for shelf ${shelfId.data} (${authUser.userId}) failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
     internalError(res, "We couldn't record that share. Please try again.");
@@ -985,6 +1033,16 @@ export const recordDocumentShareController = async (req: Request, res: Response)
     documentNotFound(res);
     return;
   }
+  const rawToken = typeof (req.body as Record<string, unknown> | undefined)?.["shareToken"] === "string"
+    ? (req.body as Record<string, unknown>)["shareToken"]
+    : undefined;
+  const parsedToken = rawToken !== undefined ? learnShareTokenSchema.safeParse(rawToken) : null;
+  if (parsedToken !== null && !parsedToken.success) {
+    documentNotFound(res);
+    return;
+  }
+  const shareToken = parsedToken?.success ? parsedToken.data : null;
+
   const dedupeKey = `${REDIS_KEY_PREFIX}learn-doc-share:${documentId.data}:user:${authUser.userId}`;
   let countIt = false;
   try {
@@ -995,7 +1053,7 @@ export const recordDocumentShareController = async (req: Request, res: Response)
   }
   let result;
   try {
-    result = await recordDocumentShare(documentId.data, countIt);
+    result = await recordDocumentShare(authUser.userId, documentId.data, countIt, shareToken);
   } catch (err) {
     process.stderr.write(`[LEARN_DOCUMENT_SHARE_COUNT] Recording share for document ${documentId.data} (${authUser.userId}) failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
     internalError(res, "We couldn't record that share. Please try again.");

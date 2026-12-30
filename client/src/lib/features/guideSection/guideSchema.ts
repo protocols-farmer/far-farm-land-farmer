@@ -1,8 +1,36 @@
 import { z } from "zod";
 import { YOUTUBE_VIDEO_URL_PATTERN } from "./guideQueries";
 
-// Same limits as the API (server/src/features/posts/posts.schema.ts). Lengths of the
-// rich text are checked by the API on the text itself, after it removes the markup.
+// Same limits as the API (server/src/features/posts/posts.schema.ts & posts.types.ts).
+// Lengths of the rich text are checked by the API on the text itself, after it removes the markup.
+
+export const PART_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+export const ALLOWED_PART_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+
+const extractUploadedFile = (value: unknown): File | null => {
+  if (typeof File !== "undefined" && value instanceof File) return value;
+  if (typeof FileList !== "undefined" && value instanceof FileList) return value.item(0);
+  return null;
+};
+
+const optionalPartImageSchema = z
+  .any()
+  .optional()
+  .superRefine((value, ctx) => {
+    const file = extractUploadedFile(value);
+    if (!file) return;
+    if (file.size === 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "That image file is empty." });
+      return;
+    }
+    if (file.size > PART_IMAGE_MAX_BYTES) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Images can be at most 8 MB." });
+      return;
+    }
+    if (!(ALLOWED_PART_IMAGE_TYPES as readonly string[]).includes(file.type)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Choose a JPG, PNG, or WebP image." });
+    }
+  });
 
 // ==========================================
 // 🚜 GUIDE STEP SCHEMAS
@@ -71,7 +99,7 @@ export const createGuideSectionSchema = z.object({
     .optional()
     .or(z.literal("")),
 
-  image: z.any().optional(),
+  image: optionalPartImageSchema,
 });
 
 export const updateGuideSectionSchema = z.object({
@@ -102,7 +130,7 @@ export const updateGuideSectionSchema = z.object({
     .optional()
     .or(z.literal("")),
 
-  image: z.any().optional(),
+  image: optionalPartImageSchema,
   removeImage: z.string().optional(),
 });
 

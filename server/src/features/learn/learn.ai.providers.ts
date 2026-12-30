@@ -68,12 +68,13 @@ export type AiStreamInput = {
 export const checkAiKey = async (
   provider: LearnAiProvider,
   apiKey: string,
+  options?: { skipProbe?: boolean },
 ): Promise<{ ok: true; syncedModels: LearnAiSyncedModels } | { ok: false; problem: AiProblem }> => {
   if (LEARN_AI_TEST_MODE) {
     return checkTestKey(provider, apiKey);
   }
   if (provider === "claude") {
-    return checkClaudeKey(apiKey);
+    return checkClaudeKey(apiKey, options);
   }
   if (provider === "openai") {
     return checkOpenAiKey(apiKey);
@@ -81,17 +82,17 @@ export const checkAiKey = async (
   return checkGeminiKey(apiKey);
 };
 
-export const explainAiError = (provider: LearnAiProvider, err: unknown): AiProblem => {
+export const explainAiError = (provider: LearnAiProvider, err: unknown, timeoutMs?: number): AiProblem => {
   if (LEARN_AI_TEST_MODE) {
     return explainTestError(err);
   }
   if (provider === "claude") {
-    return explainClaudeError(err);
+    return explainClaudeError(err, timeoutMs);
   }
   if (provider === "openai") {
-    return explainOpenAiError(err);
+    return explainOpenAiError(err, timeoutMs);
   }
-  return explainGeminiError(err);
+  return explainGeminiError(err, timeoutMs);
 };
 
 export const streamAiAnswer = async (input: AiStreamInput): Promise<AiStreamResult> => {

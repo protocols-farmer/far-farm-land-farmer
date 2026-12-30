@@ -117,6 +117,7 @@ export default function ModerationMenu({
   const pathname = usePathname();
   const { data: roomResponse } = useRoom(roomId);
   const roomName = roomResponse?.data.name ?? "the chat";
+  const isClassRoom = Boolean(roomResponse?.data.learnClassId || roomResponse?.data.isPrivate);
   const roster = useChatStore((state) => state.roomRoster);
   const [isPermissionsOpen, setIsPermissionsOpen] = useState(false);
   // Friends and requests, so the menu knows if you're friends already.
@@ -156,8 +157,8 @@ export default function ModerationMenu({
   const mayChangePermissions = mayActOn && canDo(me, "CHANGE_PERMISSIONS");
   const mayTimeout = mayActOn && canDo(me, "TIMEOUT") && !isTimedOut;
   const mayRemoveTimeout = mayActOn && canDo(me, "UNTIMEOUT") && isTimedOut;
-  const mayKick = mayActOn && canDo(me, "KICK");
-  const mayBan = mayActOn && canDo(me, "BAN");
+  const mayKick = !isClassRoom && mayActOn && canDo(me, "KICK");
+  const mayBan = !isClassRoom && mayActOn && canDo(me, "BAN");
   const hasModActions = mayTimeout || mayRemoveTimeout || mayKick || mayBan;
 
   const roleText = isOwner ? "Owner, Red moderator" : ROLE_LABELS[member.role];
@@ -303,6 +304,7 @@ export default function ModerationMenu({
         <MemberPermissionsDialog
           roomId={roomId}
           member={member}
+          isClassRoom={isClassRoom}
           open={isPermissionsOpen}
           onOpenChange={setIsPermissionsOpen}
         />

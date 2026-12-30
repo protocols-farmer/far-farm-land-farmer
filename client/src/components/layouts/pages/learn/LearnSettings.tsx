@@ -208,14 +208,7 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
         )}
       </div>
 
-      {!showForm && problem && (
-        <p
-          className="border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-          role="alert"
-        >
-          {problem}
-        </p>
-      )}
+      {!showForm && <LearnInlineError message={problem} onDismiss={() => setProblem(null)} />}
 
       {showForm && (
         <form onSubmit={submit} className="space-y-2">
@@ -229,8 +222,8 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
             <div className="flex min-w-0 flex-1 gap-1.5">
               <Input
                 id={`${provider}-key`}
-                type="text"
-                autoComplete="off"
+                type={showKey ? "text" : "password"}
+                autoComplete="new-password"
                 autoCorrect="off"
                 autoCapitalize="off"
                 spellCheck={false}
@@ -244,7 +237,7 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
                 placeholder="Paste your key"
                 maxLength={LEARN_AI_KEY_MAX_LENGTH}
                 aria-invalid={problem !== null}
-                className={cn("font-mono", !showKey && "mask-secret")}
+                className="font-mono"
               />
               <Button
                 type="button"
@@ -278,14 +271,7 @@ function KeyRow({ provider, settings }: { provider: LearnAiProvider; settings: L
               )}
             </div>
           </div>
-          {problem && (
-            <p
-              className="border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-              role="alert"
-            >
-              {problem}
-            </p>
-          )}
+          <LearnInlineError message={problem} onDismiss={() => setProblem(null)} />
           <p className="text-xs text-muted-foreground">
             {KEY_NOTES[provider]}{" "}
             <a

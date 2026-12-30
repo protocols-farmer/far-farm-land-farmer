@@ -4,7 +4,7 @@
 // /learn/shared/[token] and /learn/shared/[token]/doc/[documentId].
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import toast from "react-hot-toast";
 import { Loader2 } from "lucide-react";
@@ -44,18 +44,29 @@ function SharedBy({ owner }: { owner: LearnOwner }) {
 function CopyShareButton({
   kind,
   id,
+  shareToken,
   initialCount,
   onError,
 }: {
   kind: "shelf" | "document";
   id: string;
+  shareToken: string;
   initialCount: number;
   onError?: (message: string | null) => void;
 }) {
   const recordShelfShare = useRecordShelfShare();
   const recordDocumentShare = useRecordDocumentShare();
-  const [count, setCount] = useState(initialCount);
+  const [overrideCount, setOverrideCount] = useState<number | null>(null);
+  const count = overrideCount ?? initialCount;
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
 
   const handleCopy = async () => {
     onError?.(null);
@@ -63,13 +74,14 @@ function CopyShareButton({
       await navigator.clipboard.writeText(window.location.href);
       setCopied(true);
       toast.success("Link copied.");
-      window.setTimeout(() => setCopied(false), 2000);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 2000);
       try {
         const res =
           kind === "shelf"
-            ? await recordShelfShare.mutateAsync(id)
-            : await recordDocumentShare.mutateAsync(id);
-        setCount(res.data.sharesCount);
+            ? await recordShelfShare.mutateAsync({ shelfId: id, shareToken })
+            : await recordDocumentShare.mutateAsync({ documentId: id, shareToken });
+        setOverrideCount(res.data.sharesCount);
       } catch {
         // Best-effort counter update.
       }
@@ -115,6 +127,7 @@ function SharedDocumentFrame({
   backLabel,
   owner,
   showShareButton,
+  shareToken,
 }: {
   document: LearnDocument;
   filePath: string;
@@ -122,6 +135,7 @@ function SharedDocumentFrame({
   backLabel: string;
   owner: LearnOwner | null;
   showShareButton?: boolean;
+  shareToken?: string;
 }) {
   const [shareError, setShareError] = useState<string | null>(null);
   return (
@@ -142,10 +156,11 @@ function SharedDocumentFrame({
             {` · ${LEARN_KIND_LABELS[document.kind]} · Read only`}
           </p>
         </div>
-        {showShareButton && (
+        {showShareButton && shareToken && (
           <CopyShareButton
             kind="document"
             id={document.id}
+            shareToken={shareToken}
             initialCount={document.sharesCount}
             onError={setShareError}
           />
@@ -181,6 +196,7 @@ export function SharedLinkView({ token }: { token: string }) {
         backLabel={shared.document.shelfName}
         owner={shared.owner}
         showShareButton
+        shareToken={token}
       />
     );
   }
@@ -208,6 +224,7 @@ export function SharedLinkView({ token }: { token: string }) {
             <CopyShareButton
               kind="shelf"
               id={shared.shelf.id}
+              shareToken={token}
               initialCount={shared.shelf.sharesCount}
               onError={setShareError}
             />

@@ -129,7 +129,7 @@ export const runHomeworkAutoSubmitSweep = async (): Promise<number> => {
               points: number;
               correct_option_indices: number[];
             }>(
-              `SELECT id, points, correct_option_indices
+              `SELECT id, points::double precision AS points, correct_option_indices
                  FROM learn_homework_questions
                 WHERE homework_id = $1 AND kind = 'mcq'`,
               [subRow.homework_id],
@@ -300,7 +300,7 @@ export const listClassHomeworks = async (
       `SELECT h.id, h.class_id, h.title, h.instructions, h.status, h.due_at, h.closes_at,
               h.time_limit_minutes, h.published_at, h.created_at, h.updated_at,
               (SELECT count(*)::int FROM learn_homework_questions q WHERE q.homework_id = h.id) AS question_count,
-              (SELECT coalesce(sum(q.points), 0)::int FROM learn_homework_questions q WHERE q.homework_id = h.id) AS max_score,
+              (SELECT coalesce(sum(q.points), 0)::double precision FROM learn_homework_questions q WHERE q.homework_id = h.id) AS max_score,
               (SELECT count(*)::int FROM learn_homework_submissions s WHERE s.homework_id = h.id AND s.status = 'submitted') AS submitted_count,
               (SELECT count(*)::int FROM learn_homework_submissions s WHERE s.homework_id = h.id AND s.status = 'graded') AS graded_count,
               (SELECT count(*)::int FROM learn_homework_submissions s WHERE s.homework_id = h.id AND s.status = 'released') AS released_count,
@@ -318,7 +318,7 @@ export const listClassHomeworks = async (
               ms.id AS sub_id, ms.status AS sub_status, ms.started_at AS sub_started_at, ms.expires_at AS sub_expires_at,
               ms.submitted_at AS sub_submitted_at, ms.auto_submitted AS sub_auto_submitted,
               ms.is_late AS sub_is_late, ms.late_seconds AS sub_late_seconds,
-              ms.total_score AS sub_total_score, ms.max_score AS sub_max_score,
+              ms.total_score::double precision AS sub_total_score, ms.max_score::double precision AS sub_max_score,
               ms.graded_at AS sub_graded_at, ms.released_at AS sub_released_at,
               ms.can_appeal AS sub_can_appeal, ms.appeal_regrade_pending AS sub_appeal_regrade_pending,
               ms.appealed_at AS sub_appealed_at, ms.resolved_at AS sub_resolved_at,
@@ -365,7 +365,7 @@ export const listClassHomeworks = async (
         maxScore: row.sub_max_score ?? row.max_score,
         gradedAt: showGrade && row.sub_graded_at !== null ? row.sub_graded_at.toISOString() : null,
         releasedAt: showGrade && row.sub_released_at !== null ? row.sub_released_at.toISOString() : null,
-        canAppeal: row.sub_can_appeal !== false,
+        canAppeal: row.sub_can_appeal === true,
         appealRegradePending: row.sub_appeal_regrade_pending === true,
         appealedAt: row.sub_appealed_at === null ? null : row.sub_appealed_at.toISOString(),
         resolvedAt: row.sub_resolved_at === null ? null : row.sub_resolved_at.toISOString(),
@@ -610,7 +610,7 @@ export const getHomeworkDetail = async (
       model_answer: string | null;
       grading_criteria: string | null;
     }>(
-      `SELECT q.id, q.position, q.kind, q.prompt, q.points, q.options, q.allow_multiple,
+      `SELECT q.id, q.position, q.kind, q.prompt, q.points::double precision AS points, q.options, q.allow_multiple,
               q.max_files, q.correct_option_indices, r.model_answer, r.grading_criteria
          FROM learn_homework_questions q
          LEFT JOIN learn_homework_rubrics r ON r.question_id = q.id
@@ -659,10 +659,11 @@ export const getHomeworkDetail = async (
     }
   }
 
-  let maxScore = 0;
+  let maxScoreHundredths = 0;
   for (const q of questionsResult.rows) {
-    maxScore = maxScore + q.points;
+    maxScoreHundredths = maxScoreHundredths + Math.round(q.points * 100);
   }
+  const maxScore = maxScoreHundredths / 100;
 
   let mySubmissionSummary: LearnHomeworkSubmissionSummaryView | null = null;
   let mySubmissionDetail: LearnHomeworkSubmissionDetailView | null = null;
@@ -719,7 +720,8 @@ export const getHomeworkDetail = async (
         avatar_url: string | null;
       }>(
         `SELECT s.id, s.status, s.started_at, s.expires_at, s.submitted_at, s.auto_submitted,
-                s.is_late, s.late_seconds, s.total_score, s.max_score, s.overall_feedback,
+                s.is_late, s.late_seconds, s.total_score::double precision AS total_score,
+                s.max_score::double precision AS max_score, s.overall_feedback,
                 s.graded_at, s.released_at, s.can_appeal, s.appeal_regrade_pending,
                 s.appeal_message, s.appealed_at, s.resolution_note, s.resolved_at,
                 u.username, u.display_name, u.avatar_url
@@ -747,7 +749,8 @@ export const getHomeworkDetail = async (
           feedback: string;
           updated_at: Date;
         }>(
-          `SELECT id, question_id, selected_option_indices, answer_text, points_awarded, feedback, updated_at
+          `SELECT id, question_id, selected_option_indices, answer_text,
+                  points_awarded::double precision AS points_awarded, feedback, updated_at
              FROM learn_homework_answers
             WHERE submission_id = $1`,
           [subRow.id],
@@ -779,7 +782,9 @@ export const getHomeworkDetail = async (
           decided_at: Date | null;
           created_at: Date;
         }>(
-          `SELECT id, round_number, student_message, previous_score, new_score,
+          `SELECT id, round_number, student_message,
+                  previous_score::double precision AS previous_score,
+                  new_score::double precision AS new_score,
                   decision, teacher_comment, allow_reappeal, decided_at, created_at
              FROM learn_homework_appeals
             WHERE submission_id = $1
@@ -918,11 +923,11 @@ export const getHomeworkDetail = async (
                 s.id AS sub_id, s.status AS sub_status, s.started_at AS sub_started_at, s.expires_at AS sub_expires_at,
                 s.submitted_at AS sub_submitted_at, s.auto_submitted AS sub_auto_submitted,
                 s.is_late AS sub_is_late, s.late_seconds AS sub_late_seconds,
-                s.total_score AS sub_total_score, s.max_score AS sub_max_score,
+                s.total_score::double precision AS sub_total_score, s.max_score::double precision AS sub_max_score,
                 s.graded_at AS sub_graded_at, s.released_at AS sub_released_at,
                 s.can_appeal AS sub_can_appeal, s.appeal_regrade_pending AS sub_appeal_regrade_pending,
                 s.appealed_at AS sub_appealed_at, s.resolved_at AS sub_resolved_at,
-                s.ai_draft_total_score AS sub_ai_draft_total_score,
+                s.ai_draft_total_score::double precision AS sub_ai_draft_total_score,
                 s.ai_draft_overall_feedback AS sub_ai_draft_overall_feedback,
                 s.ai_draft_provider AS sub_ai_draft_provider,
                 s.ai_draft_model AS sub_ai_draft_model,
@@ -986,7 +991,7 @@ export const getHomeworkDetail = async (
           maxScore: row.sub_max_score ?? maxScore,
           gradedAt: row.sub_graded_at === null ? null : row.sub_graded_at.toISOString(),
           releasedAt: row.sub_released_at === null ? null : row.sub_released_at.toISOString(),
-          canAppeal: row.sub_can_appeal !== false,
+          canAppeal: row.sub_can_appeal === true,
           appealRegradePending: row.sub_appeal_regrade_pending === true,
           appealedAt: row.sub_appealed_at === null ? null : row.sub_appealed_at.toISOString(),
           resolvedAt: row.sub_resolved_at === null ? null : row.sub_resolved_at.toISOString(),
@@ -1172,10 +1177,82 @@ export const updateHomework = async (
           [homeworkId, nextTitle, nextInstructions, nextDueAt, nextClosesAt, nextTimeLimit],
         );
 
+        // If deadlines changed on a published homework, recalculate expires_at on active pending attempts.
+        if (existing.status === "published" && (input.dueAt !== undefined || input.closesAt !== undefined)) {
+          const nextHardCloseAt = nextClosesAt ?? nextDueAt;
+          if (existing.time_limit_minutes !== null) {
+            await client.query(
+              `UPDATE learn_homework_submissions
+                  SET expires_at = CASE
+                    WHEN $2::timestamptz IS NULL THEN started_at + ($3::int * interval '1 minute')
+                    ELSE least(started_at + ($3::int * interval '1 minute'), $2::timestamptz)
+                  END
+                WHERE homework_id = $1 AND status = 'pending'`,
+              [homeworkId, nextHardCloseAt, existing.time_limit_minutes],
+            );
+          } else {
+            await client.query(
+              `UPDATE learn_homework_submissions
+                  SET expires_at = $2::timestamptz
+                WHERE homework_id = $1 AND status = 'pending'`,
+              [homeworkId, nextHardCloseAt],
+            );
+          }
+        }
+
         if (existing.status === "draft" && input.questions !== undefined) {
-          await client.query(`DELETE FROM learn_homework_questions WHERE homework_id = $1`, [homeworkId]);
+          // Snapshot existing questions & rubrics so saving/reordering/publishing a draft never wipes rubrics.
+          const existingRows = await client.query<{
+            id: string;
+            position: number;
+            kind: LearnHomeworkQuestionKind;
+            model_answer: string | null;
+            grading_criteria: string | null;
+          }>(
+            `SELECT q.id, q.position, q.kind, r.model_answer, r.grading_criteria
+               FROM learn_homework_questions q
+               LEFT JOIN learn_homework_rubrics r ON r.question_id = q.id
+              WHERE q.homework_id = $1`,
+            [homeworkId],
+          );
+          const existingIdSet = new Set(existingRows.rows.map((r) => r.id));
+          const rubricByPosKind = new Map<string, { modelAnswer: string; gradingCriteria: string }>();
+          for (const r of existingRows.rows) {
+            if (r.model_answer !== null || r.grading_criteria !== null) {
+              rubricByPosKind.set(`${r.position}:${r.kind}`, {
+                modelAnswer: r.model_answer ?? "",
+                gradingCriteria: r.grading_criteria ?? "",
+              });
+            }
+          }
+
+          const usedIds = new Set<string>();
+          const matchedIdPerIndex: (string | null)[] = input.questions.map((q) => {
+            if (q.id !== undefined && existingIdSet.has(q.id) && !usedIds.has(q.id)) {
+              usedIds.add(q.id);
+              return q.id;
+            }
+            return null;
+          });
+          const anyClientIdsProvided = usedIds.size > 0;
+
+          if (usedIds.size > 0) {
+            await client.query(
+              `DELETE FROM learn_homework_questions WHERE homework_id = $1 AND NOT (id = ANY($2::uuid[]))`,
+              [homeworkId, [...usedIds]],
+            );
+            // Temporarily shift surviving rows to avoid UNIQUE (homework_id, position) collisions during reorder.
+            await client.query(
+              `UPDATE learn_homework_questions SET position = position + 10000 WHERE homework_id = $1`,
+              [homeworkId],
+            );
+          } else {
+            await client.query(`DELETE FROM learn_homework_questions WHERE homework_id = $1`, [homeworkId]);
+          }
+
           for (let index = 0; index < input.questions.length; index++) {
             const q = input.questions[index]!;
+            const existingId = matchedIdPerIndex[index] ?? null;
             let options: string[] | null = null;
             let correctIndices: number[] | null = null;
             let allowMultiple = false;
@@ -1185,12 +1262,48 @@ export const updateHomework = async (
               allowMultiple = q.allowMultiple;
               correctIndices = q.correctOptionIndices ? [...q.correctOptionIndices].sort((a, b) => a - b) : null;
             }
-            await client.query(
-              `INSERT INTO learn_homework_questions
-                 (homework_id, position, kind, prompt, points, options, allow_multiple, correct_option_indices, max_files)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-              [homeworkId, index + 1, q.kind, q.prompt, q.points, options, allowMultiple, correctIndices, maxFiles],
-            );
+
+            if (existingId !== null) {
+              await client.query(
+                `UPDATE learn_homework_questions
+                    SET position = $2,
+                        kind = $3,
+                        prompt = $4,
+                        points = $5,
+                        options = $6,
+                        allow_multiple = $7,
+                        correct_option_indices = $8,
+                        max_files = $9
+                  WHERE id = $1`,
+                [existingId, index + 1, q.kind, q.prompt, q.points, options, allowMultiple, correctIndices, maxFiles],
+              );
+              if (q.kind === "mcq") {
+                await client.query(
+                  `UPDATE learn_homework_rubrics SET grading_criteria = '', updated_at = now() WHERE question_id = $1 AND grading_criteria <> ''`,
+                  [existingId],
+                );
+              }
+            } else {
+              const inserted = await client.query<{ id: string }>(
+                `INSERT INTO learn_homework_questions
+                   (homework_id, position, kind, prompt, points, options, allow_multiple, correct_option_indices, max_files)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 RETURNING id`,
+                [homeworkId, index + 1, q.kind, q.prompt, q.points, options, allowMultiple, correctIndices, maxFiles],
+              );
+              const newQId = inserted.rows[0]?.id;
+              if (!anyClientIdsProvided && newQId !== undefined) {
+                const preserved = rubricByPosKind.get(`${index + 1}:${q.kind}`);
+                if (preserved !== undefined && (preserved.modelAnswer !== "" || preserved.gradingCriteria !== "")) {
+                  const cleanCriteria = q.kind === "mcq" ? "" : preserved.gradingCriteria;
+                  await client.query(
+                    `INSERT INTO learn_homework_rubrics (question_id, model_answer, grading_criteria, updated_at)
+                     VALUES ($1, $2, $3, now())`,
+                    [newQId, preserved.modelAnswer, cleanCriteria],
+                  );
+                }
+              }
+            }
           }
         }
         await client.query("COMMIT");
@@ -1578,8 +1691,9 @@ export const deleteHomeworkQuestionFile = async (
     return { outcome: "questions_locked" };
   }
 
+  let delRes;
   try {
-    await pool.query(
+    delRes = await pool.query(
       `UPDATE learn_homeworks
           SET question_file_public_id = NULL,
               question_file_name = NULL,
@@ -1594,6 +1708,9 @@ export const deleteHomeworkQuestionFile = async (
       `[LEARN_HW_QFILE_DEL] Clearing question sheet on homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
     );
     throw err;
+  }
+  if ((delRes.rowCount ?? 0) === 0) {
+    return { outcome: "questions_locked" };
   }
   return { outcome: "deleted" };
 };
@@ -1752,13 +1869,14 @@ export const getClassHomeworkWorkspace = async (
                 ) AS has_marking_scheme,
                 s.student_id, u.username, u.display_name, u.avatar_url,
                 s.status, s.started_at, s.expires_at, s.submitted_at, s.auto_submitted,
-                s.is_late, s.late_seconds, s.total_score, s.max_score,
+                s.is_late, s.late_seconds, s.total_score::double precision AS total_score,
+                s.max_score::double precision AS max_score,
                 s.graded_at, s.released_at, s.can_appeal, s.appeal_regrade_pending,
                 s.appealed_at, s.resolved_at,
                 (SELECT a.student_message FROM learn_homework_appeals a WHERE a.submission_id = s.id ORDER BY a.round_number DESC LIMIT 1) AS latest_appeal_message,
                 (SELECT a.teacher_comment FROM learn_homework_appeals a WHERE a.submission_id = s.id ORDER BY a.round_number DESC LIMIT 1) AS latest_teacher_comment,
                 (SELECT a.decision FROM learn_homework_appeals a WHERE a.submission_id = s.id ORDER BY a.round_number DESC LIMIT 1) AS latest_appeal_decision,
-                s.ai_draft_total_score, s.ai_draft_overall_feedback, s.ai_draft_provider,
+                s.ai_draft_total_score::double precision AS ai_draft_total_score, s.ai_draft_overall_feedback, s.ai_draft_provider,
                 s.ai_draft_model, s.ai_draft_graded_at, s.ai_draft_needs_review
            FROM learn_homework_submissions s
            JOIN learn_homeworks h ON h.id = s.homework_id
@@ -1792,8 +1910,10 @@ export const getClassHomeworkWorkspace = async (
       }>(
         `SELECT a.id, a.submission_id, a.homework_id, h.title AS homework_title,
                 a.student_id, u.username, u.display_name, u.avatar_url,
-                a.round_number, a.student_message, a.previous_score, a.new_score,
-                s.max_score, a.decision, a.teacher_comment, a.allow_reappeal,
+                a.round_number, a.student_message,
+                a.previous_score::double precision AS previous_score,
+                a.new_score::double precision AS new_score,
+                s.max_score::double precision AS max_score, a.decision, a.teacher_comment, a.allow_reappeal,
                 s.status AS submission_status, s.can_appeal, a.decided_at, a.created_at
            FROM learn_homework_appeals a
            JOIN learn_homework_submissions s ON s.id = a.submission_id
@@ -1945,7 +2065,8 @@ export const getClassHomeworkWorkspace = async (
     }>(
       `SELECT s.id, s.homework_id, h.title AS homework_title,
               s.status, s.started_at, s.expires_at, s.submitted_at, s.auto_submitted,
-              s.is_late, s.late_seconds, s.total_score, s.max_score,
+              s.is_late, s.late_seconds, s.total_score::double precision AS total_score,
+              s.max_score::double precision AS max_score,
               s.graded_at, s.released_at, s.can_appeal, s.appeal_regrade_pending,
               s.appealed_at, s.resolved_at,
               (SELECT a.student_message FROM learn_homework_appeals a WHERE a.submission_id = s.id ORDER BY a.round_number DESC LIMIT 1) AS latest_appeal_message,
@@ -1982,8 +2103,10 @@ export const getClassHomeworkWorkspace = async (
       avatar_url: string | null;
     }>(
       `SELECT a.id, a.submission_id, a.homework_id, h.title AS homework_title,
-              a.round_number, a.student_message, a.previous_score, a.new_score,
-              s.max_score, a.decision, a.teacher_comment, a.allow_reappeal,
+              a.round_number, a.student_message,
+              a.previous_score::double precision AS previous_score,
+              a.new_score::double precision AS new_score,
+              s.max_score::double precision AS max_score, a.decision, a.teacher_comment, a.allow_reappeal,
               s.status AS submission_status, s.can_appeal, a.decided_at, a.created_at,
               u.username, u.display_name, u.avatar_url
          FROM learn_homework_appeals a

@@ -11,7 +11,15 @@ import type { Content, Part } from "@google/genai";
 import { GEMINI_MAX_OUTPUT_TOKENS } from "./gemini.models.ts";
 
 export type GeminiProblem = {
-  code: "AI_WRONG_KEY" | "AI_NO_ACCESS" | "AI_MODEL_UNAVAILABLE" | "AI_LIMIT_REACHED" | "AI_BUSY" | "AI_UNREACHABLE" | "AI_FAILED";
+  code:
+    | "AI_WRONG_KEY"
+    | "AI_NO_ACCESS"
+    | "AI_MODEL_UNAVAILABLE"
+    | "AI_LIMIT_REACHED"
+    | "AI_BUSY"
+    | "AI_TIMEOUT"
+    | "AI_UNREACHABLE"
+    | "AI_FAILED";
   message: string;
 };
 
@@ -45,9 +53,9 @@ export type GeminiSyncedModels = {
   stt: GeminiSyncedModel[];
 };
 
-const GEMINI_KEY_CHECK_TIMEOUT_MS = 25000;
+const GEMINI_KEY_CHECK_TIMEOUT_MS = 45000;
 
-export const explainGeminiError = (err: unknown): GeminiProblem => {
+export const explainGeminiError = (err: unknown, timeoutMs?: number): GeminiProblem => {
   if (err instanceof ApiError) {
     const rawText = typeof err.message === "string" ? err.message.trim() : "";
     let providerMessage = rawText;
@@ -105,6 +113,27 @@ export const explainGeminiError = (err: unknown): GeminiProblem => {
       message: `Gemini couldn't complete this request.${detailSuffix}`,
     };
   }
+  if (
+    (err instanceof DOMException || err instanceof Error) &&
+    (err.name === "TimeoutError" || err.name === "AbortError")
+  ) {
+    let waitedLabel = "";
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      if (timeoutMs >= 60_000 && timeoutMs % 60_000 === 0) {
+        const mins = timeoutMs / 60_000;
+        waitedLabel = ` (waited ${mins} ${mins === 1 ? "minute" : "minutes"})`;
+      } else {
+        const secs = Math.max(1, Math.round(timeoutMs / 1000));
+        waitedLabel = ` (waited ${secs} ${secs === 1 ? "second" : "seconds"})`;
+      }
+    }
+    const rawDetail = err.message.trim().replace(/\s+/g, " ").slice(0, 200);
+    const detail = rawDetail !== "" ? ` (${err.name}: ${rawDetail})` : ` (${err.name})`;
+    return {
+      code: "AI_TIMEOUT",
+      message: `Gemini took too long to respond${waitedLabel}. Try again in a moment, or pick a faster model.${detail}`,
+    };
+  }
   if (err instanceof TypeError) {
     // fetch failed: no connection to Google.
     const detail = err.message.trim() !== "" ? ` (${err.message.trim().slice(0, 200)})` : "";
@@ -146,7 +175,7 @@ export const checkGeminiKey = async (
   } catch (err) {
     const detail = inspect(err, { depth: null }).replaceAll(apiKey, "[REDACTED]");
     process.stderr.write(`[LEARN_GEMINI] Checking a Gemini key failed: ${detail}\n`);
-    return { ok: false, problem: explainGeminiError(err) };
+    return { ok: false, problem: explainGeminiError(err, GEMINI_KEY_CHECK_TIMEOUT_MS) };
   }
 
   const seenChat = new Set<string>();
@@ -264,6 +293,7 @@ export const streamGeminiAnswer = async (input: GeminiAnswerInput): Promise<Gemi
   let inputTokens: number | null = null;
   let outputTokens: number | null = null;
   let answeredBy = input.model;
+  let promptBlocked = false;
   try {
     const response = await gemini.models.generateContentStream({
       model: input.model,
@@ -275,6 +305,9 @@ export const streamGeminiAnswer = async (input: GeminiAnswerInput): Promise<Gemi
       },
     });
     for await (const chunk of response) {
+      if (chunk.promptFeedback?.blockReason !== undefined) {
+        promptBlocked = true;
+      }
       // Only the answer's text (not the model's thinking).
       const parts = chunk.candidates?.[0]?.content?.parts ?? [];
       for (const part of parts) {
@@ -307,7 +340,7 @@ export const streamGeminiAnswer = async (input: GeminiAnswerInput): Promise<Gemi
   if (finishReason === "MAX_TOKENS") {
     ending = "cut_short";
   }
-  if (!gotText && finishReason !== undefined && finishReason !== "STOP" && finishReason !== "MAX_TOKENS") {
+  if (!gotText && (promptBlocked || (finishReason !== undefined && finishReason !== "STOP" && finishReason !== "MAX_TOKENS"))) {
     ending = "refused";
   }
   return { ending: ending, model: answeredBy, inputTokens: inputTokens, outputTokens: outputTokens };
@@ -366,12 +399,13 @@ export const generateGeminiJson = async (input: GeminiJsonInput): Promise<Gemini
       text = text + part.text;
     }
   }
+  const promptBlocked = response.promptFeedback?.blockReason !== undefined;
   const finishReason = candidate?.finishReason;
   let ending: GeminiJsonResult["ending"] = "complete";
   if (finishReason === "MAX_TOKENS") {
     ending = "cut_short";
   }
-  if (text === "" && finishReason !== undefined && finishReason !== "STOP" && finishReason !== "MAX_TOKENS") {
+  if (text === "" && (promptBlocked || (finishReason !== undefined && finishReason !== "STOP" && finishReason !== "MAX_TOKENS"))) {
     ending = "refused";
   }
   const answeredBy =
@@ -424,10 +458,8 @@ export const synthesizeGeminiSpeech = async (input: GeminiTtsInput): Promise<Gem
       },
     });
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_GEMINI_TTS] Synthesizing speech with ${input.model} failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_GEMINI_TTS] Synthesizing speech with ${input.model} failed: ${detail}\n`);
     throw err;
   }
 
@@ -536,10 +568,8 @@ export const transcribeGeminiAudio = async (input: GeminiSttInput): Promise<Gemi
       },
     });
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_GEMINI_STT] Transcribing audio with ${input.model} failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_GEMINI_STT] Transcribing audio with ${input.model} failed: ${detail}\n`);
     throw err;
   }
 

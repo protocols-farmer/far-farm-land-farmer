@@ -52,6 +52,9 @@ const CLASS_VIEW_JSON = `json_build_object(
   'chatRoomId', r.id,
   'memberCount', (SELECT count(*)::int FROM learn_class_members m WHERE m.class_id = c.id),
   'documentCount', (SELECT count(*)::int FROM learn_documents d WHERE d.shelf_id = s.id),
+  'homeworkCount', (SELECT count(*)::int FROM learn_homeworks hw
+                     WHERE hw.class_id = c.id
+                       AND (me.role = 'owner' OR hw.status = 'published')),
   'joinToken', CASE WHEN me.role = 'owner' THEN c.join_token ELSE NULL END,
   'joinLinkRequiresApproval', c.join_link_requires_approval,
   'pendingRequestCount', CASE WHEN me.role = 'owner'

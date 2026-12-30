@@ -15,7 +15,6 @@ import type { LearnAiModelOption, LearnAiProvider, LearnAiSyncedModels } from ".
 // Production & development never use these — they always sync live from the provider's Models API.
 export const TEST_GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
 export const TEST_CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5";
-export const TEST_OPENAI_DEFAULT_MODEL = "gpt-5-mini";
 
 const TEST_GEMINI_CHAT: readonly LearnAiModelOption[] = [
   { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite", isDefault: true },
@@ -238,10 +237,73 @@ export const generateTestJson = async (input: {
   const refDocs = [...new Set([...input.prompt.matchAll(/<reference_doc title="([^"]*)"[^>]*>/g)].map((m) => m[1] ?? ""))];
   const privDocs = [...new Set([...input.prompt.matchAll(/<private_reference_file name="([^"]*)"[^>]*>/g)].map((m) => m[1] ?? ""))];
 
+  if (task === "extract_questions") {
+    const srcMatch = /<source_document name="([^"]*)">([\s\S]*?)<\/source_document>/.exec(input.prompt);
+    const srcName = srcMatch?.[1] ?? "document";
+    const srcText = (srcMatch?.[2] ?? "").trim();
+    if (srcText.includes("[empty_questions]")) {
+      const emptyJson = JSON.stringify({ title: "", instructions: "", questions: [] });
+      return {
+        ending: "complete",
+        text: emptyJson,
+        model: input.model,
+        inputTokens: input.prompt.length,
+        outputTokens: emptyJson.length,
+      };
+    }
+    const payload = {
+      title: `Imported from ${srcName}`,
+      instructions: "Answer all questions carefully. Show code examples where requested.",
+      timeLimitMinutes: 90,
+      questions: [
+        {
+          kind: "mcq",
+          prompt: "Which keyword declares a constant variable in JavaScript?",
+          points: 1,
+          options: ["var", "let", "const", "static"],
+          allowMultiple: false,
+          correctOptionIndices: [2],
+        },
+        {
+          kind: "mcq",
+          prompt: "Select all valid React Hooks:",
+          points: 2,
+          options: ["useState", "useEffect", "useComponent", "useRef"],
+          allowMultiple: true,
+          correctOptionIndices: [0, 1, 3],
+        },
+        {
+          kind: "short",
+          prompt: "Write a TypeScript variable declaration for `age` storing only numbers.",
+          points: 2,
+        },
+        {
+          kind: "long",
+          prompt: "Explain asynchronous JavaScript using `async/await` with an example.",
+          points: 5,
+        },
+        {
+          kind: "file",
+          prompt: "Upload your TypeScript solution files (`app.ts` and `types.ts`).",
+          points: 3,
+          maxFiles: 2,
+        },
+      ],
+    };
+    const jsonText = JSON.stringify(payload);
+    return {
+      ending: "complete",
+      text: jsonText,
+      model: input.model,
+      inputTokens: input.prompt.length,
+      outputTokens: jsonText.length,
+    };
+  }
+
   if (task === "suggest_answer_sheet") {
     const questionMatches = [
       ...input.prompt.matchAll(
-        /<question id="([^"]*)" position="(\d+)" kind="([^"]*)" points="(\d+)">([\s\S]*?)<\/question>/g,
+        /<question id="([^"]*)" position="(\d+)" kind="([^"]*)" points="([0-9]+(?:\.[0-9]+)?)">([\s\S]*?)<\/question>/g,
       ),
     ];
     const rubrics: { questionId: string; modelAnswer: string; gradingCriteria: string }[] = [];
@@ -276,7 +338,7 @@ export const generateTestJson = async (input: {
   if (task === "grade_submission") {
     const itemMatches = [
       ...input.prompt.matchAll(
-        /<item question_id="([^"]*)" position="(\d+)" kind="([^"]*)" points="(\d+)">([\s\S]*?)<\/item>/g,
+        /<item question_id="([^"]*)" position="(\d+)" kind="([^"]*)" points="([0-9]+(?:\.[0-9]+)?)">([\s\S]*?)<\/item>/g,
       ),
     ];
     const grades: { questionId: string; pointsAwarded: number; feedback: string; needsReview: boolean }[] = [];
@@ -315,7 +377,15 @@ export const generateTestJson = async (input: {
           needsReview: false,
         });
       } else {
-        const awarded = answerText.toLowerCase().includes("partial") ? Math.max(0, Math.floor(maxPts / 2)) : maxPts;
+        const lower = answerText.toLowerCase();
+        let awarded = maxPts;
+        if (lower.includes("[partial_quarter]")) {
+          awarded = Math.round(maxPts * 25) / 100;
+        } else if (lower.includes("[partial_half]")) {
+          awarded = Math.round(maxPts * 50) / 100;
+        } else if (lower.includes("partial")) {
+          awarded = Math.max(0, Math.floor(maxPts / 2));
+        }
         grades.push({
           questionId: qId,
           pointsAwarded: awarded,

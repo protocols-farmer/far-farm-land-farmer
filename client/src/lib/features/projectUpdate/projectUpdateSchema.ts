@@ -1,5 +1,33 @@
 import { z } from "zod";
 
+export const JOURNEY_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+export const ALLOWED_JOURNEY_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+
+const extractUploadedFile = (value: unknown): File | null => {
+  if (typeof File !== "undefined" && value instanceof File) return value;
+  if (typeof FileList !== "undefined" && value instanceof FileList) return value.item(0);
+  return null;
+};
+
+const optionalJourneyImageSchema = z
+  .any()
+  .optional()
+  .superRefine((value, ctx) => {
+    const file = extractUploadedFile(value);
+    if (!file) return;
+    if (file.size === 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "That image file is empty." });
+      return;
+    }
+    if (file.size > JOURNEY_IMAGE_MAX_BYTES) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Images can be at most 8 MB." });
+      return;
+    }
+    if (!(ALLOWED_JOURNEY_IMAGE_TYPES as readonly string[]).includes(file.type)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Choose a JPG, PNG, or WebP image." });
+    }
+  });
+
 /**
  * createProjectUpdateSchema
  * Fully expanded for the frontend form state.
@@ -26,7 +54,7 @@ export const createProjectUpdateSchema = z.object({
 
   category: z.string().min(1, "Please select a category."),
 
-  image: z.any().optional(),
+  image: optionalJourneyImageSchema,
 
   linkUrl: z
     .string()
@@ -70,7 +98,7 @@ export const updateProjectUpdateSchema = z.object({
 
   category: z.string().min(1, "Please select a category.").optional(),
 
-  image: z.any().optional(),
+  image: optionalJourneyImageSchema,
 
   removeImage: z.string().optional(),
 

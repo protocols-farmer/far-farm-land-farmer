@@ -362,6 +362,7 @@ export type LearnClassView = {
   chatRoomId: string;
   memberCount: number;
   documentCount: number;
+  homeworkCount: number;
   /** Secret join token: shown to the owner only (null when off, or for participants). */
   joinToken: string | null;
   joinLinkRequiresApproval: boolean;
@@ -681,6 +682,25 @@ export type LearnHomeworkAiSuggestionView = {
     modelAnswer: string;
     gradingCriteria: string;
   }[];
+};
+
+export type LearnHomeworkAiExtractedQuestionView = {
+  kind: LearnHomeworkQuestionKind;
+  prompt: string;
+  points: number;
+  options: string[] | null;
+  allowMultiple: boolean;
+  maxFiles: number;
+  correctOptionIndices: number[] | null;
+};
+
+export type LearnHomeworkAiExtractQuestionsView = {
+  provider: LearnAiProvider;
+  model: string;
+  title: string;
+  instructions: string;
+  timeLimitMinutes: number | null;
+  questions: LearnHomeworkAiExtractedQuestionView[];
 };
 
 export type LearnHomeworkAiBatchResultView = {

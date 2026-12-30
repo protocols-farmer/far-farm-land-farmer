@@ -44,7 +44,8 @@ const shows = (locator: any, timeout = 25000): Promise<boolean> =>
 const EMPTY_PDF = Buffer.from("%PDF-1.4\n%%EOF\n", "latin1");
 
 const cleanup = async () => {
-  await pool.query(`DELETE FROM users WHERE username IN ($1, $2, $3)`, [OWNER, BOB, CAROL]);
+  await pool.query(`DELETE FROM users WHERE username IN ($1, $2)`, [BOB, CAROL]);
+  await pool.query(`DELETE FROM users WHERE username = $1`, [OWNER]);
 };
 
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", headless: true });
@@ -174,9 +175,33 @@ try {
   check("Homework page loads for owner", await shows(o.getByRole("heading", { level: 1, name: "Soil Fertility Assessment" }), 180000));
   check("Manual grading active banner shown before adding marking scheme", await shows(o.getByText("Manual grading active")));
 
-  // Save owner's Gemini key via API, then open Marking scheme tab
+  // Save owner's Gemini key via API, then test two-tab AI Question Import on a new draft!
   await ownerCtx.request.put(`${API}/learn/ai/keys/gemini`, { data: { key: "test-gemini-ui-key-9999" } });
-  await o.reload({ waitUntil: "load" });
+
+  console.log("\n0. Two-tab Draft Builder: Build manually vs Import from file (AI)");
+  const draftRes = await ownerCtx.request.post(`${API}/learn/classes/${classId}/homeworks`, {
+    data: { title: "AI Imported Exam Draft", instructions: "" },
+  });
+  const draftHwId = (await draftRes.json()).data.homework.id as string;
+  await o.goto(`${WEB}/learn/classes/${classId}/homework/${draftHwId}`, { waitUntil: "load", timeout: 900000 });
+  check("Draft editor shows Build manually & Import from file (AI) tabs", (await shows(o.getByRole("tab", { name: "Build manually" }))) && (await shows(o.getByRole("tab", { name: "Import from file (AI)" }))));
+  await o.getByRole("tab", { name: "Import from file (AI)" }).click();
+  check("AI import panel mounts while Settings (Instructions & Time limit) stay visible", (await shows(o.getByTestId("hw-ai-import-panel"))) && (await o.getByLabel("Time limit in minutes (optional)").isVisible()));
+  await o.locator("#hw-ai-import-file").setInputFiles(`${FIXTURES}/soil-and-light.pdf`);
+  check("Selected PDF shown in AI import panel", await shows(o.getByText("soil-and-light.pdf")));
+  await o.getByRole("button", { name: "Extract questions with AI" }).click();
+  check("AI extraction switches back to Build manually with review notice", await shows(o.getByTestId("hw-ai-import-notice")));
+  check("Extracted instructions & timeLimitMinutes (90) auto-fill Settings card", (await o.getByLabel("Time limit in minutes (optional)").inputValue()) === "90" && (await shows(o.getByText(/Answer all questions carefully/))));
+  check("Extracted 5 questions & Total: 13 pts populated in editor", (await shows(o.getByText("Questions (5)"))) && (await shows(o.getByText("Total: 13 pts").first())));
+  check("Extracted multi-file question (Q5) has Allow multiple files ON with max 2", (await o.getByLabel("Allow multiple files").isChecked()) && (await o.getByLabel("Max files allowed").inputValue()) === "2");
+  // Edit extracted Q1 prompt & save draft
+  await o.getByPlaceholder(/Write the question/).first().fill("Edited Q1: Which keyword declares a constant?");
+  await o.getByRole("button", { name: "Save draft" }).first().click();
+  check("Edited AI-imported draft saves cleanly", await shows(o.getByText("Draft saved.")));
+  await ownerCtx.request.delete(`${API}/learn/classes/${classId}/homeworks/${draftHwId}`);
+
+  // Return to main published homework & open Marking scheme tab
+  await o.goto(hwUrl, { waitUntil: "load", timeout: 900000 });
 
   await o.getByRole("button", { name: "Add marking scheme" }).click();
   check("Marking scheme panel opens with no-scheme banner", await shows(o.getByText("No marking scheme yet (manual grading only)")));
@@ -188,11 +213,15 @@ try {
   check("Status flips to Marking scheme ready (AI grading enabled)", await shows(o.getByText("Marking scheme ready (AI grading enabled)")));
   check("Text ready for AI grading badge shown", await shows(o.getByText(/Text ready for AI grading/)));
 
-  // AI draft written rubric
+  // AI draft written rubric (empty -> immediate; second click -> overwrite safeguard!)
   await o.getByRole("button", { name: "AI draft rubric" }).click();
   check("AI draft rubric toast shown", await shows(o.getByText(/AI drafted written criteria/)));
   const q2ModelVal = await o.locator(`#rubric-ans-${qs[1].id}`).inputValue();
   check("Q2 model answer populated from AI draft", q2ModelVal.includes("Suggested model answer"), q2ModelVal);
+  await o.getByRole("button", { name: "AI draft rubric" }).click();
+  const rubricConfirm = o.getByRole("alertdialog");
+  check("Second AI draft rubric click shows overwrite confirmation dialog", await shows(rubricConfirm));
+  await rubricConfirm.getByRole("button", { name: "Cancel" }).click();
 
   // Toggle "Show model answers to students after release" ON & Save
   await o.getByRole("switch", { name: "Show model answers to students after release" }).click();
@@ -215,14 +244,22 @@ try {
   const carolRow = o.locator("div.flex.flex-wrap", { hasText: "Carol Grower" }).first();
   await carolRow.getByRole("button", { name: "Review AI draft" }).click();
   check("Carol grading panel shows Needs manual review banner", await shows(o.getByText("AI draft needs manual review")));
-  check("Carol grading panel shows uploaded marking scheme file", await shows(o.getByText("market-notes.txt")));
-  await o.locator(`#grade-pts-${qs[3].id}`).fill("4");
-  await o.getByRole("button", { name: /Save to Graded \(13\/14\)/ }).click();
-  check("Carol saved privately to Graded", await shows(o.getByText(/Saved to Graded/)));
+  check(
+    "Carol grading panel shows uploaded marking scheme file",
+    await shows(o.getByTestId("hw-grading-marking-scheme").getByText("market-notes.txt", { exact: true })),
+  );
+  // Validate 3-decimal rejection, then save decimal partial-credit scores (Q2=2.25, Q4=3.5 -> 11.75/14)
+  await o.locator(`#grade-pts-${qs[3].id}`).fill("1.234");
+  await o.getByRole("button", { name: /Save to Graded/ }).click();
+  check("3-decimal score (1.234) shows inline 2-decimal validation error", await shows(o.getByText(/at most 2 decimal places/)));
+  await o.locator(`#grade-pts-${qs[1].id}`).fill("2.25");
+  await o.locator(`#grade-pts-${qs[3].id}`).fill("3.5");
+  await o.getByRole("button", { name: /Save to Graded \(11\.75\/14\)/ }).click();
+  check("Carol saved privately to Graded with decimal score (11.75/14)", await shows(o.getByText(/Saved to Graded/)));
   check("No Release mark button on grading panel", (await o.getByRole("button", { name: "Release mark" }).count()) === 0);
-  await o.getByRole("button", { name: "Re-run AI grade" }).click();
+  await o.getByRole("button", { name: "AI grade", exact: true }).click();
   const overwriteDialog = o.getByRole("alertdialog");
-  check("Re-run AI grade on already-graded submission prompts overwrite confirmation", await shows(overwriteDialog));
+  check("AI grade on already-graded submission prompts overwrite confirmation", await shows(overwriteDialog));
   await overwriteDialog.getByRole("button", { name: "Cancel" }).click();
 
   // Back to submissions -> Move Bob's AI draft to Graded -> Go to Graded tab -> Release all (2)
@@ -254,6 +291,7 @@ try {
   // -------------------------------------------------------------------------
   console.log("\n4. Phone viewport check");
   await o.setViewportSize({ width: 390, height: 844 });
+  await o.goto(hwUrl, { waitUntil: "load" });
   await o.getByRole("tab", { name: /Marking scheme/ }).click();
   await shows(o.getByText("Marking scheme ready (AI grading enabled)"));
   const overflow = await o.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

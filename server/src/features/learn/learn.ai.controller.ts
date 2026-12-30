@@ -679,8 +679,11 @@ export const askAiController = async (req: Request, res: Response): Promise<void
   };
   send("start", { userMessage: prepared.userMessage });
 
-  // Stopping: the member pressed Stop (closed the request) or left the page.
+  // Stopping: the member pressed Stop (closed the request), left the page, or the model timed out.
+  const AI_CHAT_STREAM_TIMEOUT_MS = 300000;
   const stopper = new AbortController();
+  const timeoutSignal = AbortSignal.timeout(AI_CHAT_STREAM_TIMEOUT_MS);
+  const combinedSignal = AbortSignal.any([stopper.signal, timeoutSignal]);
   res.on("close", () => {
     if (!res.writableEnded) {
       stopper.abort();
@@ -698,7 +701,7 @@ export const askAiController = async (req: Request, res: Response): Promise<void
       history: prepared.history,
       prompt: prepared.prompt,
       image: image,
-      signal: stopper.signal,
+      signal: combinedSignal,
       onText: (text: string) => {
         answer = answer + text;
         send("delta", { text: text });
@@ -718,7 +721,7 @@ export const askAiController = async (req: Request, res: Response): Promise<void
       status = "stopped";
     } else {
       status = "failed";
-      const problem = explainAiError(prepared.provider, failure);
+      const problem = explainAiError(prepared.provider, failure, AI_CHAT_STREAM_TIMEOUT_MS);
       errorCode = problem.code;
       errorMessage = problem.message;
     }

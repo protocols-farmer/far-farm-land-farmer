@@ -50,7 +50,7 @@ const KATEX_PURIFY_CONFIG = {
   ADD_ATTR: ["aria-hidden", "style", "encoding", "xmlns", "mathvariant", "stretchy", "fence", "separator"],
 };
 
-function renderMathToHtml(raw: string): string {
+function renderMathToHtml(raw: string, inline: boolean): string {
   const placeholders: string[] = [];
   const hold = (html: string) => {
     const idx = placeholders.length;
@@ -66,13 +66,15 @@ function renderMathToHtml(raw: string): string {
     return `@@CODE_TOKEN_${idx}@@`;
   });
 
-  // Block math: $$ ... $$
-  working = working.replace(/\$\$([\s\S]+?)\$\$/g, (_match, expr: string) => {
-    const trimmed = expr.trim();
-    if (!trimmed) return _match;
-    const rendered = katex.renderToString(trimmed, { displayMode: true, throwOnError: false });
-    return `\n\n${hold(`<div class="my-2 overflow-x-auto">${rendered}</div>`)}\n\n`;
-  });
+  if (!inline) {
+    // Block math: $$ ... $$
+    working = working.replace(/\$\$([\s\S]+?)\$\$/g, (_match, expr: string) => {
+      const trimmed = expr.trim();
+      if (!trimmed) return _match;
+      const rendered = katex.renderToString(trimmed, { displayMode: true, throwOnError: false });
+      return `\n\n${hold(`<div class="my-2 overflow-x-auto">${rendered}</div>`)}\n\n`;
+    });
+  }
 
   // Inline math: $ ... $ (avoid matching currency like "$5 and $10" when followed by space)
   working = working.replace(/(^|[^\\$])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\$)/g, (_match, prefix: string, expr: string) => {
@@ -83,7 +85,9 @@ function renderMathToHtml(raw: string): string {
   // Restore code tokens before Markdown rendering
   working = working.replace(/@@CODE_TOKEN_(\d+)@@/g, (_m, i: string) => codePlaceholders[Number(i)] ?? "");
 
-  let html = md.render(working);
+  // Use renderInline when inline=true so single-character options like `*`, `-`, `+`, `#`, `>`,
+  // `---`, or `1.` render literally instead of collapsing into empty Markdown lists/headings.
+  let html = inline ? md.renderInline(working) : md.render(working);
 
   // Restore rendered KaTeX tokens
   html = html.replace(/@@MATH_TOKEN_(\d+)@@/g, (_m, i: string) => placeholders[Number(i)] ?? "");
@@ -103,15 +107,7 @@ export function HomeworkMarkdown({
   const html = useMemo(() => {
     const trimmed = content.trim();
     if (!trimmed) return "";
-    const rendered = renderMathToHtml(content);
-    if (inline) {
-      // Strip single wrapping <p>...</p> so MCQ options sit cleanly inline.
-      const singleP = /^<p>([\s\S]*)<\/p>\s*$/.exec(rendered);
-      if (singleP && !singleP[1]?.includes("<p>")) {
-        return singleP[1] ?? rendered;
-      }
-    }
-    return rendered;
+    return renderMathToHtml(content, inline);
   }, [content, inline]);
 
   if (!html) return null;

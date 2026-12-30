@@ -1,6 +1,6 @@
 // Browser test for Learn Homework v2, clicking through every tab and flow in real Chrome:
 // - Teacher 6-tab workspace (Drafts, Published, Ungraded, Graded, Released, Appeals)
-// - Student 4-tab workspace (Homeworks, Submitted, Graded, Appeals)
+// - Student 4-tab workspace (Pending, Submitted, Graded, Appeals)
 // - TipTap rich-text instructions, Markdown + monochrome code blocks + KaTeX LaTeX questions & answers
 // - Live total points badge, publish lock, timed taking + Preview toggle
 // - Manual grading (strictly no AI without marking scheme) -> private Graded -> explicit Release
@@ -37,7 +37,8 @@ const shows = (locator: any, timeout = 25000): Promise<boolean> =>
   locator.waitFor({ state: "visible", timeout }).then(() => true, () => false);
 
 const cleanup = async () => {
-  await pool.query(`DELETE FROM users WHERE username IN ($1, $2)`, [OWNER, STUDENT]);
+  await pool.query(`DELETE FROM users WHERE username = $1`, [STUDENT]);
+  await pool.query(`DELETE FROM users WHERE username = $1`, [OWNER]);
 };
 
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", headless: true });
@@ -159,8 +160,8 @@ try {
   check("Draft saved toast shown", await shows(o.getByText("Draft saved.")));
 
   await s.goto(`${WEB}/learn/classes/${classId}?tab=homework`, { waitUntil: "load", timeout: 900000 });
-  check("Draft is hidden from student Homeworks tab", await shows(s.getByText("No pending homework"), 120000));
-  for (const label of ["Homeworks", "Submitted", "Graded", "Appeals"]) {
+  check("Draft is hidden from student Pending tab", await shows(s.getByText("No pending homework"), 120000));
+  for (const label of ["Pending", "Submitted", "Graded", "Appeals"]) {
     check(`Student tab "${label}" visible`, await shows(s.getByRole("tab", { name: new RegExp(`^${label}`) }), 5000));
   }
 
@@ -188,7 +189,8 @@ try {
   await s.waitForURL(/\/homework\//, { timeout: 120000 });
   check("Student sees TipTap instructions before starting", await shows(s.getByText("Read each question carefully.")));
   await s.getByRole("button", { name: "Start homework" }).click();
-  check("Live countdown timer is visible", await shows(s.getByText(/left/)));
+  check("Live countdown timer is visible (top & bottom)", (await shows(s.getByText(/left/).first())) && (await s.getByText(/left/).count()) === 2);
+  check("Unanswered questions (5) section shown at bottom before answering", await shows(s.getByText("Unanswered questions (5)")));
   check("Student sees rendered KaTeX and code block in questions", (await s.locator(".katex").count()) >= 1 && (await s.locator("pre code").count()) >= 1);
 
   // Answer Q1, Q2, Q3, Q4 (with Preview toggle check on Q4!)
@@ -228,7 +230,7 @@ try {
     (await shows(s.getByText("Add files (2/3)"))) && !(await fileList.getByText("extra.py", { exact: true }).isVisible()),
   );
 
-  await s.getByRole("button", { name: "Submit homework" }).click();
+  await s.getByRole("button", { name: "Submit homework" }).last().click();
   const subDialog = s.getByRole("alertdialog");
   await subDialog.getByRole("button", { name: "Submit", exact: true }).click();
   check("Student sees Submitted status", await shows(s.getByText("Submitted", { exact: true })));
@@ -263,23 +265,38 @@ try {
   await s.goto(`${WEB}/learn/classes/${classId}?tab=homework&hwTab=graded`, { waitUntil: "load" });
   check("Student Graded tab is still empty before teacher releases", await shows(s.getByText("No graded marks yet")));
 
-  // Teacher opens Graded tab -> sees 5 / 6 -> clicks Release
+  // Teacher opens Graded tab -> sees 5 / 6 -> Allow appeal defaults UNCHECKED -> clicks Release
   await o.goto(`${WEB}/learn/classes/${classId}?tab=homework&hwTab=graded`, { waitUntil: "load" });
   check("Teacher Graded tab shows 5 / 6 ready to release", await shows(o.getByText("5 / 6")));
+  check(
+    "Allow appeal checkbox defaults unchecked on Graded tab",
+    (await o.getByLabel("Allow appeal", { exact: true }).isChecked()) === false &&
+      (await o.getByLabel("Allow appeals", { exact: true }).isChecked()) === false,
+  );
   await o.getByRole("button", { name: "Release", exact: true }).click();
-  check("Mark released toast shown", await shows(o.getByText(/Released .* mark/)));
+  check("Mark released toast shown (final, appeals closed by default)", await shows(o.getByText(/appeals closed/i)));
 
-  // Teacher Released tab shows Appeals open + Allow appeal switch
+  // Teacher Released tab shows Final · appeals closed + bulk appeal bar; student sees Final · no appeals
   await o.getByRole("tab", { name: /^Released/ }).click();
-  check("Teacher Released tab shows Appeals open", await shows(o.getByText("Appeals open")));
-  check("Teacher Released tab has Allow appeal switch", await shows(o.getByRole("switch", { name: "Allow appeal" })));
+  check("Teacher Released tab shows Final · appeals closed by default", await shows(o.getByText("Final · appeals closed")));
+  check("Teacher Released tab has bulk bar (0 of 1) & Allow appeal switch", (await shows(o.getByText("Appeals open on 0 of 1 released mark"))) && (await shows(o.getByRole("switch", { name: "Allow appeal" }))));
+
+  // Student sees 5 / 6 and Final · no appeals (via WS LEARN_SYNC, no reload needed)
+  check(
+    "Student Graded tab shows 5 / 6 and Final · no appeals by default",
+    (await shows(s.getByText("5 / 6"))) && (await shows(s.getByText(/Final · no appeals/))),
+  );
+
+  // Teacher clicks bulk "Allow all appeals" -> flips to Appeals open & student updates live without reload!
+  await o.getByRole("button", { name: "Allow all appeals" }).click();
+  check("Bulk open appeals toast & bar update shown", (await shows(o.getByText(/Opened appeals on 1 released mark/))) && (await shows(o.getByText("Appeals open on 1 of 1 released mark"))));
+  check("Teacher Released tab shows Appeals open after bulk toggle", await shows(o.getByText("Appeals open", { exact: true })));
 
   // -------------------------------------------------------------------------
   // 4. Student Graded tab -> Appeal Round 1 -> Approve -> Ungraded -> Re-grade -> Re-release -> Round 2 Reject & Close
   // -------------------------------------------------------------------------
   console.log("\n4. Multi-round Appeals (Approve -> Ungraded -> Re-release -> Reject & Close)");
-  await s.reload({ waitUntil: "load" });
-  check("Student Graded tab shows 5 / 6 and Appeal available", await shows(s.getByText("5 / 6")) && await shows(s.getByText("Appeal available")));
+  check("Student Graded tab live-updates to Appeal available via WS without reload", await shows(s.getByText("Appeal available")));
   await s.getByRole("link", { name: "View / Appeal" }).click();
   await s.waitForURL(/\/homework\//, { timeout: 120000 });
   check("Student sees Score: 5 / 6 & revealed Correct badges", await shows(s.getByText("Score: 5 / 6")) && await shows(s.getByText("Correct").first()));

@@ -51,6 +51,7 @@ import {
   releaseAllHomeworkGrades,
   releaseHomeworkSubmission,
   saveHomeworkAnswer,
+  setAllHomeworkAppealAccess,
   setHomeworkSubmissionAppealAccess,
   startHomework,
   submitHomework,
@@ -516,6 +517,13 @@ export const startHomeworkController = async (req: Request, res: Response): Prom
       error: { code: "HOMEWORK_CLOSED", message: "This homework is closed and no longer accepts submissions." },
     });
     return;
+  }
+  try {
+    await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: classId.data, homeworkId: homeworkId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_HW_START] Sending LEARN_SYNC to owner ${result.ownerId} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
   }
   res.status(200).json({ data: { submission: result.submission } });
 };
@@ -1258,6 +1266,69 @@ export const setHomeworkAppealAccessController = async (req: Request, res: Respo
 };
 
 // ===========================================================================
+// PATCH /learn/classes/:classId/homeworks/appeal-access
+// PATCH /learn/classes/:classId/homeworks/:homeworkId/appeal-access
+// ===========================================================================
+export const setAllHomeworkAppealAccessController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  if (!classId.success) {
+    classNotFound(res);
+    return;
+  }
+  let homeworkId: string | null = null;
+  if (req.params["homeworkId"] !== undefined) {
+    const parsedHwId = learnIdSchema.safeParse(req.params["homeworkId"]);
+    if (!parsedHwId.success) {
+      homeworkNotFound(res);
+      return;
+    }
+    homeworkId = parsedHwId.data;
+  }
+  const parsed = setHomeworkAppealAccessSchema.safeParse(req.body);
+  if (!parsed.success) {
+    validationFailed(res, "Please choose whether appeals are allowed.", parsed.error);
+    return;
+  }
+  let result;
+  try {
+    result = await setAllHomeworkAppealAccess(authUser.userId, classId.data, homeworkId, parsed.data.canAppeal);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_APPEAL_ACCESS_ALL] Updating appeal access in class ${classId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't update appeal access. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    classNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+
+  for (const item of result.affectedItems) {
+    try {
+      await publishToUser(item.studentId, "", "LEARN_SYNC", {
+        classId: classId.data,
+        homeworkId: item.homeworkId,
+      });
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_HW_APPEAL_ACCESS_ALL] Sending LEARN_SYNC to ${item.studentId} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
+  }
+  res.status(200).json({ data: { updatedCount: result.updatedCount } });
+};
+
+// ===========================================================================
 // POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/appeal-decision
 // ===========================================================================
 export const decideHomeworkAppealController = async (req: Request, res: Response): Promise<void> => {
@@ -1482,6 +1553,9 @@ export const uploadHomeworkQuestionFileController = async (req: Request, res: Re
       });
     });
   } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_UPLOAD] Reading question sheet upload failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
     if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
       res.status(413).json({
         error: {

@@ -18,6 +18,7 @@ export type ClaudeProblem = {
     | "AI_MODEL_UNAVAILABLE"
     | "AI_LIMIT_REACHED"
     | "AI_BUSY"
+    | "AI_TIMEOUT"
     | "AI_UNREACHABLE"
     | "AI_FAILED";
   message: string;
@@ -53,9 +54,9 @@ export type ClaudeSyncedModels = {
   stt: ClaudeSyncedModel[];
 };
 
-const CLAUDE_KEY_CHECK_TIMEOUT_MS = 30000;
+const CLAUDE_KEY_CHECK_TIMEOUT_MS = 45000;
 
-export const explainClaudeError = (err: unknown): ClaudeProblem => {
+export const explainClaudeError = (err: unknown, timeoutMs?: number): ClaudeProblem => {
   let detailSuffix = "";
   if (err instanceof Anthropic.APIError) {
     let providerMessage = typeof err.message === "string" ? err.message.trim() : "";
@@ -117,6 +118,29 @@ export const explainClaudeError = (err: unknown): ClaudeProblem => {
       message: `Claude is busy right now. Try again in a moment.${detailSuffix}`,
     };
   }
+  if (
+    err instanceof Anthropic.APIConnectionTimeoutError ||
+    err instanceof Anthropic.APIUserAbortError ||
+    ((err instanceof DOMException || err instanceof Error) &&
+      (err.name === "TimeoutError" || err.name === "AbortError"))
+  ) {
+    let waitedLabel = "";
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      if (timeoutMs >= 60_000 && timeoutMs % 60_000 === 0) {
+        const mins = timeoutMs / 60_000;
+        waitedLabel = ` (waited ${mins} ${mins === 1 ? "minute" : "minutes"})`;
+      } else {
+        const secs = Math.max(1, Math.round(timeoutMs / 1000));
+        waitedLabel = ` (waited ${secs} ${secs === 1 ? "second" : "seconds"})`;
+      }
+    }
+    const rawDetail = err.message.trim().replace(/\s+/g, " ").slice(0, 200);
+    const detail = rawDetail !== "" ? ` (${err.name}: ${rawDetail})` : ` (${err.name})`;
+    return {
+      code: "AI_TIMEOUT",
+      message: `Claude took too long to respond${waitedLabel}. Try again in a moment, or pick a faster model.${detail}`,
+    };
+  }
   if (err instanceof Anthropic.APIConnectionError) {
     const detail = err.message.trim() !== "" ? ` (${err.message.trim().replace(/\s+/g, " ").slice(0, 200)})` : "";
     return { code: "AI_UNREACHABLE", message: `We couldn't reach Claude. Try again in a moment.${detail}` };
@@ -138,26 +162,34 @@ export const explainClaudeError = (err: unknown): ClaudeProblem => {
 
 export const checkClaudeKey = async (
   apiKey: string,
+  options?: { skipProbe?: boolean },
 ): Promise<{ ok: true; syncedModels: ClaudeSyncedModels } | { ok: false; problem: ClaudeProblem }> => {
   const claude = new Anthropic({ apiKey: apiKey, maxRetries: 0, timeout: CLAUDE_KEY_CHECK_TIMEOUT_MS });
   const chatRaw: { id: string; label: string }[] = [];
   const seen = new Set<string>();
   try {
-    const list = await claude.models.list({ limit: 100 });
-    for (const model of list.data) {
-      if (typeof model.id === "string" && model.id.trim() !== "" && !seen.has(model.id)) {
-        seen.add(model.id);
-        const label =
-          typeof model.display_name === "string" && model.display_name.trim() !== ""
-            ? model.display_name.trim()
-            : model.id;
-        chatRaw.push({ id: model.id, label: label });
+    let afterId: string | undefined = undefined;
+    for (let page = 0; page < 5; page++) {
+      const list = await claude.models.list(afterId === undefined ? { limit: 100 } : { limit: 100, after_id: afterId });
+      for (const model of list.data) {
+        if (typeof model.id === "string" && model.id.trim() !== "" && !seen.has(model.id)) {
+          seen.add(model.id);
+          const label =
+            typeof model.display_name === "string" && model.display_name.trim() !== ""
+              ? model.display_name.trim()
+              : model.id;
+          chatRaw.push({ id: model.id, label: label });
+        }
       }
+      if (!list.has_more || typeof list.last_id !== "string" || list.last_id === "") {
+        break;
+      }
+      afterId = list.last_id;
     }
   } catch (err) {
     const detail = inspect(err, { depth: null }).replaceAll(apiKey, "[REDACTED]");
     process.stderr.write(`[LEARN_CLAUDE] Listing Claude models failed: ${detail}\n`);
-    return { ok: false, problem: explainClaudeError(err) };
+    return { ok: false, problem: explainClaudeError(err, CLAUDE_KEY_CHECK_TIMEOUT_MS) };
   }
 
   // Pick the cheapest synced model dynamically (Haiku first, otherwise first returned model).
@@ -170,17 +202,20 @@ export const checkClaudeKey = async (
     };
   }
 
-  // Run one tiny message against the cheapest synced model so $0-credit accounts are caught on save.
-  try {
-    await claude.messages.create({
-      model: defaultChatId,
-      max_tokens: 16,
-      messages: [{ role: "user", content: "Reply with the single word: ok" }],
-    });
-  } catch (err) {
-    const detail = inspect(err, { depth: null }).replaceAll(apiKey, "[REDACTED]");
-    process.stderr.write(`[LEARN_CLAUDE] Checking a Claude key failed: ${detail}\n`);
-    return { ok: false, problem: explainClaudeError(err) };
+  // On initial save, run one tiny message against the cheapest synced model so $0-credit accounts
+  // are caught immediately; on model refresh, skip the billable probe.
+  if (options?.skipProbe !== true) {
+    try {
+      await claude.messages.create({
+        model: defaultChatId,
+        max_tokens: 16,
+        messages: [{ role: "user", content: "Reply with the single word: ok" }],
+      });
+    } catch (err) {
+      const detail = inspect(err, { depth: null }).replaceAll(apiKey, "[REDACTED]");
+      process.stderr.write(`[LEARN_CLAUDE] Checking a Claude key failed: ${detail}\n`);
+      return { ok: false, problem: explainClaudeError(err, CLAUDE_KEY_CHECK_TIMEOUT_MS) };
+    }
   }
 
   return {

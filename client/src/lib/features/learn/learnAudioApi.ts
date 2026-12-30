@@ -5,7 +5,7 @@
 //   - requestLearnTts: calls POST /learn/audio/tts (with automatic 401 token refresh) -> audio/wav Blob
 //   - requestLearnStt: calls POST /learn/audio/stt -> transcribed text
 //   - Browser speechSynthesis & Web Speech SpeechRecognition utilities
-import { API_URL, ApiError, apiRequest } from "@/lib/api/client";
+import { API_URL, ApiError, apiRequest, endSession, refreshSession } from "@/lib/api/client";
 
 const id = (value: string) => encodeURIComponent(value);
 
@@ -41,9 +41,25 @@ export const requestLearnTts = async (input: {
 
   let response = await send();
   if (response.status === 401) {
-    const refreshed = await fetch(`${API_URL}/auth/refresh`, { method: "POST", credentials: "include" });
-    if (refreshed.ok) {
-      response = await send();
+    let code = "";
+    try {
+      const json = (await response.clone().json()) as { error?: { code?: string } };
+      code = json.error?.code ?? "";
+    } catch {
+      // ignore
+    }
+    if (code === "SESSION_REVOKED") {
+      endSession("revoked");
+      throw new ApiError(401, { code, message: "Your session has ended. Please log in again." });
+    }
+    if (code === "ACCESS_TOKEN_EXPIRED") {
+      const refreshErr = await refreshSession();
+      if (refreshErr === null) {
+        response = await send();
+      } else {
+        endSession("expired");
+        throw refreshErr;
+      }
     }
   }
 
@@ -80,7 +96,6 @@ export interface CachedTtsAudio {
   provider: string;
   model: string;
   voice: string;
-  createdAt: number;
 }
 
 const ttsAudioCache = new Map<string, CachedTtsAudio>();
@@ -128,7 +143,6 @@ export const setCachedTtsAudio = (
     provider: input.provider,
     model: input.model,
     voice: input.voice,
-    createdAt: Date.now(),
   };
   ttsAudioCache.set(key, entry);
   while (ttsAudioCache.size > TTS_CACHE_MAX_ENTRIES) {

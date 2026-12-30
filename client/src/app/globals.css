@@ -58,6 +58,10 @@
   --color-paper-muted: var(--paper-muted);
   --color-paper-accent: var(--paper-accent);
   --color-paper-destructive: var(--paper-destructive);
+  /* Homework grading review states (tuned to the warm parchment / walnut palette). */
+  --color-grade-correct: var(--grade-correct);
+  --color-grade-incorrect: var(--grade-incorrect);
+  --color-grade-missed: var(--grade-missed);
 }
 
 /* Light Mode: Old White Papers & Aged Parchment */
@@ -102,6 +106,9 @@
   --paper-muted: oklch(0.48 0.04 70);
   --paper-accent: oklch(0.45 0.1 75);
   --paper-destructive: oklch(0.5 0.13 25);
+  --grade-correct: oklch(0.47 0.09 145);
+  --grade-incorrect: oklch(0.52 0.11 25);
+  --grade-missed: oklch(0.53 0.1 75);
 }
 
 /* Dark Mode: Dark Dustish, Dirty Yellowish & Brownish */
@@ -138,6 +145,9 @@
   --sidebar-accent-foreground: oklch(0.88 0.03 80);
   --sidebar-border: oklch(0.32 0.02 60);
   --sidebar-ring: oklch(0.65 0.1 75);
+  --grade-correct: oklch(0.64 0.09 142);
+  --grade-incorrect: oklch(0.6 0.11 25);
+  --grade-missed: oklch(0.66 0.1 75);
 }
 
 @layer base {

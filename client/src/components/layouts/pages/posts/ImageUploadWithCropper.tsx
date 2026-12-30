@@ -101,7 +101,11 @@ export default function ImageUploadWithCropper({
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: { "image/*": [".jpeg", ".png", ".gif", ".webp"] },
+    accept: {
+      "image/jpeg": [".jpg", ".jpeg"],
+      "image/png": [".png"],
+      "image/webp": [".webp"],
+    },
     maxSize: MAX_FILE_SIZE,
     multiple: false,
     disabled: totalImageCount >= maxFiles,
@@ -150,10 +154,10 @@ export default function ImageUploadWithCropper({
           <input {...getInputProps()} />
           <div className="flex flex-col items-center justify-center text-muted-foreground">
             <p className="font-semibold">
-              Drag & drop an image or click to select
+              Drag &amp; drop an image or click to select
             </p>
             <p className="text-xs mt-1">
-              ({totalImageCount}/{maxFiles}) Added
+              ({totalImageCount}/{maxFiles}) Added · JPG, PNG, or WebP, up to 8 MB each
             </p>
           </div>
         </div>

@@ -42,7 +42,6 @@ import {
   approveClassRequestController,
   banClassMemberController,
   cancelClassInviteController,
-  classDocumentFileController,
   copyDocumentToClassController,
   createClassController,
   createClassNoteController,
@@ -86,6 +85,7 @@ import {
   releaseAllHomeworkGradesController,
   releaseHomeworkSubmissionController,
   saveHomeworkAnswerController,
+  setAllHomeworkAppealAccessController,
   setHomeworkAppealAccessController,
   startHomeworkController,
   submitHomeworkController,
@@ -98,6 +98,7 @@ import {
   aiGradeSubmissionController,
   approveAllAiDraftsController,
   deleteHomeworkReferenceFileController,
+  extractHomeworkQuestionsController,
   homeworkReferenceFileController,
   saveHomeworkAnswerSheetController,
   suggestHomeworkAnswerSheetController,
@@ -194,7 +195,6 @@ learnRouter.get("/classes/:classId/documents/:documentId", requireAuth, getClass
 learnRouter.patch("/classes/:classId/documents/:documentId", requireAuth, updateClassDocumentController);
 learnRouter.put("/classes/:classId/documents/:documentId/position", requireAuth, reorderClassDocumentController);
 learnRouter.delete("/classes/:classId/documents/:documentId", requireAuth, deleteClassDocumentController);
-learnRouter.get("/classes/:classId/documents/:documentId/file", requireAuth, classDocumentFileController);
 
 // Homework (phase 4 + v2 tabs/release/appeals)
 learnRouter.get("/classes/:classId/homeworks/workspace", requireAuth, getHomeworkWorkspaceController);
@@ -204,6 +204,12 @@ learnRouter.post(
   requireVerifiedEmail,
   releaseAllHomeworkGradesController,
 );
+learnRouter.patch(
+  "/classes/:classId/homeworks/appeal-access",
+  requireAuth,
+  requireVerifiedEmail,
+  setAllHomeworkAppealAccessController,
+);
 learnRouter.get("/classes/:classId/homeworks", requireAuth, listHomeworksController);
 learnRouter.post("/classes/:classId/homeworks", requireAuth, requireVerifiedEmail, createHomeworkController);
 learnRouter.get("/classes/:classId/homeworks/:homeworkId", requireAuth, getHomeworkController);
@@ -212,6 +218,12 @@ learnRouter.post(
   requireAuth,
   requireVerifiedEmail,
   releaseAllHomeworkGradesController,
+);
+learnRouter.patch(
+  "/classes/:classId/homeworks/:homeworkId/appeal-access",
+  requireAuth,
+  requireVerifiedEmail,
+  setAllHomeworkAppealAccessController,
 );
 learnRouter.patch("/classes/:classId/homeworks/:homeworkId", requireAuth, updateHomeworkController);
 learnRouter.post(
@@ -332,6 +344,12 @@ learnRouter.delete(
   requireAuth,
   requireVerifiedEmail,
   deleteHomeworkReferenceFileController,
+);
+learnRouter.post(
+  "/classes/:classId/homeworks/:homeworkId/ai/extract-questions",
+  requireAuth,
+  requireVerifiedEmail,
+  extractHomeworkQuestionsController,
 );
 learnRouter.post(
   "/classes/:classId/homeworks/:homeworkId/ai/suggest-answer-sheet",

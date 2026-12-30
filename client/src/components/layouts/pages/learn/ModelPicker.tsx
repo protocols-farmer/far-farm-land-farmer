@@ -71,7 +71,7 @@ export function ModelPicker({
 
   const filteredGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return resolvedGroups;
+    if (!q) return resolvedGroups.filter((g) => g.options.length > 0);
     return resolvedGroups
       .map((g) => ({
         ...g,

@@ -18,6 +18,7 @@ import {
 } from "../../config/env.ts";
 import { publishToMembers } from "../chat/chat.events.ts";
 import {
+  aiExtractHomeworkQuestionsSchema,
   aiGradeAllSchema,
   aiGradeSubmissionSchema,
   aiSuggestAnswerSheetSchema,
@@ -29,6 +30,7 @@ import {
   aiGradeHomeworkSubmission,
   approveAllAiDraftGrades,
   deleteHomeworkReferenceFile,
+  extractHomeworkQuestionsFromFile,
   readHomeworkReferenceFile,
   saveHomeworkAnswerSheet,
   suggestHomeworkAnswerSheet,
@@ -75,6 +77,16 @@ const refFileUpload = multer({
     files: 1,
     fields: 0,
     parts: 1,
+  },
+}).single(LEARN_HOMEWORK_FILE_FIELD);
+
+const extractQuestionsUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: LEARN_HOMEWORK_FILE_MAX_BYTES,
+    files: 1,
+    fields: 4,
+    parts: 5,
   },
 }).single(LEARN_HOMEWORK_FILE_FIELD);
 
@@ -196,6 +208,9 @@ export const uploadHomeworkReferenceFileController = async (req: Request, res: R
       });
     });
   } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_REF_UPLOAD] Reading reference file upload failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
     if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
       res.status(413).json({
         error: {
@@ -705,4 +720,190 @@ export const approveAllAiDraftsController = async (req: Request, res: Response):
       skippedNeedsReviewCount: result.skippedNeedsReviewCount,
     },
   });
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/homeworks/:homeworkId/ai/extract-questions
+// ===========================================================================
+export const extractHomeworkQuestionsController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
+  if (!classId.success || !homeworkId.success) {
+    homeworkNotFound(res);
+    return;
+  }
+
+  let limit;
+  try {
+    limit = await redis.incrementInFixedWindow(
+      `${REDIS_KEY_PREFIX}rl:learn-upload:account:${authUser.userId}`,
+      LEARN_UPLOAD_LIMIT_WINDOW_SECONDS,
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_AI_EXTRACT] Rate limit unavailable for ${authUser.userId} (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    res.status(503).json({
+      error: { code: "SERVICE_UNAVAILABLE", message: "This is temporarily unavailable. Please try again in a minute." },
+    });
+    return;
+  }
+  if (limit.count > LEARN_UPLOAD_LIMIT_PER_ACCOUNT) {
+    res.setHeader("Retry-After", String(limit.ttlSeconds));
+    res.status(429).json({
+      error: {
+        code: "RATE_LIMITED",
+        message: "You've uploaded a lot of files in a short time. Please try again later.",
+        retryAfterSeconds: limit.ttlSeconds,
+      },
+    });
+    return;
+  }
+
+  let uploadError: unknown = null;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      extractQuestionsUpload(req, res, (parseErr: unknown) => {
+        if (parseErr === undefined || parseErr === null) {
+          resolve();
+          return;
+        }
+        reject(parseErr);
+      });
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_AI_EXTRACT] Reading upload of ${authUser.userId} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    uploadError = err;
+  }
+  if (uploadError !== null) {
+    if (uploadError instanceof multer.MulterError && uploadError.code === "LIMIT_FILE_SIZE") {
+      res.status(413).json({ error: { code: "FILE_TOO_LARGE", message: "A file can be at most 25 MB." } });
+      return;
+    }
+    res.status(400).json({ error: { code: "INVALID_UPLOAD", message: "We couldn't read that upload. Please try again." } });
+    return;
+  }
+
+  const file = req.file;
+  if (file === undefined) {
+    res.status(400).json({ error: { code: "NO_FILE", message: "Choose a file to extract questions from." } });
+    return;
+  }
+
+  const parsed = aiExtractHomeworkQuestionsSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    validationFailed(res, "Pick a valid AI model.", parsed.error);
+    return;
+  }
+  const originalName = Buffer.from(file.originalname, "latin1").toString("utf8");
+
+  let result;
+  try {
+    result = await extractHomeworkQuestionsFromFile(
+      authUser.userId,
+      classId.data,
+      homeworkId.data,
+      { buffer: file.buffer, originalName: originalName },
+      { provider: parsed.data.provider, model: parsed.data.model },
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_AI_EXTRACT] Extracting questions for homework ${homeworkId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't extract questions from that file. Please try again.");
+    return;
+  }
+
+  if (result.outcome === "not_found" || result.outcome === "homework_not_found") {
+    homeworkNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+  if (result.outcome === "questions_locked") {
+    res.status(409).json({
+      error: { code: "HOMEWORK_QUESTIONS_LOCKED", message: "Questions can't be imported after a homework is published." },
+    });
+    return;
+  }
+  if (result.outcome === "code_file_too_large") {
+    res.status(413).json({
+      error: { code: "FILE_TOO_LARGE", message: "Code and text files can be at most 2 MB." },
+    });
+    return;
+  }
+  if (result.outcome === "unsupported_file") {
+    res.status(415).json({
+      error: {
+        code: "UNSUPPORTED_FILE",
+        message: "Upload a PDF, Word (.docx), text, Markdown, or source code file.",
+      },
+    });
+    return;
+  }
+  if (result.outcome === "unreadable_file") {
+    res.status(422).json({
+      error: {
+        code: "UNREADABLE_FILE",
+        message:
+          "We couldn't read any text from that file (for example, a scanned image PDF). Upload a text-based PDF, Word (.docx), Markdown, or text file.",
+      },
+    });
+    return;
+  }
+  if (result.outcome === "no_key") {
+    const label =
+      result.provider === "gemini"
+        ? "Gemini"
+        : result.provider === "claude"
+          ? "Claude"
+          : result.provider === "openai"
+            ? "OpenAI"
+            : "Gemini, Claude, or OpenAI";
+    res.status(409).json({
+      error: { code: "AI_NO_KEY", message: `Add your ${label} API key in Learn settings to import questions with AI.` },
+    });
+    return;
+  }
+  if (result.outcome === "invalid_model") {
+    res.status(400).json({ error: { code: "AI_INVALID_MODEL", message: "That AI model isn't available." } });
+    return;
+  }
+  if (result.outcome === "key_unreadable") {
+    res.status(409).json({
+      error: { code: "AI_KEY_UNREADABLE", message: "Your saved AI key couldn't be read. Please re-save it in Learn settings." },
+    });
+    return;
+  }
+  if (result.outcome === "ai_failed") {
+    res.status(502).json({
+      error: { code: result.problem.code, message: result.problem.message },
+    });
+    return;
+  }
+  if (result.outcome === "bad_ai_output") {
+    res.status(502).json({
+      error: { code: "AI_BAD_OUTPUT", message: "The AI returned an unexpected format. Please try again." },
+    });
+    return;
+  }
+  if (result.outcome === "no_questions_found") {
+    res.status(422).json({
+      error: {
+        code: "NO_QUESTIONS_FOUND",
+        message: "We couldn't find any questions in that file. Try another document or build the homework manually.",
+      },
+    });
+    return;
+  }
+  res.status(200).json({ data: { extracted: result.extracted } });
 };

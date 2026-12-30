@@ -115,7 +115,11 @@ export default function RoomInfoDialog({
                 <span className="text-muted-foreground">, {numberFormat.format(onlineCount)} online</span>
               )}
             </Detail>
-            <Detail label="Visibility">Public. Anyone can find and join it.</Detail>
+            <Detail label="Visibility">
+              {room.isPrivate || room.learnClassId
+                ? "Private class room. Only members of this class can open or chat here."
+                : "Public. Anyone can find and join it."}
+            </Detail>
             <Detail label="Slow mode">{slowModeText(room.slowModeDelay)}</Detail>
           </dl>
         </section>

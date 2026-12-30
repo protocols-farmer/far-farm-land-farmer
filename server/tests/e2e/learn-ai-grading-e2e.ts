@@ -81,6 +81,7 @@ const redis = new Redis(REDIS_URL);
 
 const cleanupData = async () => {
   const users = await pool.query<{ id: string }>(`SELECT id FROM users WHERE username LIKE 'feadmaig%'`);
+  await pool.query(`DELETE FROM users WHERE username LIKE 'feadmaig%' AND username <> 'feadmaigowner'`);
   await pool.query(`DELETE FROM users WHERE username LIKE 'feadmaig%'`);
   for (const row of users.rows) {
     for (const k of await redis.keys(`${REDIS_KEY_PREFIX}rl:*:account:${row.id}`)) await redis.del(k);
@@ -252,6 +253,60 @@ try {
   );
 
   // -------------------------------------------------------------------------
+  // 2b. AI Extract Questions from uploaded PDF (draft-only, BYOK, scanned guard)
+  // -------------------------------------------------------------------------
+  console.log("\n2b. AI Extract Questions from file (draft-only)");
+  const bobExtractForm = new FormData();
+  bobExtractForm.append("file", new Blob([readFileSync(`${FIXTURES}/soil-and-light.pdf`)], { type: "application/pdf" }), "exam.pdf");
+  const bobExtract = await call(bob, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/ai/extract-questions`, bobExtractForm);
+  check("participant extract-questions -> 403", bobExtract.status === 403);
+
+  const pngExtractForm = new FormData();
+  pngExtractForm.append("file", new Blob([TINY_PNG], { type: "image/png" }), "pic.png");
+  const pngExtract = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/ai/extract-questions`, pngExtractForm);
+  check("unsupported PNG to extract-questions -> 415", pngExtract.status === 415);
+
+  const emptyPdfExtractForm = new FormData();
+  emptyPdfExtractForm.append("file", new Blob([EMPTY_PDF], { type: "application/pdf" }), "scanned.pdf");
+  const emptyPdfExtract = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/ai/extract-questions`, emptyPdfExtractForm);
+  check(
+    "scanned/empty PDF to extract-questions -> 422 UNREADABLE_FILE",
+    emptyPdfExtract.status === 422 && emptyPdfExtract.json?.error?.code === "UNREADABLE_FILE",
+    emptyPdfExtract.json,
+  );
+
+  const noQsForm = new FormData();
+  noQsForm.append("file", new Blob([Buffer.from("[empty_questions] Just a cover sheet.", "utf8")], { type: "text/plain" }), "cover.txt");
+  const noQsRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/ai/extract-questions`, noQsForm);
+  check(
+    "document with no questions -> 422 NO_QUESTIONS_FOUND",
+    noQsRes.status === 422 && noQsRes.json?.error?.code === "NO_QUESTIONS_FOUND",
+    noQsRes.json,
+  );
+
+  const pdfExtractForm = new FormData();
+  pdfExtractForm.append("file", new Blob([readFileSync(`${FIXTURES}/soil-and-light.pdf`)], { type: "application/pdf" }), "js-ts-exam.pdf");
+  pdfExtractForm.append("provider", "gemini");
+  const pdfExtract = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/ai/extract-questions`, pdfExtractForm);
+  const extracted = pdfExtract.json?.data?.extracted;
+  check(
+    "owner extracts structured questions (mcq single/multi, short, long, file maxFiles=2) + HTML instructions + timeLimitMinutes from PDF -> 200",
+    pdfExtract.status === 200 &&
+      extracted?.provider === "gemini" &&
+      typeof extracted?.instructions === "string" &&
+      extracted.instructions.includes("<p>") &&
+      extracted?.timeLimitMinutes === 90 &&
+      extracted?.questions?.length === 5 &&
+      extracted.questions[0]?.kind === "mcq" &&
+      extracted.questions[0]?.allowMultiple === false &&
+      extracted.questions[1]?.kind === "mcq" &&
+      extracted.questions[1]?.allowMultiple === true &&
+      extracted.questions[4]?.kind === "file" &&
+      extracted.questions[4]?.maxFiles === 2,
+    pdfExtract.json,
+  );
+
+  // -------------------------------------------------------------------------
   // 3. AI Suggest Answer Sheet (draft & published)
   // -------------------------------------------------------------------------
   console.log("\n3. AI Suggest Answer Sheet");
@@ -282,6 +337,20 @@ try {
   // Publish homework FIRST, then verify saving answer sheet still works even though questions are immutable!
   const pubRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/publish`);
   check("publish homework -> 200", pubRes.status === 200);
+
+  const extractAfterPublishForm = new FormData();
+  extractAfterPublishForm.append("file", new Blob([readFileSync(`${FIXTURES}/soil-and-light.pdf`)], { type: "application/pdf" }), "late.pdf");
+  const extractAfterPublish = await call(
+    owner,
+    "POST",
+    `/learn/classes/${classId}/homeworks/${homeworkId}/ai/extract-questions`,
+    extractAfterPublishForm,
+  );
+  check(
+    "extract-questions on published homework -> 409 HOMEWORK_QUESTIONS_LOCKED",
+    extractAfterPublish.status === 409 && extractAfterPublish.json?.error?.code === "HOMEWORK_QUESTIONS_LOCKED",
+    extractAfterPublish.json,
+  );
 
   const saveSheetAfterPublish = await call(owner, "PUT", `/learn/classes/${classId}/homeworks/${homeworkId}/answer-sheet`, {
     showModelAnswersAfterGrading: false,
@@ -591,6 +660,89 @@ try {
       releaseBobAfterAppeal.status === 200 &&
       releaseBobAfterAppeal.json.data.submission.totalScore === 13,
     releaseBobAfterAppeal.json,
+  );
+
+  // -------------------------------------------------------------------------
+  // 8b. Decimal scores (up to 2 decimal places) & partial-credit AI grading
+  // -------------------------------------------------------------------------
+  console.log("\n8b. Decimal scores (numeric(7,2)) & partial-credit AI grading");
+  const badDecHw = await call(owner, "POST", `/learn/classes/${classId}/homeworks`, {
+    title: "Bad 3-decimal points",
+    questions: [{ kind: "short", prompt: "Test?", points: 1.234 }],
+  });
+  check("creating question with 3 decimal places (1.234) -> 400", badDecHw.status === 400, badDecHw.json);
+
+  const decHwRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks`, {
+    title: "Decimal Partial Credit Quiz",
+    questions: [
+      { kind: "short", prompt: "Explain let vs const.", points: 1.5 },
+      { kind: "long", prompt: "Explain async/await.", points: 3.5 },
+    ],
+  });
+  check(
+    "create homework with decimal points (1.5 + 3.5 = 5 pts) -> 201",
+    decHwRes.status === 201 && decHwRes.json.data.homework.maxScore === 5,
+    decHwRes.json,
+  );
+  const decHwId = decHwRes.json.data.homework.id as string;
+  const decQ1 = decHwRes.json.data.homework.questions[0].id as string;
+  const decQ2 = decHwRes.json.data.homework.questions[1].id as string;
+
+  await call(owner, "PUT", `/learn/classes/${classId}/homeworks/${decHwId}/answer-sheet`, {
+    gradingNotes: "Award partial credit in 0.5 or 0.25 steps.",
+  });
+  await call(owner, "POST", `/learn/classes/${classId}/homeworks/${decHwId}/publish`, {});
+  await call(bob, "POST", `/learn/classes/${classId}/homeworks/${decHwId}/start`, {});
+  await call(bob, "PUT", `/learn/classes/${classId}/homeworks/${decHwId}/answers/${decQ1}`, {
+    answerText: "Brief answer [partial_half]",
+  });
+  await call(bob, "PUT", `/learn/classes/${classId}/homeworks/${decHwId}/answers/${decQ2}`, {
+    answerText: "Minimal answer [partial_quarter]",
+  });
+  const decSubRes = await call(bob, "POST", `/learn/classes/${classId}/homeworks/${decHwId}/submit`, {});
+  const decSubId = decSubRes.json.data.submission.id as string;
+
+  const decAiRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${decHwId}/submissions/${decSubId}/ai-grade`, {
+    provider: "gemini",
+  });
+  const decAiSub = decAiRes.json?.data?.submission;
+  check(
+    "AI grades partial answers with 2-decimal precision (0.75 + 0.88 = 1.63 / 5)",
+    decAiRes.status === 200 &&
+      decAiSub?.aiDraft?.totalScore === 1.63 &&
+      decAiSub?.answers?.find((a: any) => a.questionId === decQ1)?.aiDraft?.pointsAwarded === 0.75 &&
+      decAiSub?.answers?.find((a: any) => a.questionId === decQ2)?.aiDraft?.pointsAwarded === 0.88,
+    decAiRes.json,
+  );
+
+  const badDecGrade = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${decHwId}/submissions/${decSubId}/grade`, {
+    grades: [
+      { questionId: decQ1, pointsAwarded: 0.555, feedback: "" },
+      { questionId: decQ2, pointsAwarded: 3.25, feedback: "" },
+    ],
+    overallFeedback: "",
+  });
+  check("grading with 3 decimal places (0.555) -> 400", badDecGrade.status === 400, badDecGrade.json);
+
+  const manualDecGrade = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${decHwId}/submissions/${decSubId}/grade`, {
+    grades: [
+      { questionId: decQ1, pointsAwarded: 0.5, feedback: "Half credit." },
+      { questionId: decQ2, pointsAwarded: 3.25, feedback: "Strong with tiny omission." },
+    ],
+    overallFeedback: "Good partial credit work.",
+  });
+  const releaseDec = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${decHwId}/submissions/${decSubId}/release`, {
+    canAppeal: true,
+  });
+  const bobDecView = await call(bob, "GET", `/learn/classes/${classId}/homeworks/${decHwId}`);
+  check(
+    "manual 2-decimal grade (0.5 + 3.25 = 3.75 / 5) saves, releases, and renders cleanly for student",
+    manualDecGrade.status === 200 &&
+      manualDecGrade.json.data.submission.totalScore === 3.75 &&
+      releaseDec.status === 200 &&
+      bobDecView.json.data.homework.mySubmissionDetail.totalScore === 3.75 &&
+      bobDecView.json.data.homework.mySubmissionDetail.maxScore === 5,
+    { manual: manualDecGrade.json, bob: bobDecView.json?.data?.homework?.mySubmissionDetail },
   );
 
   // -------------------------------------------------------------------------

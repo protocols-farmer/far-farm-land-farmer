@@ -320,9 +320,11 @@ export const resolveMemberAiCredential = async (
   userId: string,
   requestedProvider?: LearnAiProvider | undefined,
   requestedModel?: string | undefined,
+  options?: { requireChatModel?: boolean },
 ): Promise<ResolveMemberAiCredentialResult> => {
   const settingsRow = await readSettingsRow(userId);
   const view = settingsView(settingsRow);
+  const requireChatModel = options?.requireChatModel !== false;
 
   let provider: LearnAiProvider | null = null;
   if (requestedProvider !== undefined) {
@@ -340,15 +342,17 @@ export const resolveMemberAiCredential = async (
     return { outcome: "no_key", provider: provider };
   }
 
-  let model = providerInfo.model;
-  if (requestedModel !== undefined) {
-    if (!providerInfo.models.some((option) => option.id === requestedModel)) {
+  let model = providerInfo.model ?? "";
+  if (requireChatModel) {
+    if (requestedModel !== undefined) {
+      if (!providerInfo.models.some((option) => option.id === requestedModel)) {
+        return { outcome: "invalid_model" };
+      }
+      model = requestedModel;
+    }
+    if (model === "") {
       return { outcome: "invalid_model" };
     }
-    model = requestedModel;
-  }
-  if (model === null) {
-    return { outcome: "invalid_model" };
   }
 
   let keyResult;
@@ -401,6 +405,16 @@ export const updateAiSettings = async (
   const beforeRow = await readSettingsRow(userId);
   const before = settingsView(beforeRow);
 
+  if (input.provider !== undefined && !before.providers[input.provider].hasKey) {
+    return { outcome: "no_key", provider: input.provider };
+  }
+  if ((input.ttsEngine === "gemini" || input.sttEngine === "gemini") && !before.providers.gemini.hasKey) {
+    return { outcome: "no_key", provider: "gemini" };
+  }
+  if ((input.ttsEngine === "openai" || input.sttEngine === "openai") && !before.providers.openai.hasKey) {
+    return { outcome: "no_key", provider: "openai" };
+  }
+
   if (input.geminiModel !== undefined && !before.providers.gemini.models.some((m) => m.id === input.geminiModel)) {
     return { outcome: "unknown_model", provider: "gemini" };
   }
@@ -429,15 +443,7 @@ export const updateAiSettings = async (
     return { outcome: "unknown_voice" };
   }
 
-  if (input.provider !== undefined && !before.providers[input.provider].hasKey) {
-    return { outcome: "no_key", provider: input.provider };
-  }
-  if ((input.ttsEngine === "gemini" || input.sttEngine === "gemini") && !before.providers.gemini.hasKey) {
-    return { outcome: "no_key", provider: "gemini" };
-  }
-  if ((input.ttsEngine === "openai" || input.sttEngine === "openai") && !before.providers.openai.hasKey) {
-    return { outcome: "no_key", provider: "openai" };
-  }
+  const insertDefaultProvider: LearnAiProvider = input.provider ?? before.provider ?? "gemini";
 
   try {
     await pool.query(
@@ -446,7 +452,7 @@ export const updateAiSettings = async (
           tts_engine, tts_model, tts_voice, openai_tts_model, openai_tts_voice,
           stt_engine, stt_model, openai_stt_model, library_view_mode)
        VALUES (
-         $1, COALESCE($2, 'gemini'), $3, $4, $5,
+         $1, $15, $3, $4, $5,
          COALESCE($6, 'browser'), $7, $8, $9, $10,
          COALESCE($11, 'browser'), $12, $13, COALESCE($14, 'grid')
        )
@@ -480,6 +486,7 @@ export const updateAiSettings = async (
         input.sttModel ?? null,
         input.openaiSttModel ?? null,
         input.libraryViewMode ?? null,
+        insertDefaultProvider,
       ],
     );
   } catch (err) {
@@ -550,10 +557,11 @@ export const refreshAiKeyModels = async (
 
   let check;
   try {
-    check = await checkAiKey(provider, apiKey);
+    check = await checkAiKey(provider, apiKey, { skipProbe: true });
   } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(apiKey, "[REDACTED]");
     process.stderr.write(
-      `[LEARN_AI_KEYS] Refreshing ${provider} models for user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+      `[LEARN_AI_KEYS] Refreshing ${provider} models for user ${userId} failed: ${detail}\n`,
     );
     throw err;
   }
@@ -595,6 +603,23 @@ export const removeAiKey = async (
     return { outcome: "not_found" };
   }
   const settings = await getAiSettings(userId);
+  // Reset any stored default pointing to the removed provider so re-adding it later never silently hijacks defaults.
+  const nextProvider: LearnAiProvider = settings.provider ?? "gemini";
+  try {
+    await pool.query(
+      `UPDATE learn_ai_settings
+          SET provider = CASE WHEN provider = $2 THEN $3 ELSE provider END,
+              tts_engine = CASE WHEN tts_engine = $2 THEN 'browser' ELSE tts_engine END,
+              stt_engine = CASE WHEN stt_engine = $2 THEN 'browser' ELSE stt_engine END,
+              updated_at = now()
+        WHERE user_id = $1`,
+      [userId, provider, nextProvider],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_AI_KEYS] Resetting settings after removing ${provider} key of user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
   return { outcome: "removed", settings: settings };
 };
 
@@ -707,16 +732,6 @@ export const createAiChat = async (
     appContext?: boolean | undefined;
   },
 ): Promise<CreateAiChatResult> => {
-  let settings: LearnAiSettingsView | null = null;
-  if (input.provider !== undefined) {
-    settings = await getAiSettings(userId);
-    if (
-      input.model !== undefined &&
-      !settings.providers[input.provider].models.some((option) => option.id === input.model)
-    ) {
-      return { outcome: "unknown_model", provider: input.provider };
-    }
-  }
   let checked;
   try {
     checked = await pool.query<{ document_found: boolean; has_key: boolean }>(
@@ -747,11 +762,14 @@ export const createAiChat = async (
   }
   let model: string | null = null;
   if (input.provider !== undefined) {
-    model = input.model ?? null;
-    if (model === null) {
-      const resolvedSettings = settings ?? (await getAiSettings(userId));
-      model = resolvedSettings.providers[input.provider].model;
+    const resolvedSettings = await getAiSettings(userId);
+    if (
+      input.model !== undefined &&
+      !resolvedSettings.providers[input.provider].models.some((option) => option.id === input.model)
+    ) {
+      return { outcome: "unknown_model", provider: input.provider };
     }
+    model = input.model ?? resolvedSettings.providers[input.provider].model;
   }
   let inserted;
   try {
@@ -763,7 +781,7 @@ export const createAiChat = async (
         input.title ?? LEARN_AI_DEFAULT_CHAT_TITLE,
         input.provider ?? null,
         model,
-        input.appContext === true,
+        input.documentId === undefined && input.appContext === true,
       ],
     );
   } catch (err) {
@@ -800,12 +818,6 @@ export const updateAiChat = async (
     appContext?: boolean | undefined;
   },
 ): Promise<UpdateAiChatResult> => {
-  if (input.provider !== undefined && input.model !== undefined) {
-    const currentSettings = await getAiSettings(userId);
-    if (!currentSettings.providers[input.provider].models.some((option) => option.id === input.model)) {
-      return { outcome: "unknown_model", provider: input.provider };
-    }
-  }
   let existing;
   try {
     existing = await pool.query<{ document_id: string | null; has_key: boolean }>(
@@ -834,6 +846,12 @@ export const updateAiChat = async (
   }
   if (input.provider !== undefined && !existingRow.has_key) {
     return { outcome: "no_key", provider: input.provider };
+  }
+  if (input.provider !== undefined && input.model !== undefined) {
+    const currentSettings = await getAiSettings(userId);
+    if (!currentSettings.providers[input.provider].models.some((option) => option.id === input.model)) {
+      return { outcome: "unknown_model", provider: input.provider };
+    }
   }
   const contextIds = input.contextDocumentIds;
   if (contextIds !== undefined) {
@@ -962,7 +980,7 @@ export type PrepareAiQuestionResult =
 type ContextPage = { document_id: string; title: string; page_number: number; content: string };
 
 // Keeps study material from closing the tag it is placed in.
-const tagSafe = (text: string): string => text.replace(/<\/?\s*(document|selection|context)\b/gi, "‹$1");
+const tagSafe = (text: string): string => text.replace(/<\/?\s*(document|selection|context|app_context)\b/gi, "‹$1");
 const attributeSafe = (text: string): string => text.replace(/["<>\n\r]/g, " ");
 
 export const prepareAiQuestion = async (
@@ -1196,7 +1214,7 @@ export const prepareAiQuestion = async (
   }));
 
   let appDocBlocks: string[] = [];
-  if (chat.app_context) {
+  if (chat.app_context && chat.document_id === null) {
     const appCtx = await buildWholeAppContext(userId, input.text);
     parts.push(appCtx.block);
     appDocBlocks = appCtx.docBlocks;
@@ -1346,6 +1364,7 @@ export const saveAiAnswer = async (input: {
   inputTokens: number | null;
   outputTokens: number | null;
 }): Promise<LearnAiMessageView> => {
+  const clampedContent = input.content.length > 100000 ? input.content.slice(0, 100000) : input.content;
   let saved;
   try {
     saved = await pool.query<{ message: LearnAiMessageView }>(
@@ -1359,7 +1378,7 @@ export const saveAiAnswer = async (input: {
        SELECT ${AI_MESSAGE_JSON} AS message FROM added m`,
       [
         input.chatId,
-        input.content,
+        clampedContent,
         JSON.stringify(input.sources),
         input.provider,
         input.model,

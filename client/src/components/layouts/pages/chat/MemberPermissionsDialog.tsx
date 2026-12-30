@@ -42,11 +42,13 @@ const ROLE_COLOR: Record<ChatRole, string> = {
 export default function MemberPermissionsDialog({
   roomId,
   member,
+  isClassRoom = false,
   open,
   onOpenChange,
 }: {
   roomId: string;
   member: RoomRosterMember;
+  isClassRoom?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -104,7 +106,7 @@ export default function MemberPermissionsDialog({
         </DialogHeader>
 
         <div className="divide-y border">
-          {ROOM_PERMISSIONS.map((permission) => (
+          {ROOM_PERMISSIONS.filter((p) => !isClassRoom || (p !== "KICK" && p !== "BAN")).map((permission) => (
             <label
               key={permission}
               className="flex cursor-pointer items-start gap-3 px-4 py-3 hover:bg-muted/40"

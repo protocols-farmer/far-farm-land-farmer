@@ -16,8 +16,8 @@ import {
 } from "./learn.ai.providers.ts";
 import type { AiProblem } from "./learn.ai.providers.ts";
 
-const AUDIO_TTS_TIMEOUT_MS = 60_000;
-const AUDIO_STT_TIMEOUT_MS = 90_000;
+const AUDIO_TTS_TIMEOUT_MS = 180_000;
+const AUDIO_STT_TIMEOUT_MS = 240_000;
 
 export type AudioAiProvider = "gemini" | "openai";
 
@@ -139,7 +139,7 @@ export const generateLearnTts = async (
     return { outcome: "unknown_voice", provider: engine };
   }
 
-  const credential = await resolveMemberAiCredential(userId, engine);
+  const credential = await resolveMemberAiCredential(userId, engine, undefined, { requireChatModel: false });
   if (credential.outcome === "no_key") {
     return { outcome: "no_key", provider: engine };
   }
@@ -161,7 +161,7 @@ export const generateLearnTts = async (
       signal: AbortSignal.timeout(AUDIO_TTS_TIMEOUT_MS),
     });
   } catch (err) {
-    const problem = explainAiError(engine, err);
+    const problem = explainAiError(engine, err, AUDIO_TTS_TIMEOUT_MS);
     return { outcome: "ai_problem", problem: problem };
   }
   if (result.outcome === "empty") {
@@ -279,7 +279,7 @@ export const transcribeLearnAudio = async (
     return { outcome: "unsupported_audio" };
   }
 
-  const credential = await resolveMemberAiCredential(userId, engine);
+  const credential = await resolveMemberAiCredential(userId, engine, undefined, { requireChatModel: false });
   if (credential.outcome === "no_key") {
     return { outcome: "no_key", provider: engine };
   }
@@ -302,7 +302,7 @@ export const transcribeLearnAudio = async (
       signal: AbortSignal.timeout(AUDIO_STT_TIMEOUT_MS),
     });
   } catch (err) {
-    const problem = explainAiError(engine, err);
+    const problem = explainAiError(engine, err, AUDIO_STT_TIMEOUT_MS);
     return { outcome: "ai_problem", problem: problem };
   }
 

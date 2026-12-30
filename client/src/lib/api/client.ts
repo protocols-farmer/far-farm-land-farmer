@@ -77,7 +77,7 @@ export const setSessionEndedHandler = (handler: (reason: SessionEndReason) => vo
   sessionEndedHandler = handler;
 };
 
-const endSession = (reason: SessionEndReason) => {
+export const endSession = (reason: SessionEndReason) => {
   sessionEndedHandler?.(reason);
 };
 
@@ -162,7 +162,7 @@ const toApiError = (response: Response, data: unknown): ApiError => {
 let refreshInFlight: Promise<ApiError | null> | null = null;
 
 /** POST /auth/refresh, shared by every caller waiting at the same time. null = ok. */
-const refreshSession = (): Promise<ApiError | null> => {
+export const refreshSession = (): Promise<ApiError | null> => {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     const response = await send("/auth/refresh", { method: "POST" });

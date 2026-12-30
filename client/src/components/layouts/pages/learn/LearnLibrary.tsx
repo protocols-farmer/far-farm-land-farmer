@@ -11,11 +11,8 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { formatDistanceToNowStrict } from "date-fns";
 import toast from "react-hot-toast";
 import {
-  FileText,
-  FileType2,
   FolderPlus,
   MoreVertical,
-  NotebookPen,
   Search,
   X,
 } from "lucide-react";
@@ -37,7 +34,6 @@ import {
   LEARN_KIND_LABELS,
   type LearnBookCoverColor,
   type LearnBookCoverStyle,
-  type LearnDocumentKind,
   type LearnSearchHit,
   type LearnShelf,
 } from "@/lib/features/learn/learnTypes";
@@ -75,14 +71,6 @@ import {
   type BookshelfDragState,
   type LearnViewMode,
 } from "./bookshelf";
-
-export const KIND_ICONS: Record<LearnDocumentKind, typeof FileText> = {
-  pdf: FileType2,
-  docx: FileText,
-  text: FileText,
-  markdown: FileText,
-  note: NotebookPen,
-};
 
 type ShareTarget = {
   kind: "shelf" | "document";
@@ -186,8 +174,15 @@ export default function LearnLibrary() {
   const activeShelf = shelves.find((shelf) => shelf.id === shelfParam) ?? null;
   const shelfId = activeShelf?.id ?? null;
 
-  const { data: documentsData, isLoading: documentsLoading, isFetching } = useDocuments(shelfId, q);
-  const documents = documentsData?.data.documents ?? [];
+  const {
+    data: documentsData,
+    isLoading: documentsLoading,
+    isError: documentsError,
+    error: documentsErrObj,
+    refetch: refetchDocuments,
+    isFetching,
+  } = useDocuments(shelfId, q);
+  const documents = documentsError ? [] : (documentsData?.data.documents ?? []);
 
   // Keep the shelf and the search in the address.
   useEffect(() => {
@@ -638,6 +633,16 @@ export default function LearnLibrary() {
                       <p className="text-sm text-muted-foreground">Try other words.</p>
                     </div>
                   )}
+                </div>
+              ) : documentsError ? (
+                <div className="flex flex-col items-start gap-3 border border-dashed bg-muted/20 p-8 text-left">
+                  <h3 className="font-semibold">We couldn&apos;t load your documents</h3>
+                  <p className="text-sm text-muted-foreground">
+                    {getErrorMessage(documentsErrObj, "Something went wrong while loading this shelf.")}
+                  </p>
+                  <Button onClick={() => void refetchDocuments()} variant="outline" size="sm" className="font-bold">
+                    Try again
+                  </Button>
                 </div>
               ) : documents.length === 0 ? (
                 <div className="flex flex-col items-start gap-3 border border-dashed bg-muted/20 p-8 text-left">

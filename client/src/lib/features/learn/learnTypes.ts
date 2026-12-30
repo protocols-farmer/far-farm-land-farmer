@@ -161,11 +161,72 @@ export const LEARN_UPLOAD_ACCEPT = {
   "text/markdown": [".md", ".markdown"],
 };
 export const LEARN_FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const LEARN_TEXT_FILE_MAX_BYTES = 2 * 1024 * 1024;
 export const LEARN_HOMEWORK_CODE_FILE_MAX_BYTES = 2 * 1024 * 1024;
 export const LEARN_HOMEWORK_ANSWER_FILES_MAX = 5;
 
-const HOMEWORK_CODE_ACCEPT_EXTS =
-  ".ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.c,.h,.cpp,.hpp,.cc,.hh,.java,.kt,.cs,.go,.rs,.rb,.php,.swift,.dart,.scala,.r,.lua,.zig,.asm,.html,.css,.scss,.sql,.sh,.json,.yaml,.yml,.xml,.toml,.csv";
+const HOMEWORK_CODE_EXTENSIONS_LIST = [
+  ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".c", ".h", ".cpp", ".hpp",
+  ".cc", ".hh", ".java", ".kt", ".cs", ".go", ".rs", ".rb", ".php", ".swift", ".dart",
+  ".scala", ".r", ".lua", ".zig", ".asm", ".html", ".css", ".scss", ".sql", ".sh",
+  ".json", ".yaml", ".yml", ".xml", ".toml", ".csv",
+] as const;
+
+const HOMEWORK_CODE_ACCEPT_EXTS = HOMEWORK_CODE_EXTENSIONS_LIST.join(",");
+const HOMEWORK_TEXT_EXT_SET = new Set<string>([".txt", ".md", ".markdown", ...HOMEWORK_CODE_EXTENSIONS_LIST]);
+const HOMEWORK_BINARY_DOC_EXT_SET = new Set<string>([".pdf", ".docx"]);
+const HOMEWORK_IMAGE_EXT_SET = new Set<string>([".png", ".jpg", ".jpeg", ".webp"]);
+
+const fileExtension = (name: string): string => {
+  const lower = name.toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  if (dot <= 0 || dot === lower.length - 1) return "";
+  return lower.slice(dot);
+};
+
+/** Pre-upload size & format check matching server/src/features/learn/learn.homework.files.ts. */
+export const validateLearnHomeworkFile = (
+  file: File,
+  options: { allowImages: boolean },
+): string | null => {
+  if (file.size === 0) {
+    return `"${file.name}" is empty.`;
+  }
+  const ext = fileExtension(file.name);
+  if (HOMEWORK_BINARY_DOC_EXT_SET.has(ext) || (options.allowImages && HOMEWORK_IMAGE_EXT_SET.has(ext))) {
+    if (file.size > LEARN_FILE_MAX_BYTES) {
+      return `"${file.name}" is over 25 MB.`;
+    }
+    return null;
+  }
+  if (HOMEWORK_TEXT_EXT_SET.has(ext)) {
+    if (file.size > LEARN_HOMEWORK_CODE_FILE_MAX_BYTES) {
+      return `"${file.name}" is over 2 MB (limit for text, Markdown, and code files).`;
+    }
+    return null;
+  }
+  return options.allowImages
+    ? `"${file.name}" is not a supported format. Upload PDF, DOCX, image (JPG/PNG/WebP), TXT, MD, or code files.`
+    : `"${file.name}" is not a supported format. Upload PDF, DOCX, TXT, MD, or code files.`;
+};
+
+/** Pre-upload check for personal Learn library & class shelf uploads (25 MB PDF/DOCX, 2 MB TXT/MD). */
+export const validateLearnLibraryFile = (file: File): string | null => {
+  if (file.size === 0) {
+    return `"${file.name}" is empty.`;
+  }
+  const ext = fileExtension(file.name);
+  if (ext === ".txt" || ext === ".md" || ext === ".markdown") {
+    if (file.size > LEARN_TEXT_FILE_MAX_BYTES) {
+      return `"${file.name}" is over 2 MB (limit for text and Markdown files).`;
+    }
+    return null;
+  }
+  if (file.size > LEARN_FILE_MAX_BYTES) {
+    return `"${file.name}" is over 25 MB.`;
+  }
+  return null;
+};
 
 /** Allowed file picker extensions for homework question sheets & marking schemes (server validates bytes + UTF-8). */
 export const LEARN_HOMEWORK_DOC_ACCEPT = `.pdf,.docx,.txt,.md,.markdown,${HOMEWORK_CODE_ACCEPT_EXTS}`;
@@ -182,6 +243,19 @@ export const formatBytes = (bytes: number) => {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+/** Rounds a point/score value to at most 2 decimal places without float drift. */
+export const roundPoints = (value: number): number => Math.round(value * 100) / 100;
+
+/** Checks that a finite number has at most 2 decimal places (e.g. 5, 0.5, 0.25, 3.6). */
+export const hasAtMostTwoDecimals = (value: number): boolean =>
+  Number.isFinite(value) && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
+
+/** Formats points/scores cleanly without trailing zeros (5 -> "5", 3.5 -> "3.5", 0.25 -> "0.25"). */
+export const formatPoints = (value: number): string => {
+  const rounded = roundPoints(value);
+  return String(Object.is(rounded, -0) ? 0 : rounded);
 };
 
 // ================================================================ the AI tutor (phase 2)
@@ -390,6 +464,7 @@ export interface LearnClass {
   chatRoomId: string;
   memberCount: number;
   documentCount: number;
+  homeworkCount: number;
   joinToken: string | null;
   joinLinkRequiresApproval: boolean;
   pendingRequestCount: number;
@@ -487,6 +562,7 @@ export const formatLateDuration = (lateSeconds: number): string => {
 };
 
 export interface LearnHomeworkQuestionInput {
+  id?: string;
   kind: LearnHomeworkQuestionKind;
   prompt: string;
   points: number;
@@ -678,6 +754,25 @@ export interface LearnHomeworkAiSuggestion {
     modelAnswer: string;
     gradingCriteria: string;
   }[];
+}
+
+export interface LearnHomeworkAiExtractedQuestion {
+  kind: LearnHomeworkQuestionKind;
+  prompt: string;
+  points: number;
+  options: string[] | null;
+  allowMultiple: boolean;
+  maxFiles: number;
+  correctOptionIndices: number[] | null;
+}
+
+export interface LearnHomeworkAiExtractResult {
+  provider: LearnAiProvider;
+  model: string;
+  title: string;
+  instructions: string;
+  timeLimitMinutes: number | null;
+  questions: LearnHomeworkAiExtractedQuestion[];
 }
 
 export interface LearnHomeworkAiBatchResult {

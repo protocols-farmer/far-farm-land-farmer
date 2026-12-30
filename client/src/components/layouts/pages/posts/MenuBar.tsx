@@ -385,6 +385,9 @@ export default function MenuBar({
             <IconButton onClick={handleImageSubmit} Icon={Check} label="Insert picture" className="text-primary" />
             <IconButton onClick={closeImage} Icon={X} label="Cancel" className="text-destructive" />
           </div>
+          {allowImageUpload && !imageError && (
+            <p className="text-[11px] text-muted-foreground">Upload JPG, PNG, or WebP · up to 8 MB each.</p>
+          )}
           {imageError && <p className="text-xs font-medium text-destructive">{imageError}</p>}
         </div>
       ) : mathDraft !== null ? (

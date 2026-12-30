@@ -103,6 +103,8 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
         queryClient.invalidateQueries({ queryKey: chatKeys.conversations });
         queryClient.invalidateQueries({ queryKey: friendKeys.friends });
         queryClient.invalidateQueries({ queryKey: friendKeys.requests });
+        queryClient.invalidateQueries({ queryKey: learnClassKeys.all });
+        queryClient.invalidateQueries({ queryKey: ["learn", "documents", "one"] });
         invalidateBell(queryClient);
       }
       if (connected) hasConnectedBefore = true;
@@ -122,9 +124,7 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
         roomId,
         setTimeout(() => {
           readTimers.delete(roomId);
-          markRoomRead(roomId).catch((error: unknown) => {
-            console.error(`[chat] marking room ${roomId} read failed`, error);
-          });
+          void markRoomRead(roomId).catch(() => {});
         }, 800),
       );
     };
@@ -284,6 +284,7 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
           break;
 
         case WsServerAction.ROOM_JOINED:
+          queryClient.invalidateQueries({ queryKey: chatKeys.roomLists });
           queryClient.invalidateQueries({ queryKey: chatKeys.unread });
           if (data.isDirectMessage) queryClient.invalidateQueries({ queryKey: chatKeys.conversations });
           break;
@@ -303,8 +304,11 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
             queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(syncClassId) });
             queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
             queryClient.invalidateQueries({ queryKey: learnClassKeys.invites });
+            queryClient.invalidateQueries({ queryKey: ["learn", "classes", "join"] });
+            queryClient.invalidateQueries({ queryKey: ["learn", "documents", "one"] });
           } else {
             queryClient.invalidateQueries({ queryKey: learnClassKeys.all });
+            queryClient.invalidateQueries({ queryKey: ["learn", "documents", "one"] });
           }
           break;
         }
@@ -313,6 +317,7 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
           queryClient.invalidateQueries({ queryKey: chatKeys.roomLists });
           queryClient.invalidateQueries({ queryKey: chatKeys.unread });
           queryClient.invalidateQueries({ queryKey: learnClassKeys.all });
+          queryClient.invalidateQueries({ queryKey: ["learn", "documents", "one"] });
           toast(`The room "${data.name ?? ""}" was deleted by its owner.`, { id: `deleted-${roomId}` });
           if (isOnRoomPage(roomId)) router.replace("/chat");
           break;
@@ -403,7 +408,6 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
             queryClient.invalidateQueries({ queryKey: chatKeys.activity(roomId) });
           }
           queryClient.invalidateQueries({ queryKey: chatKeys.rooms });
-          queryClient.invalidateQueries({ queryKey: learnClassKeys.all });
           if (data?.userId && data?.role) chat.updateMemberRole(data.userId, data.role, data.permissions);
           break;
 
@@ -414,6 +418,7 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
           queryClient.invalidateQueries({ queryKey: chatKeys.rooms });
           queryClient.invalidateQueries({ queryKey: chatKeys.unread });
           queryClient.invalidateQueries({ queryKey: learnClassKeys.all });
+          queryClient.invalidateQueries({ queryKey: ["learn", "documents", "one"] });
           const reason = typeof data.reason === "string" && data.reason ? ` Reason: "${data.reason}"` : "";
           if (action === WsServerAction.USER_KICKED) {
             toast.error(`You were removed from the room.${reason}`, { id: `kicked-${roomId}`, duration: 6000 });

@@ -170,8 +170,7 @@ export default function PdfViewer({ data, initialPage, onPageChange }: PdfViewer
               if (viewport.height > 0) setPageRatio(viewport.width / viewport.height);
             });
           }}
-          onLoadError={(error) => {
-            console.error("[learn] The PDF could not be opened", error);
+          onLoadError={() => {
             setFailed(true);
           }}
           loading={

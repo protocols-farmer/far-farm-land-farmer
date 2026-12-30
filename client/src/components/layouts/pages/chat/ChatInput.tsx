@@ -858,6 +858,7 @@ export default function ChatInput({ roomId }: ChatInputProps) {
                   disabled={!!editingMessage}
                   onClick={() => fileInputRef.current?.click()}
                   aria-label="Attach files"
+                  title={`Attach files (up to ${ATTACHMENT_MAX_FILES} files, ${Math.round(ATTACHMENT_MAX_BYTES / (1024 * 1024))} MB each)`}
                   className="h-9 w-9 text-muted-foreground hover:text-foreground"
                 >
                   <Paperclip className="h-5 w-5" />

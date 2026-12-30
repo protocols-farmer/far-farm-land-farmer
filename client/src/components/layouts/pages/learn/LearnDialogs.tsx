@@ -4,7 +4,7 @@
 // moving, renaming and deleting. Each one owns its form and calls its mutation.
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useForm, useWatch, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -31,6 +31,7 @@ import {
   LEARN_SHELF_DESCRIPTION_MAX_LENGTH,
   LEARN_SHELF_NAME_MAX_LENGTH,
   LEARN_UPLOAD_ACCEPT,
+  validateLearnLibraryFile,
   type LearnBookCoverColor,
   type LearnBookCoverStyle,
   type LearnShelf,
@@ -234,18 +235,28 @@ export function UploadDialog({
   const previewKind = firstFile ? previewKindForFile(firstFile.name) : "PDF";
 
   const onDrop = (accepted: File[], rejected: FileRejection[]) => {
-    if (rejected.length > 0) {
-      const reasons = rejected.map((rejection) => {
-        const tooBig = rejection.errors.some((error) => error.code === "file-too-large");
-        return tooBig
+    const reasons: string[] = [];
+    for (const rejection of rejected) {
+      const tooBig = rejection.errors.some((error) => error.code === "file-too-large");
+      reasons.push(
+        tooBig
           ? `${rejection.file.name} is larger than 25 MB.`
-          : `${rejection.file.name}: you can add PDF, Word (.docx), text and Markdown files.`;
-      });
-      setDropError(reasons.join("\n"));
-    } else {
-      setDropError(null);
+          : `${rejection.file.name}: you can add PDF, Word (.docx), text and Markdown files.`,
+      );
     }
-    setQueue((current) => [...current, ...accepted.map((file) => ({ file, status: "waiting" as const }))]);
+    const valid: File[] = [];
+    for (const file of accepted) {
+      const problem = validateLearnLibraryFile(file);
+      if (problem) {
+        reasons.push(problem);
+      } else {
+        valid.push(file);
+      }
+    }
+    setDropError(reasons.length > 0 ? reasons.join("\n") : null);
+    if (valid.length > 0) {
+      setQueue((current) => [...current, ...valid.map((file) => ({ file, status: "waiting" as const }))]);
+    }
   };
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
@@ -291,7 +302,9 @@ export function UploadDialog({
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Add files</DialogTitle>
-          <DialogDescription>PDF, Word (.docx), text and Markdown files, up to 25 MB each.</DialogDescription>
+          <DialogDescription>
+            PDF or Word (.docx) up to 25 MB; text (.txt) or Markdown (.md) up to 2 MB.
+          </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-2">
@@ -320,7 +333,7 @@ export function UploadDialog({
         >
           <input {...getInputProps()} aria-label="Choose files" />
           <p className="text-sm font-medium">{isDragActive ? "Drop the files here" : "Drop files here, or click to choose"}</p>
-          <p className="text-xs text-muted-foreground">PDF, DOCX, TXT, MD · up to 25 MB each</p>
+          <p className="text-xs text-muted-foreground">PDF, DOCX up to 25 MB · TXT, MD up to 2 MB</p>
         </div>
 
         <LearnInlineError message={dropError} onDismiss={() => setDropError(null)} />
@@ -534,6 +547,13 @@ export function ShareDialog({
   const [token, setToken] = useState<string | null>(target?.shareToken ?? null);
   const [sharesCount, setSharesCount] = useState<number>(target?.sharesCount ?? 0);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [shownFor, setShownFor] = useState<string | null>(target?.id ?? null);
   if ((target?.id ?? null) !== shownFor) {
@@ -572,7 +592,8 @@ export function ShareDialog({
       await navigator.clipboard.writeText(link);
       setCopied(true);
       toast.success("Link copied.");
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
       try {
         const res =
           target.kind === "shelf"

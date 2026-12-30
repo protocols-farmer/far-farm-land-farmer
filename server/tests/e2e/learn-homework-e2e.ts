@@ -72,8 +72,9 @@ const redis = new Redis(REDIS_URL);
 const ids: Record<string, string> = {};
 
 const cleanupData = async () => {
-  const users = await pool.query<{ id: string }>(`SELECT id FROM users WHERE username LIKE 'feadmhw%'`);
-  await pool.query(`DELETE FROM users WHERE username LIKE 'feadmhw%'`);
+  const users = await pool.query<{ id: string }>(`SELECT id FROM users WHERE username = ANY($1::text[])`, [NAMES]);
+  await pool.query(`DELETE FROM users WHERE username = ANY($1::text[])`, [NAMES.slice(1)]);
+  await pool.query(`DELETE FROM users WHERE username = $1`, [NAMES[0]]);
   for (const row of users.rows) {
     for (const k of await redis.keys(`${REDIS_KEY_PREFIX}rl:*:account:${row.id}`)) await redis.del(k);
   }
@@ -467,16 +468,32 @@ try {
       bobWsPre.json.data.workspace.graded.length === 0,
   );
 
-  // Teacher releases Bob's grade (with appeals enabled)
-  const releaseRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/release`, {
-    canAppeal: true,
-  });
+  // Teacher releases Bob's grade WITHOUT specifying canAppeal -> defaults to canAppeal=false (final)
+  const releaseRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/release`, {});
   check(
-    "owner releases grade -> status=released, canAppeal=true",
+    "owner releases grade with default canAppeal -> status=released, canAppeal=false",
     releaseRes.status === 200 &&
       releaseRes.json.data.submission.status === "released" &&
-      releaseRes.json.data.submission.canAppeal === true,
+      releaseRes.json.data.submission.canAppeal === false,
     releaseRes.json,
+  );
+  check(
+    "default-released grade rejects appeal until teacher enables it -> 409 APPEALS_CLOSED",
+    (await call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/appeal`, { message: "Early appeal" })).json?.error?.code === "APPEALS_CLOSED",
+  );
+  check(
+    "participant cannot bulk-toggle appeal access -> 403",
+    (await call(bob, "PATCH", `/learn/classes/${classId}/homeworks/appeal-access`, { canAppeal: true })).status === 403,
+  );
+  const bulkOpenClass = await call(owner, "PATCH", `/learn/classes/${classId}/homeworks/appeal-access`, { canAppeal: true });
+  const bulkOpenIdempotent = await call(owner, "PATCH", `/learn/classes/${classId}/homeworks/appeal-access`, { canAppeal: true });
+  check(
+    "owner bulk-opens appeals across class -> updatedCount=1, idempotent repeat=0",
+    bulkOpenClass.status === 200 &&
+      bulkOpenClass.json.data.updatedCount === 1 &&
+      bulkOpenIdempotent.status === 200 &&
+      bulkOpenIdempotent.json.data.updatedCount === 0,
+    { bulkOpenClass: bulkOpenClass.json, bulkOpenIdempotent: bulkOpenIdempotent.json },
   );
   const bobNotifsGraded = await call(bob, "GET", "/notifications");
   check("Bob received LEARN_HOMEWORK_GRADED notice on release", bobNotifsGraded.json.data.some((n: any) => n.type === "LEARN_HOMEWORK_GRADED"));
@@ -585,7 +602,7 @@ try {
     (await call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/appeal`, { message: "Try again" })).json?.error?.code === "APPEALS_CLOSED",
   );
 
-  // Live appeal-access toggle on Released tab
+  // Live appeal-access toggle on Released tab (single + per-homework bulk + class-wide bulk)
   const reopenAccess = await call(
     owner,
     "PATCH",
@@ -598,12 +615,29 @@ try {
     `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/appeal-access`,
     { canAppeal: false },
   );
+  const bulkOpenHw = await call(
+    owner,
+    "PATCH",
+    `/learn/classes/${classId}/homeworks/${hwId}/appeal-access`,
+    { canAppeal: true },
+  );
+  const bulkCloseClass = await call(
+    owner,
+    "PATCH",
+    `/learn/classes/${classId}/homeworks/appeal-access`,
+    { canAppeal: false },
+  );
   check(
-    "owner can live-toggle appeal access on released submission",
+    "owner can live-toggle appeal access (single, per-homework bulk, and class-wide bulk)",
     reopenAccess.status === 200 &&
       reopenAccess.json.data.submission.canAppeal === true &&
       closeAccess.status === 200 &&
-      closeAccess.json.data.submission.canAppeal === false,
+      closeAccess.json.data.submission.canAppeal === false &&
+      bulkOpenHw.status === 200 &&
+      bulkOpenHw.json.data.updatedCount === 1 &&
+      bulkCloseClass.status === 200 &&
+      bulkCloseClass.json.data.updatedCount === 1,
+    { bulkOpenHw: bulkOpenHw.json, bulkCloseClass: bulkCloseClass.json },
   );
 
   // -------------------------------------------------------------------------

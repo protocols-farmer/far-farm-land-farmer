@@ -1019,10 +1019,15 @@ export function DictateButton({
     }
   };
 
+  const unmountedRef = useRef(false);
+
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       recognitionRef.current?.stop();
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        recorderRef.current.onstop = null;
         recorderRef.current.stop();
       }
       streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1109,6 +1114,12 @@ export function DictateButton({
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = async () => {
+        if (unmountedRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          streamRef.current = null;
+          chunksRef.current = [];
+          return;
+        }
         setRecording(false);
         stream.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -1123,11 +1134,11 @@ export function DictateButton({
             engine: aiEngine,
             model: (aiEngine === "openai" ? settings?.audio.openaiSttModel : settings?.audio.sttModel) ?? undefined,
           });
-          if (res.data.text) onTranscript(res.data.text);
+          if (!unmountedRef.current && res.data.text) onTranscript(res.data.text);
         } catch (err) {
-          reportError(getErrorMessage(err, "We couldn't transcribe that recording."));
+          if (!unmountedRef.current) reportError(getErrorMessage(err, "We couldn't transcribe that recording."));
         } finally {
-          setTranscribing(false);
+          if (!unmountedRef.current) setTranscribing(false);
         }
       };
       setRecording(true);
@@ -1284,7 +1295,7 @@ function MicLevelMeter({ stream }: { stream: MediaStream | null }) {
       : level >= 18
         ? "text-primary"
         : !heardSound && elapsedSec >= 3
-          ? "text-amber-500"
+          ? "text-[var(--grade-missed)]"
           : "text-muted-foreground";
 
   return (
@@ -1311,7 +1322,7 @@ function MicLevelMeter({ stream }: { stream: MediaStream | null }) {
               : idx >= 14
                 ? "bg-destructive"
                 : idx >= 11
-                  ? "bg-amber-500"
+                  ? "bg-[var(--grade-missed)]"
                   : "bg-primary";
             return <span key={idx} className={cn("h-full flex-1 transition-colors duration-75", barColor)} />;
           })}
@@ -1404,22 +1415,48 @@ export function VoiceNoteDialog({
     stopMeterStream();
   };
 
+  const cancelledRef = useRef(false);
+
+  const cancelMic = () => {
+    cancelledRef.current = true;
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+    }
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.onstop = null;
+      recorderRef.current.stop();
+    }
+    chunksRef.current = [];
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    meterOwnedStreamRef.current?.getTracks().forEach((t) => t.stop());
+    meterOwnedStreamRef.current = null;
+    setMeterStream(null);
+    setRecording(false);
+  };
+
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
-      stopMic();
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
+      cancelMic();
     }
     onOpenChange(nextOpen);
   };
 
   useEffect(() => {
-    if (!open) {
-      recognitionRef.current?.stop();
-      recognitionRef.current = null;
+    if (open) {
+      cancelledRef.current = false;
+    } else {
+      cancelledRef.current = true;
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+        recognitionRef.current = null;
+      }
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        recorderRef.current.onstop = null;
         recorderRef.current.stop();
       }
+      chunksRef.current = [];
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       meterOwnedStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1429,8 +1466,10 @@ export function VoiceNoteDialog({
 
   useEffect(
     () => () => {
+      cancelledRef.current = true;
       recognitionRef.current?.stop();
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        recorderRef.current.onstop = null;
         recorderRef.current.stop();
       }
       streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1543,6 +1582,12 @@ export function VoiceNoteDialog({
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = async () => {
+        if (cancelledRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          streamRef.current = null;
+          chunksRef.current = [];
+          return;
+        }
         setRecording(false);
         setMeterStream(null);
         stream.getTracks().forEach((t) => t.stop());
@@ -1559,12 +1604,14 @@ export function VoiceNoteDialog({
             model: sttModel,
             language: language.trim() || undefined,
           });
-          appendTranscript(res.data.text);
-          toast.success("Audio transcribed.");
+          if (!cancelledRef.current) {
+            appendTranscript(res.data.text);
+            toast.success("Audio transcribed.");
+          }
         } catch (err) {
-          setSttError(getErrorMessage(err, "We couldn't transcribe that recording."));
+          if (!cancelledRef.current) setSttError(getErrorMessage(err, "We couldn't transcribe that recording."));
         } finally {
-          setTranscribing(false);
+          if (!cancelledRef.current) setTranscribing(false);
         }
       };
       setRecording(true);
@@ -1738,7 +1785,7 @@ export function VoiceNoteDialog({
                       "inline-flex h-8 cursor-pointer items-center gap-1.5 border bg-background px-2.5 text-xs font-bold transition-colors hover:bg-accent",
                       transcribing && "cursor-not-allowed opacity-50",
                     )}
-                    title={`Upload audio file to transcribe with ${LEARN_AUDIO_ENGINE_LABELS[engine]}`}
+                    title={`Upload audio (WAV, MP3, M4A, WebM, OGG, FLAC, AAC · up to 20 MB) to transcribe with ${LEARN_AUDIO_ENGINE_LABELS[engine]}`}
                   >
                     {transcribing ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1763,6 +1810,12 @@ export function VoiceNoteDialog({
               )}
             </div>
           </div>
+
+          {isAiEngine && (
+            <p className="text-[11px] text-muted-foreground">
+              Audio upload: WAV, MP3, M4A, WebM, OGG, FLAC, or AAC · up to 20 MB.
+            </p>
+          )}
 
           {open && recording && <MicLevelMeter stream={meterStream} />}
 
@@ -1816,7 +1869,7 @@ export function VoiceNoteDialog({
                 maxLength={LEARN_DOCUMENT_TITLE_MAX_LENGTH}
               />
             </div>
-            {!classId && shelves && shelves.length > 0 ? (
+            {!classId && shelves && shelves.length > 0 && (
               <div className="space-y-1">
                 <Label htmlFor="voice-note-shelf" className="text-xs">
                   Shelf
@@ -1834,23 +1887,22 @@ export function VoiceNoteDialog({
                   </SelectContent>
                 </Select>
               </div>
-            ) : (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="voice-note-lang" className="text-xs">
-                    Language hint (optional)
-                  </Label>
-                  <FieldCounter count={language.length} max={LEARN_STT_LANGUAGE_MAX_LENGTH} />
-                </div>
-                <Input
-                  id="voice-note-lang"
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  placeholder="e.g. English, French"
-                  maxLength={LEARN_STT_LANGUAGE_MAX_LENGTH}
-                />
-              </div>
             )}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="voice-note-lang" className="text-xs">
+                  Language hint (optional)
+                </Label>
+                <FieldCounter count={language.length} max={LEARN_STT_LANGUAGE_MAX_LENGTH} />
+              </div>
+              <Input
+                id="voice-note-lang"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+                placeholder="e.g. English, French"
+                maxLength={LEARN_STT_LANGUAGE_MAX_LENGTH}
+              />
+            </div>
           </div>
 
           <div className="space-y-1">

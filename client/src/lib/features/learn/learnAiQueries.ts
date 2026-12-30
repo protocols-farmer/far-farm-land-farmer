@@ -3,9 +3,9 @@
 // TanStack Query hooks for Learn's AI tutor, and useAiAsk: sends a question and reads
 // the answer as it streams in (server-sent events over fetch: the question can carry a
 // picture, so it is a multipart POST, which EventSource can't send).
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { API_URL, ApiError, apiRequest } from "@/lib/api/client";
+import { API_URL, ApiError, apiRequest, endSession, refreshSession } from "@/lib/api/client";
 import type {
   LearnAiChat,
   LearnAiChatSummary,
@@ -152,9 +152,7 @@ export const useDeleteAiChat = () => {
     mutationFn: (chatId: string) => apiRequest<{ data: { deleted: true } }>(`/learn/ai/chats/${id(chatId)}`, { method: "DELETE" }),
     onSuccess: (_result, chatId) => {
       queryClient.invalidateQueries({ queryKey: aiKeys.chatLists });
-      // Forgotten once the screen has moved off it (removing it at once would make the
-      // open chat load again and find it gone).
-      window.setTimeout(() => queryClient.removeQueries({ queryKey: aiKeys.chat(chatId), type: "inactive" }), 1000);
+      queryClient.removeQueries({ queryKey: aiKeys.chat(chatId) });
     },
   });
 };
@@ -213,6 +211,14 @@ export const useAiAsk = (chatId: string | null) => {
     stopperRef.current?.abort();
   }, []);
 
+  // Abort any in-flight SSE stream if the user switches chats or leaves the page.
+  useEffect(() => {
+    return () => {
+      stopperRef.current?.abort();
+      stopperRef.current = null;
+    };
+  }, [chatId]);
+
   /** Resolves when the answer is complete; rejects with an ApiError (or the AI's error). */
   const send = useCallback(
     async (question: AiQuestion) => {
@@ -259,12 +265,17 @@ export const useAiAsk = (chatId: string | null) => {
       };
 
       let savedQuestion: LearnAiMessage | null = null;
+      let streamCompleted = false;
       try {
         let response = await post();
         if (response.status === 401) {
-          // The login token ran out: any ordinary request refreshes it.
-          await apiRequest("/learn/ai/settings");
-          response = await post();
+          const refreshErr = await refreshSession();
+          if (refreshErr === null) {
+            response = await post();
+          } else {
+            endSession("expired");
+            throw refreshErr;
+          }
         }
         if (!(response.headers.get("content-type") ?? "").startsWith("text/event-stream")) {
           throw await readError(response);
@@ -293,8 +304,13 @@ export const useAiAsk = (chatId: string | null) => {
             } else if (event === "delta") {
               setPending((current) => (current ? { ...current, answer: current.answer + data.text } : current));
             } else if (event === "done") {
-              appendMessages(queryClient, chatId, [savedQuestion!, data.message as LearnAiMessage]);
+              streamCompleted = true;
+              const msgs: LearnAiMessage[] = [];
+              if (savedQuestion) msgs.push(savedQuestion);
+              if (data.message) msgs.push(data.message as LearnAiMessage);
+              if (msgs.length > 0) appendMessages(queryClient, chatId, msgs);
             } else if (event === "error") {
+              streamCompleted = true;
               const messages: LearnAiMessage[] = [];
               if (savedQuestion) messages.push(savedQuestion);
               if (data.answer) {
@@ -321,10 +337,14 @@ export const useAiAsk = (chatId: string | null) => {
             }
           }
         }
+        if (!streamCompleted && !stopper.signal.aborted) {
+          throw new ApiError(0, {
+            code: "STREAM_INTERRUPTED",
+            message: "The connection ended before the AI finished answering. Please try again.",
+          });
+        }
       } catch (error) {
         if (stopper.signal.aborted) {
-          // Stopped: the server keeps what had arrived; load it.
-          await new Promise((resolve) => setTimeout(resolve, 400));
           await queryClient.invalidateQueries({ queryKey: aiKeys.chat(chatId) });
           return;
         }
@@ -336,8 +356,6 @@ export const useAiAsk = (chatId: string | null) => {
         stopperRef.current = null;
         setPending(null);
         queryClient.invalidateQueries({ queryKey: aiKeys.chatLists });
-        // A key that stopped working shows in the settings.
-        queryClient.invalidateQueries({ queryKey: aiKeys.settings });
         // The first question names the chat.
         queryClient.invalidateQueries({ queryKey: aiKeys.chat(chatId) });
       }

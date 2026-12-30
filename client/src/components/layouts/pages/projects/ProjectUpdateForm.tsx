@@ -359,6 +359,7 @@ export default function ProjectUpdateForm({
                               onChange(files);
                               setImagePreview(URL.createObjectURL(file));
                               form.setValue("removeImage", "false");
+                              void form.trigger("image");
                             }
                           }}
                           className="hidden"
@@ -389,6 +390,7 @@ export default function ProjectUpdateForm({
                       </Button>
                     )}
                   </div>
+                  <p className="text-xs text-muted-foreground">JPG, PNG, or WebP · up to 8 MB.</p>
                 </div>
                 <FormMessage className="text-xs font-bold" />
               </FormItem>

@@ -26,7 +26,7 @@ Far Farm Land features and pages:
   - Library (/learn): personal shelves (Grid or wooden Bookshelf view with book styles, colors, decorations, drag-to-reorder), private PDF/Word/text/Markdown uploads, rich notes, full-text search, and read-only share links (/learn/shared/:token).
   - Document Reader (/learn/doc/:id): read PDFs/Word/Markdown/notes with the AI tutor side panel and Listen (Text-to-Speech: free browser voice, Gemini AI, or OpenAI).
   - Ask AI (/learn/ai): general AI chats with optional multi-document reading (up to 5 docs) and Whole-App Assistant mode.
-  - Classes (/learn/classes): anyone can create a class with its own private class shelf, private class chat room, join links (instant or approval-gated), in-app invites, and Homework (drafts, locked published questions, 4 question types, due & late dates, server-side timer, manual & AI draft grading, appeals).
+  - Classes (/learn/classes): anyone can create a class with its own private class shelf, private class chat room, join links (instant or approval-gated), in-app invites, and Homework (6-tab teacher / 4-tab student workspace, manual & AI-imported drafts, locked published questions, 4 question types including multi-file/code uploads, due & late dates, server-side timer, 2-decimal manual & marking-scheme AI draft grading, explicit grade release, and multi-round appeals).
   - Audio & Voice Notes: free Browser voice/dictation and Gemini AI or OpenAI voices/transcription (including uploading audio files into notes).
   - Learn Settings (/learn/settings): bring your own Gemini, Claude, and/or OpenAI API keys (with live model syncing), pick default text models, and pick default TTS/STT voice & transcription engines.`;
 
@@ -108,7 +108,9 @@ export const buildWholeAppContext = async (
       max_score: number | null;
     }>(
       `SELECT h.id, h.class_id, c.name AS class_name, h.title, h.status AS hw_status, m.role,
-              h.due_at, h.closes_at, s.status AS sub_status, s.total_score, s.max_score
+              h.due_at, h.closes_at, s.status AS sub_status,
+              s.total_score::double precision AS total_score,
+              s.max_score::double precision AS max_score
          FROM learn_class_members m
          JOIN learn_classes c ON c.id = m.class_id
          JOIN learn_homeworks h ON h.class_id = c.id
@@ -209,6 +211,7 @@ export const buildWholeAppContext = async (
          LEFT JOIN users u ON u.id = p.author_id
         WHERE p.published_at IS NOT NULL
           AND p.removed_at IS NULL
+          AND (u.id IS NULL OR (u.delete_after IS NULL AND (u.status = 'active' OR (u.banned_until IS NOT NULL AND u.banned_until <= now()))))
           AND words.or_query IS NOT NULL
           AND p.search_vector @@ to_tsquery('english', words.or_query)
         ORDER BY ts_rank(p.search_vector, to_tsquery('english', words.or_query)) DESC, p.published_at DESC
@@ -243,9 +246,11 @@ export const buildWholeAppContext = async (
        )
        SELECT o.id, o.title, o.company_name, o.work_mode, o.employment_type, o.closes_at
          FROM words, opportunities o
+         LEFT JOIN users u ON u.id = o.poster_id
         WHERE o.status = 'published'
           AND o.removed_at IS NULL
           AND o.held_for_reports_at IS NULL
+          AND (u.id IS NULL OR (u.delete_after IS NULL AND (u.status = 'active' OR (u.banned_until IS NOT NULL AND u.banned_until <= now()))))
           AND words.or_query IS NOT NULL
           AND o.search_vector @@ to_tsquery('english', words.or_query)
         ORDER BY ts_rank(o.search_vector, to_tsquery('english', words.or_query)) DESC, o.created_at DESC
@@ -284,7 +289,8 @@ export const buildWholeAppContext = async (
     if (updatesRes.rows.length > 0) {
       const lines: string[] = ["Latest Far Farm Land App Updates:"];
       for (const u of updatesRes.rows) {
-        const ver = u.version !== null ? ` v${u.version}` : "";
+        const ver =
+          u.version !== null ? (u.version.startsWith("v") ? ` ${u.version}` : ` v${u.version}`) : "";
         lines.push(`- [update:${u.id}] ${u.title}${ver} (${u.category}) -> /updates/${u.id}`);
       }
       sections.push(lines.join("\n"));
@@ -296,7 +302,7 @@ export const buildWholeAppContext = async (
   const combined = sections
     .join("\n\n")
     .slice(0, APP_CONTEXT_MAX_CHARS)
-    .replace(/<\/?\s*app_context\b/gi, "‹app_context");
+    .replace(/<\/?\s*(app_context|document|selection|context)\b/gi, "‹$1");
 
   return {
     block: `<app_context>\n${combined}\n</app_context>`,

@@ -95,7 +95,10 @@ export const listShelves = async (
                           FROM (SELECT DISTINCT ON (file_public_id) file_size_bytes
                                   FROM learn_documents
                                  WHERE owner_id = $1 AND file_public_id IS NOT NULL) u), 0)::bigint AS used_bytes,
-              (SELECT count(*)::int FROM learn_documents WHERE owner_id = $1) AS document_count`,
+              (SELECT count(*)::int
+                 FROM learn_documents d
+                 JOIN learn_shelves s ON s.id = d.shelf_id
+                WHERE d.owner_id = $1 AND s.class_id IS NULL) AS document_count`,
       [userId],
     );
   } catch (err) {
@@ -339,8 +342,10 @@ export const setShelfSharing = async (
 // Records a link copy/share for an actively shared shelf and returns the count.
 // ===========================================================================
 export const recordShelfShare = async (
+  userId: string,
   shelfId: string,
   countIt: boolean,
+  shareToken: string | null = null,
 ): Promise<{ outcome: "done"; sharesCount: number } | { outcome: "not_found" }> => {
   if (!countIt) {
     let current;
@@ -349,8 +354,11 @@ export const recordShelfShare = async (
         `SELECT s.shares_count
            FROM learn_shelves s
            JOIN users u ON u.id = s.owner_id
-          WHERE s.id = $1 AND s.class_id IS NULL AND s.share_token IS NOT NULL AND u.delete_after IS NULL`,
-        [shelfId],
+          WHERE s.id = $1 AND s.class_id IS NULL AND s.share_token IS NOT NULL
+            AND (s.owner_id = $2 OR ($3::text IS NOT NULL AND s.share_token = $3))
+            AND u.delete_after IS NULL
+            AND (u.status = 'active' OR (u.banned_until IS NOT NULL AND u.banned_until <= now()))`,
+        [shelfId, userId, shareToken],
       );
     } catch (err) {
       process.stderr.write(`[LEARN_SHELF_SHARE_COUNT] Reading share count for shelf ${shelfId} failed: ${inspect(err, { depth: null })}\n`);
@@ -370,9 +378,12 @@ export const recordShelfShare = async (
           SET shares_count = s.shares_count + 1
          FROM users u
         WHERE s.id = $1 AND s.owner_id = u.id AND s.class_id IS NULL
-          AND s.share_token IS NOT NULL AND u.delete_after IS NULL
+          AND s.share_token IS NOT NULL
+          AND (s.owner_id = $2 OR ($3::text IS NOT NULL AND s.share_token = $3))
+          AND u.delete_after IS NULL
+          AND (u.status = 'active' OR (u.banned_until IS NOT NULL AND u.banned_until <= now()))
         RETURNING s.shares_count`,
-      [shelfId],
+      [shelfId, userId, shareToken],
     );
   } catch (err) {
     process.stderr.write(`[LEARN_SHELF_SHARE_COUNT] Incrementing share count for shelf ${shelfId} failed: ${inspect(err, { depth: null })}\n`);
@@ -772,7 +783,12 @@ export const uploadDocument = async (
       try {
         await cloudinary.uploader.destroy(filePublicId, LEARN_FILE_DESTROY_OPTIONS);
       } catch (destroyErr) {
-        process.stderr.write(`[LEARN_UPLOAD] Removing ${filePublicId} from Cloudinary failed, it is now an orphan: ${inspect(destroyErr, { depth: null })}\n`);
+        process.stderr.write(`[LEARN_UPLOAD] Removing ${filePublicId} from Cloudinary failed; queuing trash retry: ${inspect(destroyErr, { depth: null })}\n`);
+        try {
+          await pool.query(`INSERT INTO learn_file_trash (public_id) VALUES ($1) ON CONFLICT DO NOTHING`, [filePublicId]);
+        } catch (trashErr) {
+          process.stderr.write(`[LEARN_UPLOAD] Queuing ${filePublicId} in learn_file_trash failed: ${inspect(trashErr, { depth: null })}\n`);
+        }
       }
     }
     throw err;
@@ -853,7 +869,12 @@ export const uploadDocument = async (
       try {
         await cloudinary.uploader.destroy(filePublicId, LEARN_FILE_DESTROY_OPTIONS);
       } catch (destroyErr) {
-        process.stderr.write(`[LEARN_UPLOAD] Removing ${filePublicId} from Cloudinary failed, it is now an orphan: ${inspect(destroyErr, { depth: null })}\n`);
+        process.stderr.write(`[LEARN_UPLOAD] Removing ${filePublicId} from Cloudinary failed; queuing trash retry: ${inspect(destroyErr, { depth: null })}\n`);
+        try {
+          await pool.query(`INSERT INTO learn_file_trash (public_id) VALUES ($1) ON CONFLICT DO NOTHING`, [filePublicId]);
+        } catch (trashErr) {
+          process.stderr.write(`[LEARN_UPLOAD] Queuing ${filePublicId} in learn_file_trash failed: ${inspect(trashErr, { depth: null })}\n`);
+        }
       }
     }
     throw err;
@@ -864,7 +885,12 @@ export const uploadDocument = async (
       try {
         await cloudinary.uploader.destroy(filePublicId, LEARN_FILE_DESTROY_OPTIONS);
       } catch (destroyErr) {
-        process.stderr.write(`[LEARN_UPLOAD] Removing ${filePublicId} from Cloudinary after quota abort failed, it is now an orphan: ${inspect(destroyErr, { depth: null })}\n`);
+        process.stderr.write(`[LEARN_UPLOAD] Removing ${filePublicId} from Cloudinary after quota abort failed; queuing trash retry: ${inspect(destroyErr, { depth: null })}\n`);
+        try {
+          await pool.query(`INSERT INTO learn_file_trash (public_id) VALUES ($1) ON CONFLICT DO NOTHING`, [filePublicId]);
+        } catch (trashErr) {
+          process.stderr.write(`[LEARN_UPLOAD] Queuing ${filePublicId} in learn_file_trash failed: ${inspect(trashErr, { depth: null })}\n`);
+        }
       }
     }
     return { outcome: abortOutcome };
@@ -1072,7 +1098,7 @@ export const getDocument = async (
 // Title and shelf for every document; the content (html) of notes only.
 // ===========================================================================
 export type UpdateDocumentResult =
-  | { outcome: "updated"; document: LearnDocumentSummary }
+  | { outcome: "updated"; document: LearnDocumentSummary; classSync: { classId: string; chatRoomId: string } | null }
   | { outcome: "not_found" }
   | { outcome: "shelf_not_found" }
   | { outcome: "not_editable" };
@@ -1091,8 +1117,8 @@ export const updateDocument = async (
 ): Promise<UpdateDocumentResult> => {
   let existing;
   try {
-    existing = await pool.query<{ kind: LearnDocumentKind; class_id: string | null }>(
-      `SELECT d.kind, s.class_id
+    existing = await pool.query<{ kind: LearnDocumentKind; shelf_id: string; class_id: string | null }>(
+      `SELECT d.kind, d.shelf_id, s.class_id
          FROM learn_documents d
          JOIN learn_shelves s ON s.id = d.shelf_id
         WHERE d.id = $1 AND d.owner_id = $2`,
@@ -1109,23 +1135,8 @@ export const updateDocument = async (
   if (input.html !== undefined && existingRow.kind !== "note") {
     return { outcome: "not_editable" };
   }
-  if (input.shelfId !== undefined) {
-    if (existingRow.class_id !== null) {
-      return { outcome: "shelf_not_found" };
-    }
-    let shelf;
-    try {
-      shelf = await pool.query(`SELECT 1 FROM learn_shelves WHERE id = $1 AND owner_id = $2 AND class_id IS NULL`, [
-        input.shelfId,
-        userId,
-      ]);
-    } catch (err) {
-      process.stderr.write(`[LEARN_DOCUMENT_UPDATE] Checking shelf ${input.shelfId} of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
-      throw err;
-    }
-    if (shelf.rowCount === 0) {
-      return { outcome: "shelf_not_found" };
-    }
+  if (input.shelfId !== undefined && existingRow.class_id !== null) {
+    return { outcome: "shelf_not_found" };
   }
 
   let title: string | null = null;
@@ -1168,45 +1179,70 @@ export const updateDocument = async (
     throw err;
   }
   let document: LearnDocumentSummary | null = null;
+  let classSync: { classId: string; chatRoomId: string } | null = null;
+  let shelfMissing = false;
   try {
     await client.query("BEGIN");
-    const updated = await client.query<{ document: LearnDocumentSummary }>(
-      `UPDATE learn_documents d
-          SET title = coalesce($3, d.title),
-              shelf_id = coalesce($4, d.shelf_id),
-              body_html = CASE WHEN $5::text IS NULL THEN d.body_html ELSE $5 END,
-              page_count = CASE WHEN $5::text IS NULL THEN d.page_count ELSE $6 END,
-              cover_style = coalesce($7, d.cover_style),
-              cover_color = coalesce($8, d.cover_color),
-              shelf_order = coalesce($9, d.shelf_order),
-              updated_at = now()
-        WHERE d.id = $1 AND d.owner_id = $2
-        RETURNING ${DOCUMENT_SUMMARY_JSON} AS document`,
-      [documentId, userId, title, shelfId, bodyHtml, pageTexts.length, coverStyle, coverColor, shelfOrder],
-    );
-    const updatedRow = updated.rows[0];
-    if (updatedRow !== undefined) {
-      document = updatedRow.document;
-      if (bodyHtml !== null) {
-        await client.query(`DELETE FROM learn_document_pages WHERE document_id = $1`, [documentId]);
-        if (pageTexts.length > 0) {
-          await client.query(
-            `INSERT INTO learn_document_pages (document_id, page_number, content)
-             SELECT $1, page.number, page.content
-               FROM unnest($2::int[], $3::text[]) AS page(number, content)`,
-            [documentId, pageNumbers, pageTexts],
-          );
+    if (shelfId !== null) {
+      const targetShelf = await client.query<{ id: string }>(
+        `SELECT id FROM learn_shelves WHERE id = $1 AND owner_id = $2 AND class_id IS NULL FOR SHARE`,
+        [shelfId, userId],
+      );
+      if (targetShelf.rowCount === 0) {
+        shelfMissing = true;
+        await client.query("ROLLBACK");
+      } else if (shelfId !== existingRow.shelf_id && shelfOrder === null) {
+        // Assign the next free slot on the destination shelf so moving via MoveDialog never collides on shelf_order = 0.
+        const maxOrderRes = await client.query<{ next_order: number }>(
+          `SELECT coalesce(max(shelf_order) + 1, 0)::int AS next_order FROM learn_documents WHERE shelf_id = $1`,
+          [shelfId],
+        );
+        shelfOrder = maxOrderRes.rows[0]?.next_order ?? 0;
+      }
+    }
+    if (!shelfMissing) {
+      const updated = await client.query<{ document: LearnDocumentSummary }>(
+        `UPDATE learn_documents d
+            SET title = coalesce($3, d.title),
+                shelf_id = coalesce($4, d.shelf_id),
+                body_html = CASE WHEN $5::text IS NULL THEN d.body_html ELSE $5 END,
+                page_count = CASE WHEN $5::text IS NULL THEN d.page_count ELSE $6 END,
+                cover_style = coalesce($7, d.cover_style),
+                cover_color = coalesce($8, d.cover_color),
+                shelf_order = coalesce($9, d.shelf_order),
+                updated_at = now()
+          WHERE d.id = $1 AND d.owner_id = $2
+          RETURNING ${DOCUMENT_SUMMARY_JSON} AS document`,
+        [documentId, userId, title, shelfId, bodyHtml, pageTexts.length, coverStyle, coverColor, shelfOrder],
+      );
+      const updatedRow = updated.rows[0];
+      if (updatedRow !== undefined) {
+        document = updatedRow.document;
+        if (bodyHtml !== null) {
+          await client.query(`DELETE FROM learn_document_pages WHERE document_id = $1`, [documentId]);
+          if (pageTexts.length > 0) {
+            await client.query(
+              `INSERT INTO learn_document_pages (document_id, page_number, content)
+               SELECT $1, page.number, page.content
+                 FROM unnest($2::int[], $3::text[]) AS page(number, content)`,
+              [documentId, pageNumbers, pageTexts],
+            );
+          }
+        }
+        const classRes = await client.query<{ class_id: string; room_id: string }>(
+          `UPDATE learn_classes c
+              SET updated_at = now()
+             FROM learn_shelves s, chat_rooms r
+            WHERE s.id = $1 AND c.id = s.class_id AND r.learn_class_id = c.id
+            RETURNING c.id AS class_id, r.id AS room_id`,
+          [document.shelfId],
+        );
+        if (classRes.rows[0] !== undefined) {
+          classSync = { classId: classRes.rows[0].class_id, chatRoomId: classRes.rows[0].room_id };
         }
       }
-      await client.query(
-        `UPDATE learn_classes c
-            SET updated_at = now()
-           FROM learn_shelves s
-          WHERE s.id = $1 AND c.id = s.class_id`,
-        [document.shelfId],
-      );
+      await client.query("COMMIT");
     }
-    await client.query("COMMIT");
   } catch (err) {
     process.stderr.write(`[LEARN_DOCUMENT_UPDATE] Updating document ${documentId} of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
     try {
@@ -1218,11 +1254,14 @@ export const updateDocument = async (
     throw err;
   }
   client.release();
+  if (shelfMissing) {
+    return { outcome: "shelf_not_found" };
+  }
   if (document === null) {
     // Deleted between the two steps.
     return { outcome: "not_found" };
   }
-  return { outcome: "updated", document: document };
+  return { outcome: "updated", document: document, classSync: classSync };
 };
 
 // ===========================================================================
@@ -1231,7 +1270,7 @@ export const updateDocument = async (
 export const deleteDocument = async (
   userId: string,
   documentId: string,
-): Promise<{ outcome: "deleted" } | { outcome: "not_found" }> => {
+): Promise<{ outcome: "deleted"; classSync: { classId: string; chatRoomId: string } | null } | { outcome: "not_found" }> => {
   let deleted;
   try {
     deleted = await pool.query<{ shelf_id: string }>(
@@ -1246,18 +1285,23 @@ export const deleteDocument = async (
   if (deletedRow === undefined) {
     return { outcome: "not_found" };
   }
+  let classSync: { classId: string; chatRoomId: string } | null = null;
   try {
-    await pool.query(
+    const classRes = await pool.query<{ class_id: string; room_id: string }>(
       `UPDATE learn_classes c
           SET updated_at = now()
-         FROM learn_shelves s
-        WHERE s.id = $1 AND c.id = s.class_id`,
+         FROM learn_shelves s, chat_rooms r
+        WHERE s.id = $1 AND c.id = s.class_id AND r.learn_class_id = c.id
+        RETURNING c.id AS class_id, r.id AS room_id`,
       [deletedRow.shelf_id],
     );
+    if (classRes.rows[0] !== undefined) {
+      classSync = { classId: classRes.rows[0].class_id, chatRoomId: classRes.rows[0].room_id };
+    }
   } catch (err) {
     process.stderr.write(`[LEARN_DOCUMENT_DELETE] Bumping class updated_at for shelf ${deletedRow.shelf_id} failed: ${inspect(err, { depth: null })}\n`);
   }
-  return { outcome: "deleted" };
+  return { outcome: "deleted", classSync: classSync };
 };
 
 // ===========================================================================
@@ -1298,8 +1342,10 @@ export const setDocumentSharing = async (
 // Records a link copy/share for an actively shared document and returns the count.
 // ===========================================================================
 export const recordDocumentShare = async (
+  userId: string,
   documentId: string,
   countIt: boolean,
+  shareToken: string | null = null,
 ): Promise<{ outcome: "done"; sharesCount: number } | { outcome: "not_found" }> => {
   if (!countIt) {
     let current;
@@ -1311,8 +1357,10 @@ export const recordDocumentShare = async (
            JOIN users u ON u.id = d.owner_id
           WHERE d.id = $1 AND s.class_id IS NULL
             AND (d.share_token IS NOT NULL OR s.share_token IS NOT NULL)
-            AND u.delete_after IS NULL`,
-        [documentId],
+            AND (d.owner_id = $2 OR ($3::text IS NOT NULL AND (d.share_token = $3 OR s.share_token = $3)))
+            AND u.delete_after IS NULL
+            AND (u.status = 'active' OR (u.banned_until IS NOT NULL AND u.banned_until <= now()))`,
+        [documentId, userId, shareToken],
       );
     } catch (err) {
       process.stderr.write(`[LEARN_DOCUMENT_SHARE_COUNT] Reading share count for document ${documentId} failed: ${inspect(err, { depth: null })}\n`);
@@ -1334,9 +1382,11 @@ export const recordDocumentShare = async (
         WHERE d.id = $1 AND s.id = d.shelf_id AND u.id = d.owner_id
           AND s.class_id IS NULL
           AND (d.share_token IS NOT NULL OR s.share_token IS NOT NULL)
+          AND (d.owner_id = $2 OR ($3::text IS NOT NULL AND (d.share_token = $3 OR s.share_token = $3)))
           AND u.delete_after IS NULL
+          AND (u.status = 'active' OR (u.banned_until IS NOT NULL AND u.banned_until <= now()))
         RETURNING d.shares_count`,
-      [documentId],
+      [documentId, userId, shareToken],
     );
   } catch (err) {
     process.stderr.write(`[LEARN_DOCUMENT_SHARE_COUNT] Incrementing share count for document ${documentId} failed: ${inspect(err, { depth: null })}\n`);
@@ -1355,7 +1405,7 @@ export const recordDocumentShare = async (
 // their formatting, PDFs and text files become paragraphs (a PDF's pages are headed).
 // ===========================================================================
 export type EditableCopyResult =
-  | { outcome: "created"; document: LearnDocumentSummary }
+  | { outcome: "created"; document: LearnDocumentSummary; classSync: { classId: string; chatRoomId: string } | null }
   | { outcome: "not_found" }
   | { outcome: "too_many_documents" }
   | { outcome: "no_text" }
@@ -1409,6 +1459,10 @@ export const createEditableCopy = async (userId: string, documentId: string): Pr
       html = `${html}<p>${escaped.replace(/\n/g, "<br>")}</p>`;
     }
   } else if (sourceRow.kind === "pdf") {
+    const hasAnyText = pages.rows.some((page) => page.content.trim() !== "");
+    if (!hasAnyText) {
+      return { outcome: "no_text" };
+    }
     // Emit a dedicated page-marker divider for every PDF page (including blank / image-only
     // pages) so page numbers stay 1-to-1 with the original PDF and survive future edits.
     for (const page of pages.rows) {
@@ -1467,6 +1521,7 @@ export const createEditableCopy = async (userId: string, documentId: string): Pr
     throw err;
   }
   let document: LearnDocumentSummary | null = null;
+  let copyClassSync: { classId: string; chatRoomId: string } | null = null;
   let abortOutcome: "not_found" | "too_many_documents" | null = null;
   try {
     await client.query("BEGIN");
@@ -1504,13 +1559,17 @@ export const createEditableCopy = async (userId: string, documentId: string): Pr
           [document.id, pageNumbers, pageTexts],
         );
       }
-      await client.query(
+      const classRes = await client.query<{ class_id: string; room_id: string }>(
         `UPDATE learn_classes c
             SET updated_at = now()
-           FROM learn_shelves s
-          WHERE s.id = $1 AND c.id = s.class_id`,
+           FROM learn_shelves s, chat_rooms r
+          WHERE s.id = $1 AND c.id = s.class_id AND r.learn_class_id = c.id
+          RETURNING c.id AS class_id, r.id AS room_id`,
         [sourceRow.shelf_id],
       );
+      if (classRes.rows[0] !== undefined) {
+        copyClassSync = { classId: classRes.rows[0].class_id, chatRoomId: classRes.rows[0].room_id };
+      }
       await client.query("COMMIT");
     }
   } catch (err) {
@@ -1530,7 +1589,7 @@ export const createEditableCopy = async (userId: string, documentId: string): Pr
   if (document === null) {
     throw new Error("Editable copy insert succeeded with no row");
   }
-  return { outcome: "created", document: document };
+  return { outcome: "created", document: document, classSync: copyClassSync };
 };
 
 // ===========================================================================

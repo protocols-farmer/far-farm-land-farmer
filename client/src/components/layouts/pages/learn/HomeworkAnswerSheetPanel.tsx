@@ -30,12 +30,14 @@ import {
 } from "@/lib/features/learn/learnHomeworkQueries";
 import {
   formatBytes,
+  formatPoints,
   LEARN_AI_PROVIDER_LABELS,
   LEARN_HOMEWORK_CRITERIA_MAX_LENGTH,
   LEARN_HOMEWORK_DOC_ACCEPT,
   LEARN_HOMEWORK_GRADING_NOTES_MAX_LENGTH,
   LEARN_HOMEWORK_KIND_LABELS,
   LEARN_HOMEWORK_MODEL_ANSWER_MAX_LENGTH,
+  validateLearnHomeworkFile,
   type LearnAiProvider,
   type LearnHomeworkDetail,
 } from "@/lib/features/learn/learnTypes";
@@ -129,6 +131,8 @@ export default function HomeworkAnswerSheetPanel({
 
   const [selectedAi, setSelectedAi] = useState<SelectedAiModel>(null);
   const [suggestConfirmOpen, setSuggestConfirmOpen] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [deletingRefFile, setDeletingRefFile] = useState<{ id: string; fileName: string } | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [refFileError, setRefFileError] = useState<string | null>(null);
@@ -208,6 +212,11 @@ export default function HomeworkAnswerSheetPanel({
 
   const handleUploadRef = async (file: File) => {
     setRefFileError(null);
+    const problem = validateLearnHomeworkFile(file, { allowImages: false });
+    if (problem) {
+      setRefFileError(problem);
+      return;
+    }
     try {
       await uploadRef.mutateAsync({ classId, homeworkId: homework.id, file });
       toast.success("Marking scheme file uploaded.");
@@ -220,10 +229,25 @@ export default function HomeworkAnswerSheetPanel({
     setRefFileError(null);
     try {
       await deleteRef.mutateAsync({ classId, homeworkId: homework.id, fileId });
+      setDeletingRefFile(null);
       toast.success("Marking scheme file removed.");
     } catch (err) {
+      setDeletingRefFile(null);
       setRefFileError(getErrorMessage(err, "We couldn't remove that file."));
     }
+  };
+
+  const handleClearAllWritten = () => {
+    setGradingNotes("");
+    setRubricsByQ(() => {
+      const cleared: Record<string, { modelAnswer: string; gradingCriteria: string }> = {};
+      for (const q of homework.questions) {
+        cleared[q.id] = { modelAnswer: "", gradingCriteria: "" };
+      }
+      return cleared;
+    });
+    setClearConfirmOpen(false);
+    toast.success("Cleared written rubric fields. Click Save marking scheme to keep changes.");
   };
 
   return (
@@ -259,7 +283,6 @@ export default function HomeworkAnswerSheetPanel({
         </Button>
       </Card>
 
-      <LearnInlineError message={aiError} onDismiss={() => setAiError(null)} />
       <LearnInlineError message={sheetError} onDismiss={() => setSheetError(null)} />
 
       {/* 1. Primary (quickest): Marking scheme file upload */}
@@ -270,8 +293,8 @@ export default function HomeworkAnswerSheetPanel({
               Marking scheme file ({homework.referenceFiles.length}/{MAX_REF_FILES})
             </p>
             <p className="text-xs text-muted-foreground">
-              Quickest option: upload your official answer key or reference solution (PDF, DOCX, TXT, MD, or code files
-              up to 2 MB). Private, never shown to students.
+              Quickest option: upload your official answer key or reference solution (PDF or DOCX up to 25 MB; TXT, MD,
+              or code up to 2 MB). Private, never shown to students.
             </p>
           </div>
           {homework.referenceFiles.length < MAX_REF_FILES && (
@@ -342,7 +365,7 @@ export default function HomeworkAnswerSheetPanel({
                     className="h-7 w-7 text-destructive hover:text-destructive"
                     aria-label={`Remove ${f.fileName}`}
                     disabled={deleteRef.isPending}
-                    onClick={() => void handleDeleteRef(f.id)}
+                    onClick={() => setDeletingRefFile({ id: f.id, fileName: f.fileName })}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
@@ -381,8 +404,22 @@ export default function HomeworkAnswerSheetPanel({
               {suggestSheet.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
               AI draft rubric
             </Button>
+            {hasWrittenScheme && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setClearConfirmOpen(true)}
+                disabled={suggestSheet.isPending || saveSheet.isPending}
+                className="h-8 font-bold text-destructive hover:text-destructive"
+              >
+                Clear all fields
+              </Button>
+            )}
           </div>
         </div>
+
+        <LearnInlineError message={aiError} onDismiss={() => setAiError(null)} />
 
         <div className="flex items-start justify-between gap-4 border-b pb-4">
           <div className="space-y-0.5">
@@ -427,7 +464,7 @@ export default function HomeworkAnswerSheetPanel({
                     {LEARN_HOMEWORK_KIND_LABELS[q.kind]}
                   </span>
                 </div>
-                <span className="text-xs font-bold text-muted-foreground">{q.points} pts</span>
+                <span className="text-xs font-bold tabular-nums text-muted-foreground">{formatPoints(q.points)} pts</span>
               </div>
 
               <HomeworkMarkdown content={q.prompt} className="text-sm font-medium" />
@@ -504,6 +541,34 @@ export default function HomeworkAnswerSheetPanel({
         confirmLabel="Draft with AI"
         pending={suggestSheet.isPending}
         onConfirm={() => void handleSuggest()}
+      />
+
+      <ConfirmDeleteDialog
+        open={clearConfirmOpen}
+        onOpenChange={setClearConfirmOpen}
+        title="Clear all written rubric fields?"
+        description="This will empty your overall grading notes, every model answer, and all grading criteria in this form. Your uploaded marking scheme files won't be touched, and nothing is saved until you click Save marking scheme."
+        confirmLabel="Clear all fields"
+        pending={false}
+        onConfirm={handleClearAllWritten}
+      />
+
+      <ConfirmDeleteDialog
+        open={deletingRefFile !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeletingRefFile(null);
+        }}
+        title="Remove marking scheme file?"
+        description={
+          deletingRefFile
+            ? `"${deletingRefFile.fileName}" will be permanently removed from this homework.`
+            : ""
+        }
+        confirmLabel="Remove file"
+        pending={deleteRef.isPending}
+        onConfirm={() => {
+          if (deletingRefFile) void handleDeleteRef(deletingRefFile.id);
+        }}
       />
     </div>
   );

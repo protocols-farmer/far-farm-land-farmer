@@ -21,6 +21,7 @@ export type OpenAiProblem = {
     | "AI_MODEL_UNAVAILABLE"
     | "AI_LIMIT_REACHED"
     | "AI_BUSY"
+    | "AI_TIMEOUT"
     | "AI_UNREACHABLE"
     | "AI_FAILED";
   message: string;
@@ -99,12 +100,15 @@ export type OpenAiSttResult = {
   model: string;
 };
 
-const OPENAI_KEY_CHECK_TIMEOUT_MS = 25000;
+const OPENAI_KEY_CHECK_TIMEOUT_MS = 45000;
 
-export const explainOpenAiError = (err: unknown): OpenAiProblem => {
+export const explainOpenAiError = (err: unknown, timeoutMs?: number): OpenAiProblem => {
   let detailSuffix = "";
   if (err instanceof OpenAI.APIError) {
-    const providerMessage = typeof err.message === "string" ? err.message.trim() : "";
+    let providerMessage = typeof err.message === "string" ? err.message.trim() : "";
+    if (typeof err.status === "number" && providerMessage.startsWith(`${err.status} `)) {
+      providerMessage = providerMessage.slice(`${err.status} `.length).trim();
+    }
     const codePart = typeof err.code === "string" && err.code.trim() !== "" ? err.code.trim() : "";
     const statusPart = typeof err.status === "number" ? `HTTP ${err.status}` : "API error";
     const statusLabel = codePart !== "" ? `${statusPart} ${codePart}` : statusPart;
@@ -160,7 +164,30 @@ export const explainOpenAiError = (err: unknown): OpenAiProblem => {
       message: `OpenAI is busy right now. Try again in a moment.${detailSuffix}`,
     };
   }
-  if (err instanceof OpenAI.APIConnectionError || err instanceof OpenAI.APIConnectionTimeoutError) {
+  if (
+    err instanceof OpenAI.APIConnectionTimeoutError ||
+    err instanceof OpenAI.APIUserAbortError ||
+    ((err instanceof DOMException || err instanceof Error) &&
+      (err.name === "TimeoutError" || err.name === "AbortError"))
+  ) {
+    let waitedLabel = "";
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      if (timeoutMs >= 60_000 && timeoutMs % 60_000 === 0) {
+        const mins = timeoutMs / 60_000;
+        waitedLabel = ` (waited ${mins} ${mins === 1 ? "minute" : "minutes"})`;
+      } else {
+        const secs = Math.max(1, Math.round(timeoutMs / 1000));
+        waitedLabel = ` (waited ${secs} ${secs === 1 ? "second" : "seconds"})`;
+      }
+    }
+    const rawDetail = err.message.trim().replace(/\s+/g, " ").slice(0, 200);
+    const detail = rawDetail !== "" ? ` (${err.name}: ${rawDetail})` : ` (${err.name})`;
+    return {
+      code: "AI_TIMEOUT",
+      message: `OpenAI took too long to respond${waitedLabel}. Try again in a moment, or pick a faster model.${detail}`,
+    };
+  }
+  if (err instanceof OpenAI.APIConnectionError) {
     const detail = err.message.trim() !== "" ? ` (${err.message.trim().replace(/\s+/g, " ").slice(0, 200)})` : "";
     return { code: "AI_UNREACHABLE", message: `We couldn't reach OpenAI. Try again in a moment.${detail}` };
   }
@@ -194,7 +221,7 @@ export const checkOpenAiKey = async (
   } catch (err) {
     const detail = inspect(err, { depth: null }).replaceAll(apiKey, "[REDACTED]");
     process.stderr.write(`[LEARN_OPENAI] Checking an OpenAI key failed: ${detail}\n`);
-    return { ok: false, problem: explainOpenAiError(err) };
+    return { ok: false, problem: explainOpenAiError(err, OPENAI_KEY_CHECK_TIMEOUT_MS) };
   }
 
   rawModels.sort((a, b) => b.created - a.created || a.id.localeCompare(b.id));
@@ -327,6 +354,10 @@ export const streamOpenAiAnswer = async (input: OpenAiAnswerInput): Promise<Open
     throw err;
   }
 
+  if (finalResponse.status === "failed") {
+    const errMsg = finalResponse.error?.message ?? "OpenAI failed to generate a response.";
+    throw new Error(errMsg);
+  }
   let ending: OpenAiAnswerResult["ending"] = "complete";
   if (finalResponse.status === "incomplete" && finalResponse.incomplete_details?.reason === "max_output_tokens") {
     ending = "cut_short";
@@ -386,6 +417,10 @@ export const generateOpenAiJson = async (input: OpenAiJsonInput): Promise<OpenAi
     throw err;
   }
 
+  if (response.status === "failed") {
+    const errMsg = response.error?.message ?? "OpenAI failed to generate a response.";
+    throw new Error(errMsg);
+  }
   const text = typeof response.output_text === "string" ? response.output_text : "";
   let ending: OpenAiJsonResult["ending"] = "complete";
   if (response.status === "incomplete" && response.incomplete_details?.reason === "max_output_tokens") {
@@ -429,10 +464,8 @@ export const synthesizeOpenAiSpeech = async (input: OpenAiTtsInput): Promise<Ope
       { signal: input.signal },
     );
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_OPENAI_TTS] Synthesizing speech with ${input.model} failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_OPENAI_TTS] Synthesizing speech with ${input.model} failed: ${detail}\n`);
     throw err;
   }
 
@@ -440,10 +473,8 @@ export const synthesizeOpenAiSpeech = async (input: OpenAiTtsInput): Promise<Ope
   try {
     wavBuffer = Buffer.from(await response.arrayBuffer());
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_OPENAI_TTS] Reading WAV response from ${input.model} failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_OPENAI_TTS] Reading WAV response from ${input.model} failed: ${detail}\n`);
     throw err;
   }
 
@@ -456,15 +487,27 @@ export const synthesizeOpenAiSpeech = async (input: OpenAiTtsInput): Promise<Ope
 export const transcribeOpenAiAudio = async (input: OpenAiSttInput): Promise<OpenAiSttResult> => {
   const client = new OpenAI({ apiKey: input.apiKey });
   let ext = "webm";
-  if (input.mimeType === "audio/wav") ext = "wav";
-  else if (input.mimeType === "audio/mpeg") ext = "mp3";
-  else if (input.mimeType === "audio/ogg") ext = "ogg";
-  else if (input.mimeType === "audio/mp4") ext = "m4a";
-  else if (input.mimeType === "audio/flac") ext = "flac";
+  let normalizedMime = input.mimeType;
+  if (input.mimeType === "audio/wav" || input.mimeType === "audio/wave" || input.mimeType === "audio/x-wav") {
+    ext = "wav";
+    normalizedMime = "audio/wav";
+  } else if (input.mimeType === "audio/mpeg" || input.mimeType === "audio/mp3") {
+    ext = "mp3";
+    normalizedMime = "audio/mpeg";
+  } else if (input.mimeType === "audio/aac") {
+    ext = "aac";
+    normalizedMime = "audio/aac";
+  } else if (input.mimeType === "audio/ogg") {
+    ext = "ogg";
+  } else if (input.mimeType === "audio/mp4") {
+    ext = "m4a";
+  } else if (input.mimeType === "audio/flac") {
+    ext = "flac";
+  }
 
   let file;
   try {
-    file = await toFile(input.buffer, `recording.${ext}`, { type: input.mimeType });
+    file = await toFile(input.buffer, `recording.${ext}`, { type: normalizedMime });
   } catch (err) {
     process.stderr.write(`[LEARN_OPENAI_STT] Wrapping audio buffer failed: ${inspect(err, { depth: null })}\n`);
     throw err;
@@ -487,10 +530,8 @@ export const transcribeOpenAiAudio = async (input: OpenAiSttInput): Promise<Open
       { signal: input.signal },
     );
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_OPENAI_STT] Transcribing audio with ${input.model} failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_OPENAI_STT] Transcribing audio with ${input.model} failed: ${detail}\n`);
     throw err;
   }
 

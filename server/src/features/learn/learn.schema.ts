@@ -622,6 +622,7 @@ const nullableTimeLimitSchema = z
 
 export const homeworkQuestionInputSchema = z
   .strictObject({
+    id: learnIdSchema.optional(),
     kind: z.enum(LEARN_HOMEWORK_QUESTION_KINDS, { error: "Pick a valid question type." }),
     prompt: z
       .string({ error: "Please write the question." })
@@ -638,10 +639,12 @@ export const homeworkQuestionInputSchema = z
           }),
       ),
     points: z
-      .number({ error: "Points must be a whole number." })
-      .int({ error: "Points must be a whole number." })
-      .min(1, { error: "Points must be at least 1." })
+      .number({ error: "Points must be a number." })
+      .min(0.01, { error: "Points must be at least 0.01." })
       .max(LEARN_HOMEWORK_POINTS_MAX, { error: `Points can be at most ${LEARN_HOMEWORK_POINTS_MAX}.` })
+      .refine((v) => Number.isFinite(v) && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, {
+        error: "Points can have at most 2 decimal places (e.g. 0.5, 0.25, 3.5).",
+      })
       .default(1),
     options: z
       .array(
@@ -818,10 +821,12 @@ export const saveHomeworkAnswerSchema = z
 const questionGradeItemSchema = z.strictObject({
   questionId: z.uuid({ error: "That question doesn't exist." }),
   pointsAwarded: z
-    .number({ error: "Points must be a whole number." })
-    .int({ error: "Points must be a whole number." })
+    .number({ error: "Points must be a number." })
     .min(0, { error: "Points can't be negative." })
-    .max(LEARN_HOMEWORK_POINTS_MAX, { error: `Points can be at most ${LEARN_HOMEWORK_POINTS_MAX}.` }),
+    .max(LEARN_HOMEWORK_POINTS_MAX, { error: `Points can be at most ${LEARN_HOMEWORK_POINTS_MAX}.` })
+    .refine((v) => Number.isFinite(v) && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, {
+      error: "Points can have at most 2 decimal places (e.g. 0.5, 0.25, 3.5).",
+    }),
   feedback: z
     .string()
     .trim()
@@ -862,12 +867,12 @@ export const appealHomeworkSchema = z.strictObject({
 
 // POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/release
 export const releaseHomeworkGradeSchema = z.strictObject({
-  canAppeal: z.boolean().default(true),
+  canAppeal: z.boolean().default(false),
 });
 
 // POST /learn/classes/:classId/homeworks/release-all (and per-homework)
 export const releaseAllHomeworkGradesSchema = z.strictObject({
-  canAppeal: z.boolean().default(true),
+  canAppeal: z.boolean().default(false),
 });
 
 // PATCH /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/appeal-access
@@ -900,6 +905,18 @@ export const classHistoryQuerySchema = z.strictObject({
   cursor: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\|[0-9a-f-]{36}$/, { error: "That page link isn't valid." })
+    .refine(
+      (value) => {
+        const [iso, uuid] = value.split("|");
+        return (
+          iso !== undefined &&
+          uuid !== undefined &&
+          !Number.isNaN(Date.parse(iso)) &&
+          learnIdSchema.safeParse(uuid).success
+        );
+      },
+      { error: "That page link isn't valid." },
+    )
     .optional(),
   limit: z.coerce
     .number()
@@ -962,6 +979,20 @@ export const aiGradeSubmissionSchema = z.strictObject({
 export const aiGradeAllSchema = z.strictObject({
   ...optionalAiChoiceFields,
   onlyWithoutDraft: z.boolean().default(true),
+});
+
+// POST /learn/classes/:classId/homeworks/:homeworkId/ai/extract-questions (multipart fields)
+export const aiExtractHomeworkQuestionsSchema = z.strictObject({
+  provider: z
+    .string()
+    .transform((value) => (value.trim() === "" ? undefined : value.trim()))
+    .pipe(z.enum(LEARN_AI_PROVIDERS, { error: "Pick Gemini, Claude, or OpenAI." }).optional())
+    .optional(),
+  model: z
+    .string()
+    .transform((value) => (value.trim() === "" ? undefined : value.trim()))
+    .pipe(aiModelIdSchema.optional())
+    .optional(),
 });
 
 // ===========================================================================

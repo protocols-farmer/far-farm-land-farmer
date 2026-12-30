@@ -5,7 +5,7 @@
 // & graded breakdown, and one-per-submission grade appeal form.
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { format } from "date-fns";
 import toast from "react-hot-toast";
 import {
@@ -22,6 +22,7 @@ import {
   Send,
   Timer,
   Trash2,
+  XCircle,
 } from "lucide-react";
 
 import { getErrorMessage, isApiError } from "@/lib/api/client";
@@ -38,12 +39,14 @@ import {
 import {
   formatBytes,
   formatLateDuration,
+  formatPoints,
   LEARN_HOMEWORK_ANSWER_ACCEPT,
   LEARN_HOMEWORK_ANSWER_FILES_MAX,
   LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH,
   LEARN_HOMEWORK_APPEAL_MAX_LENGTH,
   LEARN_HOMEWORK_KIND_LABELS,
   LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS,
+  validateLearnHomeworkFile,
   type LearnHomeworkDetail,
 } from "@/lib/features/learn/learnTypes";
 import { homeworkAppealFormSchema } from "@/lib/features/learn/learnSchema";
@@ -76,20 +79,24 @@ const formatCountdown = (ms: number): string => {
 
 function CountdownBadge({ expiresAt, onExpire }: { expiresAt: string; onExpire: () => void }) {
   const [remainingMs, setRemainingMs] = useState(() => new Date(expiresAt).getTime() - Date.now());
+  const onExpireRef = useRef(onExpire);
+  const expiredForRef = useRef<string | null>(null);
+  useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
 
   useEffect(() => {
     const target = new Date(expiresAt).getTime();
-    let expiredFired = false;
     const id = window.setInterval(() => {
       const left = target - Date.now();
       setRemainingMs(left);
-      if (left <= 0 && !expiredFired) {
-        expiredFired = true;
-        onExpire();
+      if (left <= 0 && expiredForRef.current !== expiresAt) {
+        expiredForRef.current = expiresAt;
+        onExpireRef.current();
       }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [expiresAt, onExpire]);
+  }, [expiresAt]);
 
   const urgent = remainingMs <= 5 * 60 * 1000;
   return (
@@ -149,8 +156,19 @@ export default function HomeworkTakeView({
     });
   };
 
-  const [nowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
   const answersByQuestion = new Map(sub?.answers.map((a) => [a.questionId, a]) ?? []);
+  const unansweredQuestions = homework.questions.filter((q) => {
+    const ans = answersByQuestion.get(q.id);
+    if (q.kind === "mcq") return (ans?.selectedOptionIndices?.length ?? 0) === 0;
+    if (q.kind === "file") return (ans?.files.length ?? 0) === 0;
+    return (textDrafts[q.id] ?? ans?.answerText ?? "").trim() === "";
+  });
+  const answeredCount = homework.questions.length - unansweredQuestions.length;
   const hardClose = homework.closesAt ?? homework.dueAt;
   const isClosedNow = hardClose !== null && new Date(hardClose).getTime() <= nowMs;
   const isPastDue = homework.dueAt !== null && new Date(homework.dueAt).getTime() <= nowMs;
@@ -190,9 +208,9 @@ export default function HomeworkTakeView({
     }
   };
 
-  const handleSaveText = async (questionId: string, text: string) => {
+  const handleSaveText = async (questionId: string, text: string): Promise<boolean> => {
     const existing = answersByQuestion.get(questionId)?.answerText ?? "";
-    if (text === existing) return;
+    if (text === existing) return true;
     clearQuestionError(questionId);
     setSavingQuestionId(questionId);
     try {
@@ -202,6 +220,7 @@ export default function HomeworkTakeView({
         questionId,
         answerText: text,
       });
+      return true;
     } catch (err) {
       if (isApiError(err) && err.code === "HOMEWORK_AUTO_SUBMITTED") {
         setActionError("Time ran out. Your saved answers were submitted automatically.");
@@ -212,6 +231,7 @@ export default function HomeworkTakeView({
           [questionId]: getErrorMessage(err, "We couldn't save that answer."),
         }));
       }
+      return false;
     } finally {
       setSavingQuestionId(null);
     }
@@ -238,6 +258,14 @@ export default function HomeworkTakeView({
         [questionId]: `You selected ${files.length} files, but only ${remainingSlots} ${remainingSlots === 1 ? "slot is" : "slots are"} left (max ${maxFiles} ${maxFiles === 1 ? "file" : "files"}).`,
       }));
       return;
+    }
+
+    for (const file of files) {
+      const problem = validateLearnHomeworkFile(file, { allowImages: true });
+      if (problem) {
+        setQuestionErrors((prev) => ({ ...prev, [questionId]: problem }));
+        return;
+      }
     }
 
     setSavingQuestionId(questionId);
@@ -288,12 +316,17 @@ export default function HomeworkTakeView({
 
   const handleSubmit = async () => {
     setActionError(null);
-    // Flush any unsaved text inputs first.
+    // Flush any unsaved text inputs first; abort submission if any fails so work is never lost.
     for (const q of homework.questions) {
       if (q.kind === "short" || q.kind === "long") {
         const draft = textDrafts[q.id];
         if (draft !== undefined) {
-          await handleSaveText(q.id, draft);
+          const ok = await handleSaveText(q.id, draft);
+          if (!ok) {
+            setSubmitConfirmOpen(false);
+            setActionError("One or more written answers couldn't be saved. Fix the highlighted question and try submitting again.");
+            return;
+          }
         }
       }
     }
@@ -359,7 +392,7 @@ export default function HomeworkTakeView({
 
         <div className="flex flex-wrap gap-4 border-y py-3 text-xs text-muted-foreground">
           <span>
-            {homework.questionCount} {homework.questionCount === 1 ? "question" : "questions"} · {homework.maxScore} pts
+            {homework.questionCount} {homework.questionCount === 1 ? "question" : "questions"} · {formatPoints(homework.maxScore)} pts
           </span>
           {homework.dueAt && (
             <span className="inline-flex items-center gap-1">
@@ -425,7 +458,7 @@ export default function HomeworkTakeView({
               showGrade
                 ? "bg-primary/15 px-2.5 py-1 text-primary"
                 : sub.appealRegradePending
-                  ? "bg-amber-500/15 px-2.5 py-1 text-amber-600 dark:text-amber-400"
+                  ? "bg-[var(--grade-missed-bg)] px-2.5 py-1 text-[var(--grade-missed)]"
                   : "bg-muted px-2.5 py-1 text-foreground"
             }
           >
@@ -437,7 +470,7 @@ export default function HomeworkTakeView({
           </span>
           {showGrade && sub.totalScore !== null && (
             <span className="bg-primary px-2.5 py-1 tabular-nums text-primary-foreground">
-              Score: {sub.totalScore} / {sub.maxScore}
+              Score: {formatPoints(sub.totalScore)} / {formatPoints(sub.maxScore)}
             </span>
           )}
           {sub.status === "released" && !sub.canAppeal && (
@@ -545,13 +578,13 @@ export default function HomeworkTakeView({
       {showGrade && sub.overallFeedback && (
         <Card className="space-y-1 border border-primary/30 bg-primary/5 p-4">
           <p className="text-xs font-bold text-primary">Teacher feedback</p>
-          <p className="whitespace-pre-wrap text-sm">{sub.overallFeedback}</p>
+          <HomeworkMarkdown content={sub.overallFeedback} className="text-sm" />
         </Card>
       )}
 
       {sub.appealRegradePending && (
-        <Card className="space-y-1 border border-amber-500/40 bg-amber-500/5 p-4">
-          <p className="text-xs font-bold text-amber-600 dark:text-amber-400">Appeal approved: re-grading in progress</p>
+        <Card className="space-y-1 border border-[var(--grade-missed-border)] bg-[var(--grade-missed-bg)] p-4">
+          <p className="text-xs font-bold text-[var(--grade-missed)]">Appeal approved: re-grading in progress</p>
           <p className="text-sm text-muted-foreground">
             Your teacher approved your appeal and sent your submission back for re-grading. Your updated score will
             appear in Graded once released.
@@ -571,7 +604,7 @@ export default function HomeworkTakeView({
                     className={cn(
                       "px-2 py-0.5 text-[11px] font-bold",
                       ap.decision === "pending"
-                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                        ? "bg-[var(--grade-missed-bg)] text-[var(--grade-missed)]"
                         : ap.decision === "approved"
                           ? "bg-primary/15 text-primary"
                           : "bg-destructive/15 text-destructive",
@@ -581,7 +614,7 @@ export default function HomeworkTakeView({
                       ? "Under review"
                       : ap.decision === "approved"
                         ? ap.newScore !== null
-                          ? `Approved (${ap.previousScore ?? 0} → ${ap.newScore}/${ap.maxScore})`
+                          ? `Approved (${formatPoints(ap.previousScore ?? 0)} → ${formatPoints(ap.newScore)}/${formatPoints(ap.maxScore)})`
                           : "Approved · Re-grading"
                         : "Not approved"}
                   </span>
@@ -608,7 +641,7 @@ export default function HomeworkTakeView({
           const savingThis = savingQuestionId === q.id;
 
           return (
-            <Card key={q.id} className="space-y-3 border bg-card p-5">
+            <Card key={q.id} id={`hw-question-${q.id}`} className="scroll-mt-20 space-y-3 border bg-card p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="bg-primary/15 px-2 py-0.5 text-xs font-bold text-primary">Q{q.position}</span>
@@ -622,10 +655,10 @@ export default function HomeworkTakeView({
                   {savingThis && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
                   {showGrade && ans?.pointsAwarded !== null && ans?.pointsAwarded !== undefined ? (
                     <span className="text-primary">
-                      {ans.pointsAwarded} / {q.points} pts
+                      {formatPoints(ans.pointsAwarded)} / {formatPoints(q.points)} pts
                     </span>
                   ) : (
-                    <span className="text-muted-foreground">{q.points} pts</span>
+                    <span className="text-muted-foreground">{formatPoints(q.points)} pts</span>
                   )}
                 </div>
               </div>
@@ -638,14 +671,21 @@ export default function HomeworkTakeView({
                   {q.options.map((opt, idx) => {
                     const isSelected = selected.includes(idx);
                     const isCorrect = q.correctOptionIndices?.includes(idx) ?? false;
+                    const pickedRight = showGrade && isSelected && isCorrect;
+                    const pickedWrong = showGrade && isSelected && !isCorrect;
+                    const missedCorrect = showGrade && !isSelected && isCorrect;
+                    const irrelevant = showGrade && !isSelected && !isCorrect;
                     return (
                       <label
                         key={idx}
                         className={cn(
                           "flex cursor-pointer items-center gap-3 border p-3 text-sm transition-colors",
-                          isSelected ? "border-primary bg-primary/5" : "hover:bg-muted/40",
+                          !showGrade && (isSelected ? "border-primary bg-primary/5" : "hover:bg-muted/40"),
                           !isTaking && "cursor-default",
-                          showGrade && isCorrect && "border-primary bg-primary/10",
+                          pickedRight && "border-grade-correct/70 bg-grade-correct/10",
+                          pickedWrong && "border-grade-incorrect/70 bg-grade-incorrect/10",
+                          missedCorrect && "border-dashed border-grade-missed/80 bg-grade-missed/10",
+                          irrelevant && "opacity-60",
                         )}
                       >
                         <input
@@ -665,9 +705,19 @@ export default function HomeworkTakeView({
                           className="h-4 w-4 accent-primary"
                         />
                         <HomeworkMarkdown content={opt} inline className="flex-1" />
-                        {showGrade && isCorrect && (
-                          <span className="inline-flex items-center gap-1 text-xs font-bold text-primary">
+                        {pickedRight && (
+                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-bold text-grade-correct">
                             <CheckCircle2 className="h-3.5 w-3.5" /> Correct
+                          </span>
+                        )}
+                        {pickedWrong && (
+                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-bold text-grade-incorrect">
+                            <XCircle className="h-3.5 w-3.5" /> Incorrect
+                          </span>
+                        )}
+                        {missedCorrect && (
+                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-bold text-grade-missed">
+                            Missed · Correct
                           </span>
                         )}
                       </label>
@@ -841,7 +891,7 @@ export default function HomeworkTakeView({
               {showGrade && ans?.feedback && (
                 <div className="border-l-2 border-primary/50 pl-3 text-xs text-muted-foreground">
                   <span className="font-bold text-foreground">Feedback: </span>
-                  {ans.feedback}
+                  <HomeworkMarkdown content={ans.feedback} inline />
                 </div>
               )}
 
@@ -861,11 +911,64 @@ export default function HomeworkTakeView({
         })}
       </div>
 
+      {isTaking && (
+        <Card className="space-y-3 border bg-card p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span className="font-semibold text-foreground">
+                {answeredCount} / {homework.questions.length} answered
+              </span>
+              {sub.expiresAt && <CountdownBadge expiresAt={sub.expiresAt} onExpire={onRefresh} />}
+            </div>
+            <Button
+              size="sm"
+              onClick={() => setSubmitConfirmOpen(true)}
+              disabled={submitHw.isPending}
+              className="font-bold"
+            >
+              <Send className="mr-1.5 h-3.5 w-3.5" />
+              Submit homework
+            </Button>
+          </div>
+
+          {unansweredQuestions.length > 0 && (
+            <div className="border border-destructive/40 bg-destructive/5">
+              <div className="border-b border-destructive/30 px-3 py-2 text-xs font-bold text-destructive">
+                Unanswered questions ({unansweredQuestions.length})
+              </div>
+              <div className="max-h-48 divide-y divide-destructive/20 overflow-y-auto">
+                {unansweredQuestions.map((uq) => (
+                  <button
+                    key={uq.id}
+                    type="button"
+                    onClick={() =>
+                      document
+                        .getElementById(`hw-question-${uq.id}`)
+                        ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                    }
+                    className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-destructive/10"
+                  >
+                    <span className="shrink-0 font-bold text-destructive">Q{uq.position}</span>
+                    <span className="min-w-0 truncate text-destructive/90">
+                      {uq.prompt.replace(/\s+/g, " ").trim()}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
+
       <ConfirmDeleteDialog
         open={submitConfirmOpen}
         onOpenChange={setSubmitConfirmOpen}
         title="Submit your homework?"
-        description="Once submitted, you won't be able to change your answers."
+        description={
+          unansweredQuestions.length > 0
+            ? `You still have ${unansweredQuestions.length} unanswered ${unansweredQuestions.length === 1 ? "question" : "questions"}. Once submitted, you won't be able to change your answers.`
+            : "Once submitted, you won't be able to change your answers."
+        }
         confirmLabel="Submit"
         pending={submitHw.isPending}
         onConfirm={() => void handleSubmit()}

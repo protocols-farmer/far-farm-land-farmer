@@ -254,6 +254,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
       toast.success("Note saved.");
       setEditing(false);
       setDraft(null);
+      setEditorSeed(null);
       if (searchParams.get("edit")) router.replace(`/learn/doc/${document.id}`, { scroll: false });
     } catch (saveError) {
       setActionError(getErrorMessage(saveError, "We couldn't save the note."));
@@ -267,6 +268,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
     }
     setEditing(false);
     setDraft(null);
+    setEditorSeed(null);
   };
 
   const makeCopy = async () => {
@@ -464,7 +466,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
 
         {listenOpen && !isEditing && (
           <DocumentListenBar
-            key={`${document.id}-${currentPage ?? 1}`}
+            key={document.id}
             document={document}
             currentPage={currentPage}
             selection={selection}
@@ -570,6 +572,7 @@ export default function DocumentReader({ documentId }: { documentId: string }) {
         onConfirm={() => {
           setEditing(false);
           setDraft(null);
+          setEditorSeed(null);
           setDialog(null);
         }}
       />
