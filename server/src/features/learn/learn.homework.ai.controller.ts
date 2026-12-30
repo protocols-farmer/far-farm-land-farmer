@@ -8,6 +8,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { inspect } from "node:util";
 import multer from "multer";
 import { z } from "zod";
+import { pool } from "../../db/psql.ts";
 import { redis } from "../../db/redis.ts";
 import { cloudinary } from "../../db/cloudinary.ts";
 import {
@@ -15,7 +16,7 @@ import {
   LEARN_UPLOAD_LIMIT_WINDOW_SECONDS,
   REDIS_KEY_PREFIX,
 } from "../../config/env.ts";
-import { notifyNotice } from "../notifications/notifications.service.ts";
+import { publishToMembers } from "../chat/chat.events.ts";
 import {
   aiGradeAllSchema,
   aiGradeSubmissionSchema,
@@ -116,17 +117,27 @@ export const saveHomeworkAnswerSheetController = async (req: Request, res: Respo
     notClassOwner(res);
     return;
   }
-  if (result.outcome === "invalid_context_document") {
-    res.status(400).json({
-      error: { code: "INVALID_REFERENCE_DOC", message: "Every reference document must belong to this class shelf." },
-    });
-    return;
-  }
   if (result.outcome === "invalid_question") {
     res.status(400).json({
       error: { code: "INVALID_QUESTION", message: "One of the rubric entries doesn't match a question in this homework." },
     });
     return;
+  }
+  if (result.homework.status === "published") {
+    try {
+      const roomRes = await pool.query<{ id: string }>(
+        `SELECT id FROM chat_rooms WHERE learn_class_id = $1`,
+        [classId.data],
+      );
+      const roomId = roomRes.rows[0]?.id;
+      if (roomId !== undefined) {
+        await publishToMembers(roomId, "LEARN_SYNC", { classId: classId.data, homeworkId: homeworkId.data }, authUser.userId);
+      }
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_HW_SHEET] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
   }
   res.status(200).json({ data: { homework: result.homework } });
 };
@@ -235,9 +246,18 @@ export const uploadHomeworkReferenceFileController = async (req: Request, res: R
     });
     return;
   }
+  if (result.outcome === "code_file_too_large") {
+    res.status(413).json({
+      error: { code: "FILE_TOO_LARGE", message: "Code and text files can be at most 2 MB." },
+    });
+    return;
+  }
   if (result.outcome === "unsupported_file") {
     res.status(415).json({
-      error: { code: "UNSUPPORTED_FILE", message: "Upload a PDF, Word (.docx), text, or Markdown file." },
+      error: {
+        code: "UNSUPPORTED_FILE",
+        message: "Upload a PDF, Word (.docx), text, Markdown, or source code (.ts, .py, .c, etc.) file.",
+      },
     });
     return;
   }
@@ -511,7 +531,16 @@ export const aiGradeSubmissionController = async (req: Request, res: Response): 
     res.status(409).json({
       error: {
         code: "NOT_GRADABLE",
-        message: "AI can only draft grades for submitted or corrected work (appeals are reviewed manually).",
+        message: "AI can only draft grades for ungraded or graded (unreleased) work.",
+      },
+    });
+    return;
+  }
+  if (result.outcome === "no_marking_scheme") {
+    res.status(422).json({
+      error: {
+        code: "NO_MARKING_SCHEME",
+        message: "Add a marking scheme (upload a file or write answer criteria) before using AI grading.",
       },
     });
     return;
@@ -598,6 +627,15 @@ export const aiGradeAllController = async (req: Request, res: Response): Promise
     notClassOwner(res);
     return;
   }
+  if (result.outcome === "no_marking_scheme") {
+    res.status(422).json({
+      error: {
+        code: "NO_MARKING_SCHEME",
+        message: "Add a marking scheme (upload a file or write answer criteria) before using AI grading.",
+      },
+    });
+    return;
+  }
   if (result.outcome === "no_key") {
     const label =
       result.provider === "gemini"
@@ -660,24 +698,7 @@ export const approveAllAiDraftsController = async (req: Request, res: Response):
     return;
   }
 
-  for (const item of result.approvedStudents) {
-    try {
-      await notifyNotice({
-        recipientId: item.studentId,
-        type: "LEARN_HOMEWORK_GRADED",
-        title: `Homework graded: ${result.homeworkTitle}`,
-        body: `Score: ${item.totalScore} / ${item.maxScore}`,
-        link: `/learn/classes/${classId.data}/homework/${homeworkId.data}`,
-        postId: null,
-        opportunityId: null,
-      });
-    } catch (notifyErr) {
-      process.stderr.write(
-        `[LEARN_HW_AI_APPROVE] Sending graded notice to ${item.studentId} failed: ${inspect(notifyErr, { depth: null })}\n`,
-      );
-    }
-  }
-
+  // Moving approved AI drafts into private `graded` staging — students are notified only when released.
   res.status(200).json({
     data: {
       approvedCount: result.approvedCount,

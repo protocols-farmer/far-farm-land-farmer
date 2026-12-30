@@ -6,14 +6,14 @@
 import { inspect } from "node:util";
 import type { PoolClient } from "pg";
 import type { UploadApiResponse } from "cloudinary";
-import mammoth from "mammoth";
-import { extractText, getDocumentProxy } from "unpdf";
 import { pool } from "../../db/psql.ts";
 import { cloudinary, cloudinaryAgent } from "../../db/cloudinary.ts";
 import { CLOUDINARY_ENABLED, CLOUDINARY_FOLDER } from "../../config/env.ts";
+import { inspectHomeworkUpload } from "./learn.homework.files.ts";
 import { runHomeworkAutoSubmitSweep } from "./learn.homework.service.ts";
 import {
   LEARN_FILE_NAME_MAX_LENGTH,
+  LEARN_HOMEWORK_ANSWER_FILES_MAX,
   LEARN_HOMEWORK_FILE_SUBFOLDER,
 } from "./learn.types.ts";
 import type {
@@ -21,7 +21,10 @@ import type {
   LearnClassRole,
   LearnHomeworkAiDraftSummaryView,
   LearnHomeworkAnswerAiDraftView,
+  LearnHomeworkAnswerFileView,
   LearnHomeworkAnswerView,
+  LearnHomeworkAppealDecision,
+  LearnHomeworkAppealView,
   LearnHomeworkQuestionKind,
   LearnHomeworkQuestionView,
   LearnHomeworkSubmissionDetailView,
@@ -282,18 +285,13 @@ export const saveHomeworkAnswer = async (
       question_id: string;
       selected_option_indices: number[] | null;
       answer_text: string | null;
-      file_public_id: string | null;
-      file_name: string | null;
-      file_size_bytes: string;
-      file_mime_type: string | null;
       updated_at: Date;
     }>(
       `INSERT INTO learn_homework_answers (submission_id, question_id, selected_option_indices, answer_text, updated_at)
        VALUES ($1, $2, $3, $4, now())
        ON CONFLICT (submission_id, question_id)
        DO UPDATE SET selected_option_indices = $3, answer_text = $4, updated_at = now()
-       RETURNING question_id, selected_option_indices, answer_text, file_public_id, file_name,
-                 file_size_bytes, file_mime_type, updated_at`,
+       RETURNING question_id, selected_option_indices, answer_text, updated_at`,
       [subRow.id, questionId, selectedIndices, answerText],
     );
   } catch (err) {
@@ -310,10 +308,7 @@ export const saveHomeworkAnswer = async (
       questionId: row.question_id,
       selectedOptionIndices: row.selected_option_indices,
       answerText: row.answer_text,
-      fileName: row.file_name,
-      fileSizeBytes: Number(row.file_size_bytes),
-      fileMimeType: row.file_mime_type,
-      hasFile: row.file_public_id !== null,
+      files: [],
       pointsAwarded: null,
       feedback: "",
       aiDraft: null,
@@ -333,7 +328,9 @@ export type UploadHomeworkAnswerFileResult =
   | { outcome: "auto_submitted" }
   | { outcome: "question_not_found" }
   | { outcome: "wrong_question_kind" }
+  | { outcome: "too_many_files"; maxFiles: number }
   | { outcome: "unsupported_file" }
+  | { outcome: "code_file_too_large" }
   | { outcome: "storage_unavailable" }
   | { outcome: "upload_failed" };
 
@@ -390,8 +387,8 @@ export const uploadHomeworkAnswerFile = async (
 
   let qRes;
   try {
-    qRes = await pool.query<{ kind: LearnHomeworkQuestionKind }>(
-      `SELECT kind FROM learn_homework_questions WHERE id = $1 AND homework_id = $2`,
+    qRes = await pool.query<{ kind: LearnHomeworkQuestionKind; max_files: number }>(
+      `SELECT kind, max_files FROM learn_homework_questions WHERE id = $1 AND homework_id = $2`,
       [questionId, homeworkId],
     );
   } catch (err) {
@@ -405,100 +402,41 @@ export const uploadHomeworkAnswerFile = async (
   if (qRow.kind !== "file") {
     return { outcome: "wrong_question_kind" };
   }
+  const maxFiles = Math.max(1, Math.min(LEARN_HOMEWORK_ANSWER_FILES_MAX, qRow.max_files));
+
+  // Pre-check file count before pushing to Cloudinary so we fail fast on limit.
+  try {
+    const countRes = await pool.query<{ cnt: number }>(
+      `SELECT count(f.id)::int AS cnt
+         FROM learn_homework_answer_files f
+         JOIN learn_homework_answers a ON a.id = f.answer_id
+        WHERE a.submission_id = $1 AND a.question_id = $2`,
+      [subRow.id, questionId],
+    );
+    if ((countRes.rows[0]?.cnt ?? 0) >= maxFiles) {
+      return { outcome: "too_many_files", maxFiles };
+    }
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_FILE] Counting files for question ${questionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
 
   let displayName = file.originalName.replace(/[\u0000-\u001f\u007f]/g, "").trim();
   if (displayName === "") {
     displayName = "submission";
   }
   displayName = displayName.slice(0, LEARN_FILE_NAME_MAX_LENGTH);
-  const lower = displayName.toLowerCase();
 
-  let mimeType: string | null = null;
-  const isPdf = file.buffer.subarray(0, 5).toString("latin1") === "%PDF-";
-  const isZip =
-    file.buffer.length > 4 &&
-    file.buffer[0] === 0x50 &&
-    file.buffer[1] === 0x4b &&
-    file.buffer[2] === 0x03 &&
-    file.buffer[3] === 0x04;
-  const isPng =
-    file.buffer.length > 8 &&
-    file.buffer[0] === 0x89 &&
-    file.buffer[1] === 0x50 &&
-    file.buffer[2] === 0x4e &&
-    file.buffer[3] === 0x47;
-  const isJpeg =
-    file.buffer.length > 3 &&
-    file.buffer[0] === 0xff &&
-    file.buffer[1] === 0xd8 &&
-    file.buffer[2] === 0xff;
-  const isWebp =
-    file.buffer.length > 12 &&
-    file.buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
-    file.buffer.subarray(8, 12).toString("ascii") === "WEBP";
-
-  if (isPdf) {
-    mimeType = "application/pdf";
-  } else if (isZip && lower.endsWith(".docx")) {
-    mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  } else if (isPng) {
-    mimeType = "image/png";
-  } else if (isJpeg) {
-    mimeType = "image/jpeg";
-  } else if (isWebp) {
-    mimeType = "image/webp";
-  } else if (lower.endsWith(".txt")) {
-    mimeType = "text/plain";
-  } else if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
-    mimeType = "text/markdown";
+  const inspected = await inspectHomeworkUpload(file.buffer, displayName, {
+    allowImages: true,
+    logTag: "LEARN_HW_FILE",
+  });
+  if (inspected.outcome !== "ok") {
+    return { outcome: inspected.outcome };
   }
-  if (mimeType === null) {
-    return { outcome: "unsupported_file" };
-  }
+  const { mimeType, extractedText } = inspected;
   if (!CLOUDINARY_ENABLED) {
     return { outcome: "storage_unavailable" };
-  }
-
-  // Extract readable text now (PDF / DOCX / TXT / MD) so AI grading can read it
-  // without re-downloading. Empty or unreadable files leave extractedText = null
-  // so AI grading flags them for manual teacher review.
-  let extractedText: string | null = null;
-  if (mimeType === "application/pdf") {
-    try {
-      const pdf = await getDocumentProxy(new Uint8Array(file.buffer));
-      const extracted = await extractText(pdf, { mergePages: true });
-      const text = typeof extracted.text === "string" ? extracted.text.replace(/\u0000/g, "").trim() : "";
-      if (text !== "") {
-        extractedText = text.slice(0, 60000);
-      }
-    } catch (extractErr) {
-      process.stderr.write(
-        `[LEARN_HW_FILE] Extracting text from PDF answer ${JSON.stringify(displayName)} failed: ${inspect(extractErr, { depth: null })}\n`,
-      );
-    }
-  } else if (mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
-    try {
-      const raw = await mammoth.extractRawText({ buffer: file.buffer });
-      const text = raw.value.replace(/\u0000/g, "").trim();
-      if (text !== "") {
-        extractedText = text.slice(0, 60000);
-      }
-    } catch (extractErr) {
-      process.stderr.write(
-        `[LEARN_HW_FILE] Extracting text from DOCX answer ${JSON.stringify(displayName)} failed: ${inspect(extractErr, { depth: null })}\n`,
-      );
-    }
-  } else if (mimeType === "text/plain" || mimeType === "text/markdown") {
-    try {
-      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(file.buffer).replace(/\u0000/g, "").trim();
-      if (decoded !== "") {
-        extractedText = decoded.slice(0, 60000);
-      }
-    } catch (extractErr) {
-      process.stderr.write(
-        `[LEARN_HW_FILE] Decoding text answer ${JSON.stringify(displayName)} failed: ${inspect(extractErr, { depth: null })}\n`,
-      );
-    }
   }
 
   const addressName = displayName.replace(/[^A-Za-z0-9._-]/g, "_").slice(-80);
@@ -534,7 +472,7 @@ export const uploadHomeworkAnswerFile = async (
   }
 
   let savedAnswer: LearnHomeworkAnswerView | null = null;
-  let abortOutcome: "already_submitted" | "auto_submitted" | null = null;
+  let abortOutcome: "already_submitted" | "auto_submitted" | "too_many_files" | null = null;
   try {
     await client.query("BEGIN");
     const recheck = await client.query<{ status: LearnHomeworkSubmissionStatus; expires_at: Date | null }>(
@@ -549,30 +487,64 @@ export const uploadHomeworkAnswerFile = async (
       abortOutcome = "auto_submitted";
       await client.query("ROLLBACK");
     } else {
-      const upserted = await client.query<{ updated_at: Date }>(
-        `INSERT INTO learn_homework_answers
-           (submission_id, question_id, file_public_id, file_name, file_size_bytes, file_mime_type, extracted_text, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+      const upserted = await client.query<{ id: string; updated_at: Date }>(
+        `INSERT INTO learn_homework_answers (submission_id, question_id, updated_at)
+         VALUES ($1, $2, now())
          ON CONFLICT (submission_id, question_id)
-         DO UPDATE SET file_public_id = $3, file_name = $4, file_size_bytes = $5, file_mime_type = $6, extracted_text = $7, updated_at = now()
-         RETURNING updated_at`,
-        [subRow.id, questionId, uploaded.public_id, displayName, file.buffer.length, mimeType, extractedText],
+         DO UPDATE SET updated_at = now()
+         RETURNING id, updated_at`,
+        [subRow.id, questionId],
       );
-      const updatedAt = upserted.rows[0]?.updated_at ?? new Date();
-      savedAnswer = {
-        questionId: questionId,
-        selectedOptionIndices: null,
-        answerText: null,
-        fileName: displayName,
-        fileSizeBytes: file.buffer.length,
-        fileMimeType: mimeType,
-        hasFile: true,
-        pointsAwarded: null,
-        feedback: "",
-        aiDraft: null,
-        updatedAt: updatedAt.toISOString(),
-      };
-      await client.query("COMMIT");
+      const answerRow = upserted.rows[0];
+      if (answerRow === undefined) {
+        throw new Error("Upserting answer row returned no row");
+      }
+      const lockedCountRes = await client.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM learn_homework_answer_files WHERE answer_id = $1`,
+        [answerRow.id],
+      );
+      if ((lockedCountRes.rows[0]?.cnt ?? 0) >= maxFiles) {
+        abortOutcome = "too_many_files";
+        await client.query("ROLLBACK");
+      } else {
+        await client.query(
+          `INSERT INTO learn_homework_answer_files
+             (answer_id, file_public_id, file_name, file_size_bytes, file_mime_type, extracted_text)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [answerRow.id, uploaded.public_id, displayName, file.buffer.length, mimeType, extractedText],
+        );
+        const filesRes = await client.query<{
+          id: string;
+          file_name: string;
+          file_size_bytes: string;
+          file_mime_type: string;
+          created_at: Date;
+        }>(
+          `SELECT id, file_name, file_size_bytes, file_mime_type, created_at
+             FROM learn_homework_answer_files
+            WHERE answer_id = $1
+            ORDER BY created_at ASC, id ASC`,
+          [answerRow.id],
+        );
+        const files: LearnHomeworkAnswerFileView[] = filesRes.rows.map((f) => ({
+          id: f.id,
+          fileName: f.file_name,
+          fileSizeBytes: Number(f.file_size_bytes),
+          fileMimeType: f.file_mime_type,
+          createdAt: f.created_at.toISOString(),
+        }));
+        savedAnswer = {
+          questionId: questionId,
+          selectedOptionIndices: null,
+          answerText: null,
+          files: files,
+          pointsAwarded: null,
+          feedback: "",
+          aiDraft: null,
+          updatedAt: answerRow.updated_at.toISOString(),
+        };
+        await client.query("COMMIT");
+      }
     }
   } catch (err) {
     process.stderr.write(`[LEARN_HW_FILE] Saving file answer for question ${questionId} failed: ${inspect(err, { depth: null })}\n`);
@@ -604,6 +576,9 @@ export const uploadHomeworkAnswerFile = async (
         process.stderr.write(`[LEARN_HW_FILE] Auto-submit sweep failed: ${inspect(sweepErr, { depth: null })}\n`);
       }
     }
+    if (abortOutcome === "too_many_files") {
+      return { outcome: "too_many_files", maxFiles };
+    }
     return { outcome: abortOutcome };
   }
   if (savedAnswer === null) {
@@ -613,10 +588,156 @@ export const uploadHomeworkAnswerFile = async (
 };
 
 // ===========================================================================
+// DELETE /learn/classes/:classId/homeworks/:homeworkId/answers/:questionId/files/:fileId
+// ===========================================================================
+export type DeleteHomeworkAnswerFileResult =
+  | { outcome: "deleted"; answer: LearnHomeworkAnswerView }
+  | { outcome: "not_found" }
+  | { outcome: "not_started" }
+  | { outcome: "already_submitted" }
+  | { outcome: "auto_submitted" }
+  | { outcome: "file_not_found" };
+
+export const deleteHomeworkAnswerFile = async (
+  userId: string,
+  classId: string,
+  homeworkId: string,
+  questionId: string,
+  fileId: string,
+): Promise<DeleteHomeworkAnswerFileResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, userId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_FILE_DEL] Checking membership in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined || memberRow.role === "owner") {
+    return { outcome: "not_found" };
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_FILE_DEL] Getting a database connection failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let abortOutcome: "not_started" | "already_submitted" | "auto_submitted" | "file_not_found" | null = null;
+  let updatedAnswer: LearnHomeworkAnswerView | null = null;
+  try {
+    await client.query("BEGIN");
+    const subRes = await client.query<{ id: string; status: LearnHomeworkSubmissionStatus; expires_at: Date | null }>(
+      `SELECT s.id, s.status, s.expires_at
+         FROM learn_homework_submissions s
+         JOIN learn_homeworks h ON h.id = s.homework_id
+        WHERE s.homework_id = $1 AND h.class_id = $2 AND s.student_id = $3
+        FOR UPDATE OF s`,
+      [homeworkId, classId, userId],
+    );
+    const subRow = subRes.rows[0];
+    if (subRow === undefined) {
+      abortOutcome = "not_started";
+      await client.query("ROLLBACK");
+    } else if (subRow.status !== "pending") {
+      abortOutcome = "already_submitted";
+      await client.query("ROLLBACK");
+    } else if (subRow.expires_at !== null && subRow.expires_at.getTime() <= Date.now()) {
+      abortOutcome = "auto_submitted";
+      await client.query("ROLLBACK");
+    } else {
+      const answerRes = await client.query<{ id: string }>(
+        `SELECT id FROM learn_homework_answers WHERE submission_id = $1 AND question_id = $2`,
+        [subRow.id, questionId],
+      );
+      const answerRow = answerRes.rows[0];
+      if (answerRow === undefined) {
+        abortOutcome = "file_not_found";
+        await client.query("ROLLBACK");
+      } else {
+        const deleted = await client.query<{ id: string }>(
+          `DELETE FROM learn_homework_answer_files WHERE id = $1 AND answer_id = $2 RETURNING id`,
+          [fileId, answerRow.id],
+        );
+        if (deleted.rows[0] === undefined) {
+          abortOutcome = "file_not_found";
+          await client.query("ROLLBACK");
+        } else {
+          const touched = await client.query<{ updated_at: Date }>(
+            `UPDATE learn_homework_answers SET updated_at = now() WHERE id = $1 RETURNING updated_at`,
+            [answerRow.id],
+          );
+          const remainingRes = await client.query<{
+            id: string;
+            file_name: string;
+            file_size_bytes: string;
+            file_mime_type: string;
+            created_at: Date;
+          }>(
+            `SELECT id, file_name, file_size_bytes, file_mime_type, created_at
+               FROM learn_homework_answer_files
+              WHERE answer_id = $1
+              ORDER BY created_at ASC, id ASC`,
+            [answerRow.id],
+          );
+          updatedAnswer = {
+            questionId: questionId,
+            selectedOptionIndices: null,
+            answerText: null,
+            files: remainingRes.rows.map((f) => ({
+              id: f.id,
+              fileName: f.file_name,
+              fileSizeBytes: Number(f.file_size_bytes),
+              fileMimeType: f.file_mime_type,
+              createdAt: f.created_at.toISOString(),
+            })),
+            pointsAwarded: null,
+            feedback: "",
+            aiDraft: null,
+            updatedAt: (touched.rows[0]?.updated_at ?? new Date()).toISOString(),
+          };
+          await client.query("COMMIT");
+        }
+      }
+    }
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_FILE_DEL] Deleting file ${fileId} failed: ${inspect(err, { depth: null })}\n`);
+    try {
+      await client.query("ROLLBACK");
+    } catch (rbErr) {
+      process.stderr.write(`[LEARN_HW_FILE_DEL] Rollback failed: ${inspect(rbErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (abortOutcome !== null) {
+    if (abortOutcome === "auto_submitted") {
+      try {
+        await runHomeworkAutoSubmitSweep();
+      } catch (sweepErr) {
+        process.stderr.write(`[LEARN_HW_FILE_DEL] Auto-submit sweep failed: ${inspect(sweepErr, { depth: null })}\n`);
+      }
+    }
+    return { outcome: abortOutcome };
+  }
+  if (updatedAnswer === null) {
+    throw new Error("Delete answer file succeeded with no answer");
+  }
+  return { outcome: "deleted", answer: updatedAnswer };
+};
+
+// ===========================================================================
 // POST /learn/classes/:classId/homeworks/:homeworkId/submit
 // ===========================================================================
 export type SubmitHomeworkResult =
-  | { outcome: "submitted"; submission: LearnHomeworkSubmissionDetailView }
+  | { outcome: "submitted"; submission: LearnHomeworkSubmissionDetailView; ownerId: string }
   | { outcome: "not_found" }
   | { outcome: "not_started" }
   | { outcome: "already_submitted" };
@@ -650,6 +771,7 @@ export const submitHomework = async (
   }
 
   let submissionId = "";
+  let ownerId = "";
   let abortOutcome: "not_started" | "already_submitted" | null = null;
   try {
     await client.query("BEGIN");
@@ -658,10 +780,12 @@ export const submitHomework = async (
       status: LearnHomeworkSubmissionStatus;
       expires_at: Date | null;
       due_at: Date | null;
+      owner_id: string;
     }>(
-      `SELECT s.id, s.status, s.expires_at, h.due_at
+      `SELECT s.id, s.status, s.expires_at, h.due_at, c.owner_id
          FROM learn_homework_submissions s
          JOIN learn_homeworks h ON h.id = s.homework_id
+         JOIN learn_classes c ON c.id = h.class_id
         WHERE s.homework_id = $1 AND h.class_id = $2 AND s.student_id = $3
         FOR UPDATE OF s`,
       [homeworkId, classId, userId],
@@ -675,6 +799,7 @@ export const submitHomework = async (
       await client.query("ROLLBACK");
     } else {
       submissionId = subRow.id;
+      ownerId = subRow.owner_id;
       const now = new Date();
       let submittedAt = now;
       let autoSubmitted = false;
@@ -767,7 +892,7 @@ export const submitHomework = async (
   if (loaded.outcome !== "found") {
     throw new Error(`Submission ${submissionId} could not be read back`);
   }
-  return { outcome: "submitted", submission: loaded.submission };
+  return { outcome: "submitted", submission: loaded.submission, ownerId: ownerId };
 };
 
 // ===========================================================================
@@ -809,6 +934,8 @@ export const getHomeworkSubmission = async (
     subRes = await pool.query<{
       id: string;
       homework_id: string;
+      homework_title: string;
+      has_marking_scheme: boolean;
       student_id: string;
       status: LearnHomeworkSubmissionStatus;
       started_at: Date;
@@ -821,6 +948,9 @@ export const getHomeworkSubmission = async (
       max_score: number;
       overall_feedback: string;
       graded_at: Date | null;
+      released_at: Date | null;
+      can_appeal: boolean;
+      appeal_regrade_pending: boolean;
       appeal_message: string | null;
       appealed_at: Date | null;
       resolution_note: string | null;
@@ -836,9 +966,21 @@ export const getHomeworkSubmission = async (
       ai_draft_graded_at: Date | null;
       ai_draft_needs_review: boolean;
     }>(
-      `SELECT s.id, s.homework_id, s.student_id, s.status, s.started_at, s.expires_at,
+      `SELECT s.id, s.homework_id, h.title AS homework_title,
+              (
+                EXISTS (SELECT 1 FROM learn_homework_reference_files rf WHERE rf.homework_id = h.id AND rf.extracted_text <> '')
+                OR btrim(h.grading_notes) <> ''
+                OR EXISTS (
+                  SELECT 1 FROM learn_homework_rubrics r
+                  JOIN learn_homework_questions q ON q.id = r.question_id
+                  WHERE q.homework_id = h.id AND (btrim(r.model_answer) <> '' OR btrim(r.grading_criteria) <> '')
+                )
+              ) AS has_marking_scheme,
+              s.student_id, s.status, s.started_at, s.expires_at,
               s.submitted_at, s.auto_submitted, s.is_late, s.late_seconds, s.total_score,
-              s.max_score, s.overall_feedback, s.graded_at, s.appeal_message, s.appealed_at,
+              s.max_score, s.overall_feedback, s.graded_at, s.released_at,
+              s.can_appeal, s.appeal_regrade_pending,
+              s.appeal_message, s.appealed_at,
               s.resolution_note, s.resolved_at,
               s.ai_draft_total_score, s.ai_draft_overall_feedback, s.ai_draft_provider,
               s.ai_draft_model, s.ai_draft_graded_at, s.ai_draft_needs_review,
@@ -862,6 +1004,8 @@ export const getHomeworkSubmission = async (
 
   let questionsRes;
   let answersRes;
+  let answerFilesRes;
+  let appealsRes;
   try {
     questionsRes = await pool.query<{
       id: string;
@@ -871,12 +1015,13 @@ export const getHomeworkSubmission = async (
       points: number;
       options: string[] | null;
       allow_multiple: boolean;
+      max_files: number;
       correct_option_indices: number[] | null;
       model_answer: string | null;
       grading_criteria: string | null;
     }>(
       `SELECT q.id, q.position, q.kind, q.prompt, q.points, q.options, q.allow_multiple,
-              q.correct_option_indices, r.model_answer, r.grading_criteria
+              q.max_files, q.correct_option_indices, r.model_answer, r.grading_criteria
          FROM learn_homework_questions q
          LEFT JOIN learn_homework_rubrics r ON r.question_id = q.id
         WHERE q.homework_id = $1
@@ -884,13 +1029,10 @@ export const getHomeworkSubmission = async (
       [homeworkId],
     );
     answersRes = await pool.query<{
+      id: string;
       question_id: string;
       selected_option_indices: number[] | null;
       answer_text: string | null;
-      file_public_id: string | null;
-      file_name: string | null;
-      file_size_bytes: string;
-      file_mime_type: string | null;
       points_awarded: number | null;
       feedback: string;
       ai_draft_points: number | null;
@@ -898,11 +1040,45 @@ export const getHomeworkSubmission = async (
       ai_draft_needs_review: boolean;
       updated_at: Date;
     }>(
-      `SELECT question_id, selected_option_indices, answer_text, file_public_id, file_name,
-              file_size_bytes, file_mime_type, points_awarded, feedback,
+      `SELECT id, question_id, selected_option_indices, answer_text,
+              points_awarded, feedback,
               ai_draft_points, ai_draft_feedback, ai_draft_needs_review, updated_at
          FROM learn_homework_answers
         WHERE submission_id = $1`,
+      [subRow.id],
+    );
+    answerFilesRes = await pool.query<{
+      id: string;
+      answer_id: string;
+      file_name: string;
+      file_size_bytes: string;
+      file_mime_type: string;
+      created_at: Date;
+    }>(
+      `SELECT f.id, f.answer_id, f.file_name, f.file_size_bytes, f.file_mime_type, f.created_at
+         FROM learn_homework_answer_files f
+         JOIN learn_homework_answers a ON a.id = f.answer_id
+        WHERE a.submission_id = $1
+        ORDER BY f.created_at ASC, f.id ASC`,
+      [subRow.id],
+    );
+    appealsRes = await pool.query<{
+      id: string;
+      round_number: number;
+      student_message: string;
+      previous_score: number | null;
+      new_score: number | null;
+      decision: LearnHomeworkAppealDecision;
+      teacher_comment: string;
+      allow_reappeal: boolean | null;
+      decided_at: Date | null;
+      created_at: Date;
+    }>(
+      `SELECT id, round_number, student_message, previous_score, new_score,
+              decision, teacher_comment, allow_reappeal, decided_at, created_at
+         FROM learn_homework_appeals
+        WHERE submission_id = $1
+        ORDER BY round_number DESC, created_at DESC`,
       [subRow.id],
     );
   } catch (err) {
@@ -910,9 +1086,10 @@ export const getHomeworkSubmission = async (
     throw err;
   }
 
-  const showGrade =
-    isOwner || subRow.status === "corrected" || subRow.status === "appealed" || subRow.status === "resolved";
+  const showGrade = isOwner || subRow.status === "released" || subRow.status === "appealed";
   const showModelAnswers = isOwner || (showGrade && subRow.show_model_answers_after_grading);
+  const visibleStatus: LearnHomeworkSubmissionStatus =
+    !isOwner && subRow.status === "graded" ? "submitted" : subRow.status;
 
   const questions: LearnHomeworkQuestionView[] = [];
   for (const q of questionsRes.rows) {
@@ -924,10 +1101,24 @@ export const getHomeworkSubmission = async (
       points: q.points,
       options: q.options,
       allowMultiple: q.allow_multiple,
+      maxFiles: q.max_files,
       correctOptionIndices: showGrade ? q.correct_option_indices : null,
       modelAnswer: showModelAnswers ? (q.model_answer ?? "") : null,
-      gradingCriteria: isOwner ? (q.grading_criteria ?? "") : null,
+      gradingCriteria: isOwner ? (q.kind === "mcq" ? "" : (q.grading_criteria ?? "")) : null,
     });
+  }
+
+  const filesByAnswerId = new Map<string, LearnHomeworkAnswerFileView[]>();
+  for (const f of answerFilesRes.rows) {
+    const list = filesByAnswerId.get(f.answer_id) ?? [];
+    list.push({
+      id: f.id,
+      fileName: f.file_name,
+      fileSizeBytes: Number(f.file_size_bytes),
+      fileMimeType: f.file_mime_type,
+      createdAt: f.created_at.toISOString(),
+    });
+    filesByAnswerId.set(f.answer_id, list);
   }
 
   const answers: LearnHomeworkAnswerView[] = [];
@@ -944,14 +1135,40 @@ export const getHomeworkSubmission = async (
       questionId: a.question_id,
       selectedOptionIndices: a.selected_option_indices,
       answerText: a.answer_text,
-      fileName: a.file_name,
-      fileSizeBytes: Number(a.file_size_bytes),
-      fileMimeType: a.file_mime_type,
-      hasFile: a.file_public_id !== null,
+      files: filesByAnswerId.get(a.id) ?? [],
       pointsAwarded: showGrade ? a.points_awarded : null,
       feedback: showGrade ? a.feedback : "",
       aiDraft: answerAiDraft,
       updatedAt: a.updated_at.toISOString(),
+    });
+  }
+
+  const studentSnippet = {
+    id: subRow.student_id,
+    username: subRow.username,
+    displayName: subRow.display_name,
+    profileImage: subRow.avatar_url,
+  };
+  const appeals: LearnHomeworkAppealView[] = [];
+  for (const ap of appealsRes.rows) {
+    appeals.push({
+      id: ap.id,
+      submissionId: subRow.id,
+      homeworkId: subRow.homework_id,
+      homeworkTitle: subRow.homework_title,
+      student: studentSnippet,
+      roundNumber: ap.round_number,
+      studentMessage: ap.student_message,
+      previousScore: ap.previous_score,
+      newScore: ap.new_score,
+      maxScore: subRow.max_score,
+      decision: ap.decision,
+      teacherComment: ap.teacher_comment,
+      allowReappeal: ap.allow_reappeal,
+      submissionStatus: visibleStatus,
+      canAppealNow: subRow.status === "released" && subRow.can_appeal,
+      decidedAt: ap.decided_at === null ? null : ap.decided_at.toISOString(),
+      createdAt: ap.created_at.toISOString(),
     });
   }
 
@@ -979,13 +1196,10 @@ export const getHomeworkSubmission = async (
     submission: {
       id: subRow.id,
       homeworkId: subRow.homework_id,
-      student: {
-        id: subRow.student_id,
-        username: subRow.username,
-        displayName: subRow.display_name,
-        profileImage: subRow.avatar_url,
-      },
-      status: subRow.status,
+      homeworkTitle: subRow.homework_title,
+      hasMarkingScheme: isOwner ? subRow.has_marking_scheme : false,
+      student: studentSnippet,
+      status: visibleStatus,
       startedAt: subRow.started_at.toISOString(),
       expiresAt: subRow.expires_at === null ? null : subRow.expires_at.toISOString(),
       submittedAt: subRow.submitted_at === null ? null : subRow.submitted_at.toISOString(),
@@ -995,19 +1209,25 @@ export const getHomeworkSubmission = async (
       totalScore: showGrade ? subRow.total_score : null,
       maxScore: subRow.max_score,
       overallFeedback: showGrade ? subRow.overall_feedback : "",
-      gradedAt: subRow.graded_at === null ? null : subRow.graded_at.toISOString(),
+      gradedAt: showGrade && subRow.graded_at !== null ? subRow.graded_at.toISOString() : null,
+      releasedAt: showGrade && subRow.released_at !== null ? subRow.released_at.toISOString() : null,
+      canAppeal: subRow.can_appeal,
+      appealRegradePending: subRow.appeal_regrade_pending,
       appealMessage: subRow.appeal_message,
       appealedAt: subRow.appealed_at === null ? null : subRow.appealed_at.toISOString(),
       resolutionNote: subRow.resolution_note,
       resolvedAt: subRow.resolved_at === null ? null : subRow.resolved_at.toISOString(),
+      latestAppealMessage: appeals[0]?.studentMessage ?? subRow.appeal_message,
+      latestTeacherComment: appeals[0]?.teacherComment || subRow.resolution_note,
       aiDraft: subAiDraft,
+      appeals: appeals,
       answers: answers,
     },
   };
 };
 
 // ===========================================================================
-// GET /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/answers/:questionId/file
+// GET /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/answers/:questionId/files/:fileId
 // ===========================================================================
 export const readHomeworkAnswerFile = async (
   userId: string,
@@ -1015,6 +1235,7 @@ export const readHomeworkAnswerFile = async (
   homeworkId: string,
   submissionId: string,
   questionId: string,
+  fileId: string,
 ): Promise<{ outcome: "found"; publicId: string; fileName: string; mimeType: string } | { outcome: "not_found" }> => {
   let membership;
   try {
@@ -1035,15 +1256,16 @@ export const readHomeworkAnswerFile = async (
   let found;
   try {
     found = await pool.query<{ file_public_id: string; file_name: string; file_mime_type: string }>(
-      `SELECT a.file_public_id, a.file_name, a.file_mime_type
-         FROM learn_homework_answers a
+      `SELECT f.file_public_id, f.file_name, f.file_mime_type
+         FROM learn_homework_answer_files f
+         JOIN learn_homework_answers a ON a.id = f.answer_id
          JOIN learn_homework_submissions s ON s.id = a.submission_id
          JOIN learn_homeworks h ON h.id = s.homework_id
         WHERE a.submission_id = $1 AND a.question_id = $2
           AND s.homework_id = $3 AND h.class_id = $4
-          AND a.file_public_id IS NOT NULL
-          AND ($5::boolean = true OR s.student_id = $6)`,
-      [submissionId, questionId, homeworkId, classId, isOwner, userId],
+          AND f.id = $5
+          AND ($6::boolean = true OR s.student_id = $7)`,
+      [submissionId, questionId, homeworkId, classId, fileId, isOwner, userId],
     );
   } catch (err) {
     process.stderr.write(`[LEARN_HW_FILE_GET] Reading file of submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
@@ -1140,7 +1362,7 @@ export const gradeHomeworkSubmission = async (
     if (subRow === undefined) {
       abortOutcome = { outcome: "submission_not_found" };
       await client.query("ROLLBACK");
-    } else if (subRow.status !== "submitted" && subRow.status !== "corrected") {
+    } else if (subRow.status !== "submitted" && subRow.status !== "graded") {
       abortOutcome = { outcome: "not_gradable" };
       await client.query("ROLLBACK");
     } else {
@@ -1203,7 +1425,7 @@ export const gradeHomeworkSubmission = async (
 
         await client.query(
           `UPDATE learn_homework_submissions
-              SET status = 'corrected',
+              SET status = 'graded',
                   total_score = $2,
                   max_score = $3,
                   overall_feedback = $4,
@@ -1249,6 +1471,330 @@ export const gradeHomeworkSubmission = async (
 };
 
 // ===========================================================================
+// POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/release
+// Teacher releases a graded mark so the student can see it (with canAppeal choice).
+// ===========================================================================
+export type ReleaseHomeworkSubmissionResult =
+  | { outcome: "released"; submission: LearnHomeworkSubmissionDetailView; studentId: string; homeworkTitle: string }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "submission_not_found" }
+  | { outcome: "not_graded" };
+
+export const releaseHomeworkSubmission = async (
+  ownerId: string,
+  classId: string,
+  homeworkId: string,
+  submissionId: string,
+  canAppeal: boolean,
+): Promise<ReleaseHomeworkSubmissionResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_RELEASE] Checking ownership in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_RELEASE] Getting a database connection failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  let studentId = "";
+  let homeworkTitle = "";
+  let abortOutcome: "submission_not_found" | "not_graded" | null = null;
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query<{
+      student_id: string;
+      status: LearnHomeworkSubmissionStatus;
+      total_score: number | null;
+      homework_title: string;
+    }>(
+      `SELECT s.student_id, s.status, s.total_score, h.title AS homework_title
+         FROM learn_homework_submissions s
+         JOIN learn_homeworks h ON h.id = s.homework_id
+        WHERE s.id = $1 AND s.homework_id = $2 AND h.class_id = $3
+        FOR UPDATE OF s`,
+      [submissionId, homeworkId, classId],
+    );
+    const subRow = locked.rows[0];
+    if (subRow === undefined) {
+      abortOutcome = "submission_not_found";
+      await client.query("ROLLBACK");
+    } else if (subRow.status !== "graded") {
+      abortOutcome = "not_graded";
+      await client.query("ROLLBACK");
+    } else {
+      studentId = subRow.student_id;
+      homeworkTitle = subRow.homework_title;
+      await client.query(
+        `UPDATE learn_homework_submissions
+            SET status = 'released',
+                released_at = now(),
+                released_by = $2,
+                can_appeal = $3,
+                appeal_regrade_pending = false
+          WHERE id = $1`,
+        [submissionId, ownerId, canAppeal],
+      );
+      // If this release completes an approved appeal re-grade, stamp new_score & allow_reappeal on that appeal record.
+      await client.query(
+        `UPDATE learn_homework_appeals
+            SET new_score = $2,
+                allow_reappeal = $3
+          WHERE id = (
+            SELECT id FROM learn_homework_appeals
+             WHERE submission_id = $1 AND decision = 'approved' AND new_score IS NULL
+             ORDER BY round_number DESC
+             LIMIT 1
+          )`,
+        [submissionId, subRow.total_score, canAppeal],
+      );
+      await client.query("COMMIT");
+    }
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_RELEASE] Releasing submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    try {
+      await client.query("ROLLBACK");
+    } catch (rbErr) {
+      process.stderr.write(`[LEARN_HW_RELEASE] Rollback failed: ${inspect(rbErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (abortOutcome !== null) {
+    return { outcome: abortOutcome };
+  }
+  const loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  if (loaded.outcome !== "found") {
+    throw new Error(`Released submission ${submissionId} could not be read back`);
+  }
+  return {
+    outcome: "released",
+    submission: loaded.submission,
+    studentId: studentId,
+    homeworkTitle: homeworkTitle,
+  };
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/homeworks/release-all (and per-homework)
+// Releases all `graded` submissions in the class (or one homework).
+// ===========================================================================
+export type ReleaseAllGradesResult =
+  | {
+      outcome: "released";
+      releasedCount: number;
+      releasedItems: {
+        studentId: string;
+        homeworkId: string;
+        homeworkTitle: string;
+        totalScore: number;
+        maxScore: number;
+      }[];
+    }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" };
+
+export const releaseAllHomeworkGrades = async (
+  ownerId: string,
+  classId: string,
+  homeworkId: string | null,
+  canAppeal: boolean,
+): Promise<ReleaseAllGradesResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_RELEASE_ALL] Checking ownership in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_RELEASE_ALL] Getting a database connection failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  const releasedItems: {
+    studentId: string;
+    homeworkId: string;
+    homeworkTitle: string;
+    totalScore: number;
+    maxScore: number;
+  }[] = [];
+
+  try {
+    await client.query("BEGIN");
+    const subsRes = await client.query<{
+      id: string;
+      student_id: string;
+      homework_id: string;
+      homework_title: string;
+      total_score: number | null;
+      max_score: number;
+    }>(
+      `SELECT s.id, s.student_id, s.homework_id, h.title AS homework_title, s.total_score, s.max_score
+         FROM learn_homework_submissions s
+         JOIN learn_homeworks h ON h.id = s.homework_id
+        WHERE h.class_id = $1
+          AND s.status = 'graded'
+          AND ($2::uuid IS NULL OR s.homework_id = $2)
+        FOR UPDATE OF s`,
+      [classId, homeworkId],
+    );
+    for (const row of subsRes.rows) {
+      await client.query(
+        `UPDATE learn_homework_submissions
+            SET status = 'released',
+                released_at = now(),
+                released_by = $2,
+                can_appeal = $3,
+                appeal_regrade_pending = false
+          WHERE id = $1`,
+        [row.id, ownerId, canAppeal],
+      );
+      await client.query(
+        `UPDATE learn_homework_appeals
+            SET new_score = $2,
+                allow_reappeal = $3
+          WHERE id = (
+            SELECT id FROM learn_homework_appeals
+             WHERE submission_id = $1 AND decision = 'approved' AND new_score IS NULL
+             ORDER BY round_number DESC
+             LIMIT 1
+          )`,
+        [row.id, row.total_score, canAppeal],
+      );
+      releasedItems.push({
+        studentId: row.student_id,
+        homeworkId: row.homework_id,
+        homeworkTitle: row.homework_title,
+        totalScore: row.total_score ?? 0,
+        maxScore: row.max_score,
+      });
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_RELEASE_ALL] Releasing graded work in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    try {
+      await client.query("ROLLBACK");
+    } catch (rbErr) {
+      process.stderr.write(`[LEARN_HW_RELEASE_ALL] Rollback failed: ${inspect(rbErr, { depth: null })}\n`);
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  return {
+    outcome: "released",
+    releasedCount: releasedItems.length,
+    releasedItems: releasedItems,
+  };
+};
+
+// ===========================================================================
+// PATCH /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/appeal-access
+// Teacher toggles whether a released submission can be appealed / re-appealed.
+// ===========================================================================
+export type SetAppealAccessResult =
+  | { outcome: "updated"; submission: LearnHomeworkSubmissionDetailView }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "submission_not_found" }
+  | { outcome: "not_released" };
+
+export const setHomeworkSubmissionAppealAccess = async (
+  ownerId: string,
+  classId: string,
+  homeworkId: string,
+  submissionId: string,
+  canAppeal: boolean,
+): Promise<SetAppealAccessResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_APPEAL_ACCESS] Checking ownership in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let updated;
+  try {
+    updated = await pool.query<{ status: LearnHomeworkSubmissionStatus }>(
+      `SELECT s.status
+         FROM learn_homework_submissions s
+         JOIN learn_homeworks h ON h.id = s.homework_id
+        WHERE s.id = $1 AND s.homework_id = $2 AND h.class_id = $3`,
+      [submissionId, homeworkId, classId],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_APPEAL_ACCESS] Checking submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+  const row = updated.rows[0];
+  if (row === undefined) {
+    return { outcome: "submission_not_found" };
+  }
+  if (row.status !== "released") {
+    return { outcome: "not_released" };
+  }
+
+  try {
+    await pool.query(`UPDATE learn_homework_submissions SET can_appeal = $2 WHERE id = $1`, [submissionId, canAppeal]);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_APPEAL_ACCESS] Updating can_appeal on ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
+
+  const loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  if (loaded.outcome !== "found") {
+    throw new Error(`Submission ${submissionId} could not be read back`);
+  }
+  return { outcome: "updated", submission: loaded.submission };
+};
+
+// ===========================================================================
 // POST /learn/classes/:classId/homeworks/:homeworkId/appeal
 // ===========================================================================
 export type AppealHomeworkResult =
@@ -1260,7 +1806,8 @@ export type AppealHomeworkResult =
       studentUsername: string;
     }
   | { outcome: "not_found" }
-  | { outcome: "not_corrected" }
+  | { outcome: "not_released" }
+  | { outcome: "appeals_closed" }
   | { outcome: "already_appealed" };
 
 export const appealHomeworkSubmission = async (
@@ -1298,16 +1845,17 @@ export const appealHomeworkSubmission = async (
 
   let submissionId = "";
   let homeworkTitle = "";
-  let abortOutcome: "not_found" | "not_corrected" | "already_appealed" | null = null;
+  let abortOutcome: "not_found" | "not_released" | "appeals_closed" | "already_appealed" | null = null;
   try {
     await client.query("BEGIN");
     const locked = await client.query<{
       id: string;
       status: LearnHomeworkSubmissionStatus;
-      appealed_at: Date | null;
+      can_appeal: boolean;
+      total_score: number | null;
       homework_title: string;
     }>(
-      `SELECT s.id, s.status, s.appealed_at, h.title AS homework_title
+      `SELECT s.id, s.status, s.can_appeal, s.total_score, h.title AS homework_title
          FROM learn_homework_submissions s
          JOIN learn_homeworks h ON h.id = s.homework_id
         WHERE s.homework_id = $1 AND h.class_id = $2 AND s.student_id = $3
@@ -1318,15 +1866,31 @@ export const appealHomeworkSubmission = async (
     if (subRow === undefined) {
       abortOutcome = "not_found";
       await client.query("ROLLBACK");
-    } else if (subRow.appealed_at !== null || subRow.status === "appealed" || subRow.status === "resolved") {
+    } else if (subRow.status === "appealed") {
       abortOutcome = "already_appealed";
       await client.query("ROLLBACK");
-    } else if (subRow.status !== "corrected") {
-      abortOutcome = "not_corrected";
+    } else if (subRow.status !== "released") {
+      abortOutcome = "not_released";
+      await client.query("ROLLBACK");
+    } else if (!subRow.can_appeal) {
+      abortOutcome = "appeals_closed";
       await client.query("ROLLBACK");
     } else {
       submissionId = subRow.id;
       homeworkTitle = subRow.homework_title;
+      const roundRes = await client.query<{ next_round: number }>(
+        `SELECT coalesce(max(round_number), 0)::int + 1 AS next_round
+           FROM learn_homework_appeals
+          WHERE submission_id = $1`,
+        [subRow.id],
+      );
+      const nextRound = roundRes.rows[0]?.next_round ?? 1;
+      await client.query(
+        `INSERT INTO learn_homework_appeals
+           (submission_id, homework_id, student_id, round_number, student_message, previous_score, decision)
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending')`,
+        [subRow.id, homeworkId, userId, nextRound, message, subRow.total_score],
+      );
       await client.query(
         `UPDATE learn_homework_submissions
             SET status = 'appealed', appeal_message = $2, appealed_at = now()
@@ -1364,27 +1928,34 @@ export const appealHomeworkSubmission = async (
 };
 
 // ===========================================================================
-// POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/resolve-appeal
+// POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/appeal-decision
+// Teacher approves an appeal (-> back to Ungraded) OR rejects it (-> stays Released with allowReappeal).
 // ===========================================================================
-export type ResolveAppealResult =
-  | { outcome: "resolved"; submission: LearnHomeworkSubmissionDetailView; studentId: string; homeworkTitle: string }
+export type DecideAppealResult =
+  | {
+      outcome: "decided";
+      decision: "approved" | "rejected";
+      allowReappeal: boolean;
+      submission: LearnHomeworkSubmissionDetailView;
+      studentId: string;
+      homeworkTitle: string;
+    }
   | { outcome: "not_found" }
   | { outcome: "not_owner" }
   | { outcome: "submission_not_found" }
-  | { outcome: "not_appealed" }
-  | { outcome: "invalid_grade"; message: string };
+  | { outcome: "not_appealed" };
 
-export const resolveHomeworkAppeal = async (
+export const decideHomeworkAppeal = async (
   ownerId: string,
   classId: string,
   homeworkId: string,
   submissionId: string,
   input: {
-    resolutionNote: string;
-    grades?: { questionId: string; pointsAwarded: number; feedback: string }[] | undefined;
-    overallFeedback?: string | undefined;
+    decision: "approved" | "rejected";
+    teacherComment: string;
+    allowReappeal: boolean;
   },
-): Promise<ResolveAppealResult> => {
+): Promise<DecideAppealResult> => {
   let membership;
   try {
     membership = await pool.query<{ role: LearnClassRole }>(
@@ -1392,7 +1963,7 @@ export const resolveHomeworkAppeal = async (
       [classId, ownerId],
     );
   } catch (err) {
-    process.stderr.write(`[LEARN_HW_RESOLVE] Checking ownership in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
+    process.stderr.write(`[LEARN_HW_APPEAL_DECIDE] Checking ownership in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
     throw err;
   }
   const memberRow = membership.rows[0];
@@ -1407,27 +1978,22 @@ export const resolveHomeworkAppeal = async (
   try {
     client = await pool.connect();
   } catch (err) {
-    process.stderr.write(`[LEARN_HW_RESOLVE] Getting a database connection failed: ${inspect(err, { depth: null })}\n`);
+    process.stderr.write(`[LEARN_HW_APPEAL_DECIDE] Getting a database connection failed: ${inspect(err, { depth: null })}\n`);
     throw err;
   }
 
   let studentId = "";
   let homeworkTitle = "";
-  let abortOutcome:
-    | { outcome: "submission_not_found" }
-    | { outcome: "not_appealed" }
-    | { outcome: "invalid_grade"; message: string }
-    | null = null;
+  let abortOutcome: "submission_not_found" | "not_appealed" | null = null;
 
   try {
     await client.query("BEGIN");
     const locked = await client.query<{
       student_id: string;
       status: LearnHomeworkSubmissionStatus;
-      overall_feedback: string;
       homework_title: string;
     }>(
-      `SELECT s.student_id, s.status, s.overall_feedback, h.title AS homework_title
+      `SELECT s.student_id, s.status, h.title AS homework_title
          FROM learn_homework_submissions s
          JOIN learn_homeworks h ON h.id = s.homework_id
         WHERE s.id = $1 AND s.homework_id = $2 AND h.class_id = $3
@@ -1436,88 +2002,87 @@ export const resolveHomeworkAppeal = async (
     );
     const subRow = locked.rows[0];
     if (subRow === undefined) {
-      abortOutcome = { outcome: "submission_not_found" };
+      abortOutcome = "submission_not_found";
       await client.query("ROLLBACK");
     } else if (subRow.status !== "appealed") {
-      abortOutcome = { outcome: "not_appealed" };
+      abortOutcome = "not_appealed";
       await client.query("ROLLBACK");
     } else {
       studentId = subRow.student_id;
       homeworkTitle = subRow.homework_title;
 
-      const questionsRes = await client.query<{ id: string; points: number }>(
-        `SELECT id, points FROM learn_homework_questions WHERE homework_id = $1`,
-        [homeworkId],
-      );
-      const maxByQuestion = new Map<string, number>();
-      let maxScore = 0;
-      for (const q of questionsRes.rows) {
-        maxByQuestion.set(q.id, q.points);
-        maxScore = maxScore + q.points;
-      }
-
-      if (input.grades !== undefined) {
-        for (const g of input.grades) {
-          const qMax = maxByQuestion.get(g.questionId);
-          if (qMax === undefined) {
-            abortOutcome = { outcome: "invalid_grade", message: "One of the graded questions doesn't belong to this homework." };
-            break;
-          }
-          if (g.pointsAwarded > qMax) {
-            abortOutcome = {
-              outcome: "invalid_grade",
-              message: `Points awarded (${g.pointsAwarded}) can't exceed the question's max points (${qMax}).`,
-            };
-            break;
-          }
-        }
-      }
-
-      if (abortOutcome !== null) {
-        await client.query("ROLLBACK");
-      } else {
-        if (input.grades !== undefined) {
-          for (const g of input.grades) {
-            await client.query(
-              `INSERT INTO learn_homework_answers (submission_id, question_id, points_awarded, feedback)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (submission_id, question_id)
-               DO UPDATE SET points_awarded = $3, feedback = $4`,
-              [submissionId, g.questionId, g.pointsAwarded, g.feedback],
-            );
-          }
-        }
-        const totalRes = await client.query<{ total: number }>(
-          `SELECT coalesce(sum(points_awarded), 0)::int AS total
-             FROM learn_homework_answers
+      if (input.decision === "approved") {
+        await client.query(
+          `UPDATE learn_homework_appeals
+              SET decision = 'approved',
+                  teacher_comment = $2,
+                  decided_by = $3,
+                  decided_at = now()
+            WHERE id = (
+              SELECT id FROM learn_homework_appeals
+               WHERE submission_id = $1 AND decision = 'pending'
+               ORDER BY round_number DESC
+               LIMIT 1
+            )`,
+          [submissionId, input.teacherComment, ownerId],
+        );
+        // Send back to Ungraded (status = 'submitted') and flag as approved appeal pending re-grade.
+        await client.query(
+          `UPDATE learn_homework_submissions
+              SET status = 'submitted',
+                  appeal_regrade_pending = true,
+                  resolution_note = $2,
+                  ai_draft_total_score = NULL,
+                  ai_draft_overall_feedback = '',
+                  ai_draft_provider = NULL,
+                  ai_draft_model = NULL,
+                  ai_draft_graded_at = NULL,
+                  ai_draft_needs_review = false
+            WHERE id = $1`,
+          [submissionId, input.teacherComment || null],
+        );
+        await client.query(
+          `UPDATE learn_homework_answers
+              SET ai_draft_points = NULL, ai_draft_feedback = '', ai_draft_needs_review = false
             WHERE submission_id = $1`,
           [submissionId],
         );
-        const totalScore = totalRes.rows[0]?.total ?? 0;
-        const nextOverallFeedback =
-          input.overallFeedback !== undefined ? input.overallFeedback : subRow.overall_feedback;
-
+      } else {
+        await client.query(
+          `UPDATE learn_homework_appeals
+              SET decision = 'rejected',
+                  teacher_comment = $2,
+                  allow_reappeal = $3,
+                  decided_by = $4,
+                  decided_at = now()
+            WHERE id = (
+              SELECT id FROM learn_homework_appeals
+               WHERE submission_id = $1 AND decision = 'pending'
+               ORDER BY round_number DESC
+               LIMIT 1
+            )`,
+          [submissionId, input.teacherComment, input.allowReappeal, ownerId],
+        );
         await client.query(
           `UPDATE learn_homework_submissions
-              SET status = 'resolved',
-                  total_score = $2,
-                  max_score = $3,
-                  overall_feedback = $4,
-                  resolution_note = $5,
+              SET status = 'released',
+                  can_appeal = $2,
+                  appeal_regrade_pending = false,
+                  resolution_note = $3,
                   resolved_at = now(),
-                  resolved_by = $6
+                  resolved_by = $4
             WHERE id = $1`,
-          [submissionId, totalScore, maxScore, nextOverallFeedback, input.resolutionNote, ownerId],
+          [submissionId, input.allowReappeal, input.teacherComment, ownerId],
         );
-        await client.query("COMMIT");
       }
+      await client.query("COMMIT");
     }
   } catch (err) {
-    process.stderr.write(`[LEARN_HW_RESOLVE] Resolving appeal on submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    process.stderr.write(`[LEARN_HW_APPEAL_DECIDE] Deciding appeal on ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
     try {
       await client.query("ROLLBACK");
     } catch (rbErr) {
-      process.stderr.write(`[LEARN_HW_RESOLVE] Rollback failed: ${inspect(rbErr, { depth: null })}\n`);
+      process.stderr.write(`[LEARN_HW_APPEAL_DECIDE] Rollback failed: ${inspect(rbErr, { depth: null })}\n`);
     }
     throw err;
   } finally {
@@ -1525,14 +2090,16 @@ export const resolveHomeworkAppeal = async (
   }
 
   if (abortOutcome !== null) {
-    return abortOutcome;
+    return { outcome: abortOutcome };
   }
   const loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
   if (loaded.outcome !== "found") {
-    throw new Error(`Resolved submission ${submissionId} could not be read back`);
+    throw new Error(`Submission ${submissionId} could not be read back`);
   }
   return {
-    outcome: "resolved",
+    outcome: "decided",
+    decision: input.decision,
+    allowReappeal: input.allowReappeal,
     submission: loaded.submission,
     studentId: studentId,
     homeworkTitle: homeworkTitle,

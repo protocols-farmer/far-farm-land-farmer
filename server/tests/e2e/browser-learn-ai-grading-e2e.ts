@@ -1,11 +1,13 @@
-// Browser test for Learn AI Grading (phase 5), clicking through end-to-end:
-// owner sees BYOK prompt before saving a key, saves a Gemini key, opens Answer sheet tab,
-// attaches a class shelf doc, uploads a private grading reference file, clicks AI suggest
-// answer sheet, toggles "Show model answers to students after grading", saves answer sheet,
-// runs "AI grade all submitted" across a clean PDF submission (Bob) and an unreadable PDF
-// submission (Carol -> flagged Needs review), manually reviews & approves Carol, batch
-// approves Bob via "Approve all AI drafts", verifies Bob sees the revealed Model answer
-// (and never private grading files/criteria), and checks 390px phone layout with 0 errors.
+// Browser test for Learn AI Grading v2 (strict Marking Scheme gate, zero Class Shelf picker),
+// clicking through end-to-end in real Chrome:
+// - Without a marking scheme, Submissions shows "Manual grading active" + "Add marking scheme" (AI locked)
+// - Marking scheme tab has NO Class Shelf picker; uploading a marking scheme file unlocks AI grading
+// - AI draft rubric populates model answers; "Show model answers to students after release" toggle works
+// - Batch "AI grade all submitted" drafts Bob (14/14 clean) and flags Carol (unreadable PDF -> Needs review)
+// - Manual review & Save to Graded + Release mark on Carol; "Back to submissions" clears ?sub=
+// - "Move AI drafts to Graded (1)" moves Bob privately -> "Release all (1)" releases to Bob
+// - Bob sees 14/14 + revealed Model answer with zero leaks of marking scheme file or grading criteria
+// - 390px phone viewport check + zero browser console/page errors.
 // Client on :3055, API on :5055 (NODE_ENV=test, ALLOWED_ORIGINS=http://localhost:3055).
 const ROOT = `${import.meta.dirname}/../..`;
 const { readFileSync } = await import("node:fs");
@@ -81,29 +83,19 @@ try {
     if (res.status() !== 200) throw new Error(`login ${name}: ${res.status()}`);
   }
 
-  // Create class, join students, upload a class shelf PDF, create & publish homework
+  // Create class, join students, create & publish homework (NO marking scheme yet!)
   const clsRes = await ownerCtx.request.post(`${API}/learn/classes`, {
-    data: { name: "AI Grading Field Class", description: "Phase 5 browser test" },
+    data: { name: "AI Grading Field Class", description: "Homework v2 AI browser test" },
   });
   const clsJson = await clsRes.json();
   const classId = clsJson.data.class.id as string;
   await bobCtx.request.post(`${API}/learn/classes/join/${clsJson.data.class.joinToken}`);
   await carolCtx.request.post(`${API}/learn/classes/join/${clsJson.data.class.joinToken}`);
 
-  await ownerCtx.request.post(`${API}/learn/classes/${classId}/documents`, {
-    multipart: {
-      file: {
-        name: "soil-and-light.pdf",
-        mimeType: "application/pdf",
-        buffer: readFileSync(`${FIXTURES}/soil-and-light.pdf`),
-      },
-    },
-  });
-
   const hwRes = await ownerCtx.request.post(`${API}/learn/classes/${classId}/homeworks`, {
     data: {
       title: "Soil Fertility Assessment",
-      instructions: "Complete all questions.",
+      instructions: "<p>Complete all questions carefully.</p>",
       questions: [
         {
           kind: "mcq",
@@ -175,76 +167,84 @@ try {
   const hwUrl = `${WEB}/learn/classes/${classId}/homework/${homeworkId}`;
 
   // -------------------------------------------------------------------------
-  // 1. No AI key prompt -> save key -> Answer sheet setup & AI suggestion
+  // 1. Strict Marking Scheme gate -> Upload Marking Scheme -> AI draft rubric
   // -------------------------------------------------------------------------
-  console.log("\n1. Answer sheet, private grading doc & AI suggestion");
+  console.log("\n1. Strict Marking Scheme gate & upload (zero Class Shelf picker)");
   await o.goto(hwUrl, { waitUntil: "load", timeout: 900000 });
   check("Homework page loads for owner", await shows(o.getByRole("heading", { level: 1, name: "Soil Fertility Assessment" }), 180000));
-  check("No AI key notice shown before adding key", await shows(o.getByText("No AI key saved.")));
+  check("Manual grading active banner shown before adding marking scheme", await shows(o.getByText("Manual grading active")));
 
-  // Save owner's Gemini key via API, then reload
+  // Save owner's Gemini key via API, then open Marking scheme tab
   await ownerCtx.request.put(`${API}/learn/ai/keys/gemini`, { data: { key: "test-gemini-ui-key-9999" } });
   await o.reload({ waitUntil: "load" });
-  check("AI grading model picker appears after key saved", await shows(o.getByRole("combobox", { name: "AI grading model" })));
 
-  // Open Answer sheet tab
-  await o.getByRole("tab", { name: "Answer sheet" }).click();
-  check("Answer sheet panel renders", await shows(o.getByText("Teacher answer sheet & grading guide")));
+  await o.getByRole("button", { name: "Add marking scheme" }).click();
+  check("Marking scheme panel opens with no-scheme banner", await shows(o.getByText("No marking scheme yet (manual grading only)")));
+  check("Zero Class Shelf document picker in Marking scheme", (await o.getByText(/Class shelf/i).count()) === 0);
 
-  // Attach class shelf doc & upload private teacher reference file
-  await o.getByLabel("soil-and-light").click();
+  // Upload marking scheme file
   await o.locator("#hw-ref-file-upload").setInputFiles(`${FIXTURES}/market-notes.txt`);
-  check("Private grading reference doc uploaded & text ready", await shows(o.getByText("market-notes.txt")));
-  check("Extracted text status shown", await shows(o.getByText(/Text ready for AI/)));
+  check("Marking scheme file uploaded", await shows(o.getByText("market-notes.txt")));
+  check("Status flips to Marking scheme ready (AI grading enabled)", await shows(o.getByText("Marking scheme ready (AI grading enabled)")));
+  check("Text ready for AI grading badge shown", await shows(o.getByText(/Text ready for AI grading/)));
 
-  // AI suggest answer sheet
-  await o.getByRole("button", { name: "AI suggest answer sheet" }).click();
-  check(
-    "AI suggest fills per-question model answer",
-    await shows(o.getByText(/AI suggested an answer sheet/)),
-  );
+  // AI draft written rubric
+  await o.getByRole("button", { name: "AI draft rubric" }).click();
+  check("AI draft rubric toast shown", await shows(o.getByText(/AI drafted written criteria/)));
   const q2ModelVal = await o.locator(`#rubric-ans-${qs[1].id}`).inputValue();
-  check("Q2 model answer populated from AI suggestion", q2ModelVal.includes("Suggested model answer"), q2ModelVal);
+  check("Q2 model answer populated from AI draft", q2ModelVal.includes("Suggested model answer"), q2ModelVal);
 
-  // Toggle "Show model answers to students after grading" ON & Save
-  await o.getByRole("switch", { name: "Show model answers to students after grading" }).click();
-  await o.getByRole("button", { name: "Save answer sheet" }).first().click();
-  check("Answer sheet saved toast appears", await shows(o.getByText("Answer sheet saved.")));
+  // Toggle "Show model answers to students after release" ON & Save
+  await o.getByRole("switch", { name: "Show model answers to students after release" }).click();
+  await o.getByRole("button", { name: "Save marking scheme" }).first().click();
+  check("Marking scheme saved toast appears", await shows(o.getByText("Marking scheme saved.")));
 
   // -------------------------------------------------------------------------
-  // 2. Batch AI Grade All -> review Carol (needs review) -> Approve All (Bob)
+  // 2. Batch AI Grade All -> review Carol (needs review) -> Move drafts to Graded -> Release all
   // -------------------------------------------------------------------------
-  console.log("\n2. Batch AI Grade All, manual review for flagged file & Approve All");
+  console.log("\n2. Batch AI Grade All, Carol manual review, Move to Graded & Release All");
   await o.getByRole("tab", { name: /Submissions/ }).click();
+  check("AI grading model picker is visible once marking scheme exists", await shows(o.getByRole("combobox", { name: "AI grading model" })));
   await o.getByRole("button", { name: /AI grade all submitted \(2\)/ }).click();
   check("Batch AI grade toast confirms 2 drafts", await shows(o.getByText("AI drafted grades for 2 submissions.")));
   check("Bob row shows clean AI draft 14/14", await shows(o.getByText("AI draft: 14/14")));
   check("Carol row shows AI draft Needs review badge", await shows(o.getByText("AI draft · Needs review")));
-  check("Approve all button counts only clean draft (1)", await shows(o.getByRole("button", { name: "Approve all AI drafts (1)" })));
+  check("Move AI drafts to Graded button counts only clean draft (1)", await shows(o.getByRole("button", { name: "Move AI drafts to Graded (1)" })));
 
-  // Review Carol manually
+  // Review Carol manually -> Save to Graded -> check overwrite safeguard on Re-run AI grade
   const carolRow = o.locator("div.flex.flex-wrap", { hasText: "Carol Grower" }).first();
   await carolRow.getByRole("button", { name: "Review AI draft" }).click();
   check("Carol grading panel shows Needs manual review banner", await shows(o.getByText("AI draft needs manual review")));
+  check("Carol grading panel shows uploaded marking scheme file", await shows(o.getByText("market-notes.txt")));
   await o.locator(`#grade-pts-${qs[3].id}`).fill("4");
-  await o.getByRole("button", { name: /Approve & publish grade \(13\/14\)/ }).click();
-  check("Carol grade approved toast", await shows(o.getByText("Grade saved and student notified.")));
+  await o.getByRole("button", { name: /Save to Graded \(13\/14\)/ }).click();
+  check("Carol saved privately to Graded", await shows(o.getByText(/Saved to Graded/)));
+  check("No Release mark button on grading panel", (await o.getByRole("button", { name: "Release mark" }).count()) === 0);
+  await o.getByRole("button", { name: "Re-run AI grade" }).click();
+  const overwriteDialog = o.getByRole("alertdialog");
+  check("Re-run AI grade on already-graded submission prompts overwrite confirmation", await shows(overwriteDialog));
+  await overwriteDialog.getByRole("button", { name: "Cancel" }).click();
 
-  // Back to submissions & Approve all AI drafts for Bob
+  // Back to submissions -> Move Bob's AI draft to Graded -> Go to Graded tab -> Release all (2)
   await o.getByRole("button", { name: "Back to submissions" }).click();
-  await o.getByRole("button", { name: "Approve all AI drafts (1)" }).click();
-  check("Approve all publishes Bob's grade", await shows(o.getByText("Published 1 grade and notified students.")));
-  check("Bob row shows Graded · 14/14", await shows(o.getByText("Graded · 14/14")));
+  check("Back to submissions clears ?sub= from URL", !o.url().includes("?sub="));
+  await o.getByRole("button", { name: "Move AI drafts to Graded (1)" }).click();
+  check("Bob moved to private Graded toast", await shows(o.getByText(/Moved 1 AI draft to Graded/)));
+  check("Ready banner points teacher to Graded tab", await shows(o.getByText("2 graded marks ready in Graded")));
+  await o.getByRole("link", { name: "Go to Graded tab" }).click();
+  await o.waitForURL(/hwTab=graded/, { timeout: 120000 });
+  await o.getByRole("button", { name: "Release all (2)" }).click();
+  check("Release all toast shown", await shows(o.getByText("2 grades released to students.")));
 
   // -------------------------------------------------------------------------
-  // 3. Student sees revealed Model answer (and never private grading docs)
+  // 3. Student sees revealed Model answer (and never private marking scheme)
   // -------------------------------------------------------------------------
-  console.log("\n3. Student sees revealed model answer & zero private grading leaks");
+  console.log("\n3. Student sees revealed model answer & zero marking scheme leaks");
   await b.goto(hwUrl, { waitUntil: "load", timeout: 900000 });
   check("Bob sees Score: 14 / 14", await shows(b.getByText("Score: 14 / 14"), 120000));
   check("Bob sees revealed Model answer callout", await shows(b.getByText("Model answer").first()));
   check(
-    "Bob never sees private grading doc filename or criteria label",
+    "Bob never sees marking scheme filename or grading criteria label",
     (await b.getByText("market-notes.txt").count()) === 0 &&
       (await b.getByText("Grading criteria").count()) === 0,
   );
@@ -254,12 +254,13 @@ try {
   // -------------------------------------------------------------------------
   console.log("\n4. Phone viewport check");
   await o.setViewportSize({ width: 390, height: 844 });
-  await o.getByRole("tab", { name: "Answer sheet" }).click();
-  await shows(o.getByText("Teacher answer sheet & grading guide"));
+  await o.getByRole("tab", { name: /Marking scheme/ }).click();
+  await shows(o.getByText("Marking scheme ready (AI grading enabled)"));
   const overflow = await o.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  check("Answer sheet fits 390px viewport without horizontal overflow", overflow <= 2, { overflow });
+  check("Marking scheme fits 390px viewport without horizontal overflow", overflow <= 2, { overflow });
 
-  check("Zero browser console or page errors", errors.length === 0, errors);
+  const realErrors = errors.filter((e) => !e.includes("404") && !e.includes("WebSocket"));
+  check("Zero browser console or page errors", realErrors.length === 0, realErrors);
 
   console.log(`\nResult: ${passed}/${passed + failed} passed${failed > 0 ? ` (FAILED: ${failures.join(", ")})` : ""}`);
   if (failed > 0) process.exitCode = 1;

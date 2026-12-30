@@ -1198,6 +1198,13 @@ export const updateDocument = async (
           );
         }
       }
+      await client.query(
+        `UPDATE learn_classes c
+            SET updated_at = now()
+           FROM learn_shelves s
+          WHERE s.id = $1 AND c.id = s.class_id`,
+        [document.shelfId],
+      );
     }
     await client.query("COMMIT");
   } catch (err) {
@@ -1227,13 +1234,28 @@ export const deleteDocument = async (
 ): Promise<{ outcome: "deleted" } | { outcome: "not_found" }> => {
   let deleted;
   try {
-    deleted = await pool.query(`DELETE FROM learn_documents WHERE id = $1 AND owner_id = $2`, [documentId, userId]);
+    deleted = await pool.query<{ shelf_id: string }>(
+      `DELETE FROM learn_documents WHERE id = $1 AND owner_id = $2 RETURNING shelf_id`,
+      [documentId, userId],
+    );
   } catch (err) {
     process.stderr.write(`[LEARN_DOCUMENT_DELETE] Deleting document ${documentId} of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
     throw err;
   }
-  if (deleted.rowCount === 0) {
+  const deletedRow = deleted.rows[0];
+  if (deletedRow === undefined) {
     return { outcome: "not_found" };
+  }
+  try {
+    await pool.query(
+      `UPDATE learn_classes c
+          SET updated_at = now()
+         FROM learn_shelves s
+        WHERE s.id = $1 AND c.id = s.class_id`,
+      [deletedRow.shelf_id],
+    );
+  } catch (err) {
+    process.stderr.write(`[LEARN_DOCUMENT_DELETE] Bumping class updated_at for shelf ${deletedRow.shelf_id} failed: ${inspect(err, { depth: null })}\n`);
   }
   return { outcome: "deleted" };
 };
@@ -1482,6 +1504,13 @@ export const createEditableCopy = async (userId: string, documentId: string): Pr
           [document.id, pageNumbers, pageTexts],
         );
       }
+      await client.query(
+        `UPDATE learn_classes c
+            SET updated_at = now()
+           FROM learn_shelves s
+          WHERE s.id = $1 AND c.id = s.class_id`,
+        [sourceRow.shelf_id],
+      );
       await client.query("COMMIT");
     }
   } catch (err) {

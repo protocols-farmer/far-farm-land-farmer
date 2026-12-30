@@ -10,6 +10,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { inspect } from "node:util";
 import multer from "multer";
 import { z } from "zod";
+import { pool } from "../../db/psql.ts";
 import { redis } from "../../db/redis.ts";
 import { cloudinary } from "../../db/cloudinary.ts";
 import {
@@ -21,6 +22,7 @@ import { markOfflineInRoom, publishToMembers, publishToRoom, publishToUser } fro
 import { notifyNotice } from "../notifications/notifications.service.ts";
 import {
   banClassMemberSchema,
+  classHistoryQuerySchema,
   classJoinLinkSchema,
   copyDocumentToClassSchema,
   createClassSchema,
@@ -48,6 +50,7 @@ import {
   joinClassByToken,
   leaveClass,
   listClasses,
+  listClassHistory,
   listUserClassInvites,
   previewClassByJoinToken,
   removeClassMember,
@@ -251,9 +254,26 @@ export const acceptClassInviteController = async (req: Request, res: Response): 
       roomId: result.chatRoomId,
       isDirectMessage: false,
     });
+    await publishToUser(result.ownerId, result.chatRoomId, "ROSTER_UPDATED", {});
+    await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: result.classId });
   } catch (err) {
     process.stderr.write(
       `[LEARN_CLASS_INVITE_ACCEPT] Broadcasting join for ${authUser.userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  try {
+    await notifyNotice({
+      recipientId: result.ownerId,
+      type: "LEARN_CLASS_MEMBER_JOINED",
+      title: `New member in ${result.className}`,
+      body: `@${result.memberUsername} accepted your invite and joined the class.`,
+      link: `/learn/classes/${result.classId}?tab=members`,
+      postId: null,
+      opportunityId: null,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_INVITE_ACCEPT] Notifying owner ${result.ownerId} of invite acceptance failed: ${inspect(err, { depth: null })}\n`,
     );
   }
   res.status(200).json({ data: { class: result.learnClass } });
@@ -286,6 +306,29 @@ export const declineClassInviteController = async (req: Request, res: Response):
   if (result.outcome === "not_found") {
     res.status(404).json({ error: { code: "INVITE_NOT_FOUND", message: "That invite is no longer available." } });
     return;
+  }
+  try {
+    await publishToUser(result.ownerId, "", "ROSTER_UPDATED", {});
+    await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: result.classId });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_INVITE_DECLINE] Broadcasting decline to owner ${result.ownerId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  try {
+    await notifyNotice({
+      recipientId: result.ownerId,
+      type: "LEARN_CLASS_INVITE_DECLINED",
+      title: `Invite declined for ${result.className}`,
+      body: `@${result.declinerUsername} declined your class invite.`,
+      link: `/learn/classes/${result.classId}?tab=members&membersTab=pending`,
+      postId: null,
+      opportunityId: null,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_INVITE_DECLINE] Notifying owner ${result.ownerId} of invite decline failed: ${inspect(err, { depth: null })}\n`,
+    );
   }
   res.status(200).json({ data: { declined: true } });
 };
@@ -372,13 +415,20 @@ export const joinClassByTokenController = async (req: Request, res: Response): P
         type: "LEARN_CLASS_JOIN_REQUEST",
         title: `Join request for ${result.className}`,
         body: `@${result.requesterUsername} asked to join your class.`,
-        link: `/learn/classes/${result.classId}`,
+        link: `/learn/classes/${result.classId}?tab=members&membersTab=pending`,
         postId: null,
         opportunityId: null,
       });
     } catch (err) {
       process.stderr.write(
         `[LEARN_CLASS_JOIN] Notifying owner ${result.ownerId} of join request failed: ${inspect(err, { depth: null })}\n`,
+      );
+    }
+    try {
+      await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: result.classId });
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_CLASS_JOIN] Sending LEARN_SYNC to owner ${result.ownerId} failed: ${inspect(syncErr, { depth: null })}\n`,
       );
     }
     res.status(202).json({ data: { status: "requested", requestId: result.requestId, classId: result.classId } });
@@ -396,9 +446,26 @@ export const joinClassByTokenController = async (req: Request, res: Response): P
       roomId: result.chatRoomId,
       isDirectMessage: false,
     });
+    await publishToUser(result.ownerId, result.chatRoomId, "ROSTER_UPDATED", {});
+    await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: result.classId });
   } catch (err) {
     process.stderr.write(
       `[LEARN_CLASS_JOIN] Broadcasting join for ${authUser.userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  try {
+    await notifyNotice({
+      recipientId: result.ownerId,
+      type: "LEARN_CLASS_MEMBER_JOINED",
+      title: `New member in ${result.className}`,
+      body: `@${result.memberUsername} joined via your join link.`,
+      link: `/learn/classes/${result.classId}?tab=members`,
+      postId: null,
+      opportunityId: null,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_JOIN] Notifying owner ${result.ownerId} of link join failed: ${inspect(err, { depth: null })}\n`,
     );
   }
   res.status(200).json({ data: { status: "joined", class: result.learnClass } });
@@ -486,6 +553,13 @@ export const updateClassController = async (req: Request, res: Response): Promis
         `[LEARN_CLASS_UPDATE] Broadcasting ROOM_UPDATED for ${result.chatRoomId} failed: ${inspect(err, { depth: null })}\n`,
       );
     }
+  }
+  try {
+    await publishToMembers(result.chatRoomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_UPDATE] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
   }
   res.status(200).json({ data: { class: result.learnClass } });
 };
@@ -685,6 +759,13 @@ export const inviteToClassController = async (req: Request, res: Response): Prom
         `[LEARN_CLASS_INVITE] Notifying ${result.member.userId} of approval failed: ${inspect(err, { depth: null })}\n`,
       );
     }
+    try {
+      await publishToUser(result.member.userId, "", "LEARN_SYNC", { classId: classId.data });
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_CLASS_INVITE] Sending LEARN_SYNC to ${result.member.userId} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
     res.status(200).json({ data: { status: "joined", member: result.member } });
     return;
   }
@@ -702,6 +783,13 @@ export const inviteToClassController = async (req: Request, res: Response): Prom
   } catch (err) {
     process.stderr.write(
       `[LEARN_CLASS_INVITE] Notifying ${result.invite.user.id} of invite failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  try {
+    await publishToUser(result.invite.user.id, "", "LEARN_SYNC", { classId: classId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_INVITE] Sending LEARN_SYNC to ${result.invite.user.id} failed: ${inspect(syncErr, { depth: null })}\n`,
     );
   }
   res.status(201).json({ data: { status: "invited", invite: result.invite } });
@@ -747,6 +835,13 @@ export const cancelClassInviteController = async (req: Request, res: Response): 
   if (result.outcome === "invite_not_found") {
     res.status(404).json({ error: { code: "INVITE_NOT_FOUND", message: "We couldn't find that invite." } });
     return;
+  }
+  try {
+    await publishToUser(result.invitedUserId, "", "LEARN_SYNC", { classId: classId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_INVITE_CANCEL] Sending LEARN_SYNC to ${result.invitedUserId} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
   }
   res.status(200).json({ data: { cancelled: true } });
 };
@@ -837,6 +932,13 @@ export const approveClassRequestController = async (req: Request, res: Response)
       `[LEARN_CLASS_REQ_APPROVE] Notifying ${result.member.userId} of approval failed: ${inspect(err, { depth: null })}\n`,
     );
   }
+  try {
+    await publishToUser(result.member.userId, "", "LEARN_SYNC", { classId: classId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_REQ_APPROVE] Sending LEARN_SYNC to ${result.member.userId} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
   res.status(200).json({ data: { member: result.member } });
 };
 
@@ -896,6 +998,13 @@ export const declineClassRequestController = async (req: Request, res: Response)
       `[LEARN_CLASS_REQ_DECLINE] Notifying ${result.requesterId} of decline failed: ${inspect(err, { depth: null })}\n`,
     );
   }
+  try {
+    await publishToUser(result.requesterId, "", "LEARN_SYNC", { classId: classId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_REQ_DECLINE] Sending LEARN_SYNC to ${result.requesterId} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
   res.status(200).json({ data: { declined: true } });
 };
 
@@ -936,10 +1045,27 @@ export const leaveClassController = async (req: Request, res: Response): Promise
   try {
     await publishToUser(authUser.userId, result.chatRoomId, "ROOM_LEFT", { roomId: result.chatRoomId });
     await publishToRoom(result.chatRoomId, "USER_LEFT", { user: { id: authUser.userId } });
+    await publishToUser(result.ownerId, result.chatRoomId, "ROSTER_UPDATED", {});
+    await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: classId.data });
     await markOfflineInRoom(result.chatRoomId, authUser.userId);
   } catch (err) {
     process.stderr.write(
       `[LEARN_CLASS_LEAVE] Broadcasting leave for ${authUser.userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  try {
+    await notifyNotice({
+      recipientId: result.ownerId,
+      type: "LEARN_CLASS_MEMBER_LEFT",
+      title: `Member left ${result.className}`,
+      body: `@${result.memberUsername} left your class.`,
+      link: `/learn/classes/${classId.data}?tab=members`,
+      postId: null,
+      opportunityId: null,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_LEAVE] Notifying owner ${result.ownerId} of leave failed: ${inspect(err, { depth: null })}\n`,
     );
   }
   res.status(200).json({ data: { left: true } });
@@ -992,11 +1118,27 @@ export const removeClassMemberController = async (req: Request, res: Response): 
   }
   try {
     await publishToUser(targetUserId.data, result.chatRoomId, "ROOM_LEFT", { roomId: result.chatRoomId });
+    await publishToUser(targetUserId.data, "", "LEARN_SYNC", { classId: classId.data });
     await publishToRoom(result.chatRoomId, "USER_LEFT", { user: { id: targetUserId.data } });
     await markOfflineInRoom(result.chatRoomId, targetUserId.data);
   } catch (err) {
     process.stderr.write(
       `[LEARN_CLASS_REMOVE] Broadcasting removal of ${targetUserId.data} failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  try {
+    await notifyNotice({
+      recipientId: targetUserId.data,
+      type: "LEARN_CLASS_MEMBER_KICKED",
+      title: `Removed from ${result.className}`,
+      body: "The class owner removed you from this class.",
+      link: "/learn/classes",
+      postId: null,
+      opportunityId: null,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_REMOVE] Notifying ${targetUserId.data} of removal failed: ${inspect(err, { depth: null })}\n`,
     );
   }
   res.status(200).json({ data: { removed: true } });
@@ -1065,6 +1207,29 @@ export const banClassMemberController = async (req: Request, res: Response): Pro
       );
     }
   }
+  try {
+    const reasonText = parsed.data.reason.trim();
+    await notifyNotice({
+      recipientId: targetUserId.data,
+      type: "LEARN_CLASS_MEMBER_BANNED",
+      title: `Banned from ${result.className}`,
+      body: reasonText ? `You were banned from this class. Reason: ${reasonText}` : "You were banned from this class.",
+      link: "/learn/classes",
+      postId: null,
+      opportunityId: null,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_BAN] Notifying ${targetUserId.data} of ban failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  try {
+    await publishToUser(targetUserId.data, "", "LEARN_SYNC", { classId: classId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_BAN] Sending LEARN_SYNC to ${targetUserId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
   res.status(200).json({ data: { ban: result.ban } });
 };
 
@@ -1110,7 +1275,70 @@ export const unbanClassMemberController = async (req: Request, res: Response): P
     res.status(404).json({ error: { code: "BAN_NOT_FOUND", message: "That person isn't banned from this class." } });
     return;
   }
+  try {
+    await notifyNotice({
+      recipientId: targetUserId.data,
+      type: "LEARN_CLASS_MEMBER_UNBANNED",
+      title: `Unbanned from ${result.className}`,
+      body: "You can now be invited or rejoin this class.",
+      link: "/learn/classes",
+      postId: null,
+      opportunityId: null,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_UNBAN] Notifying ${targetUserId.data} of unban failed: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+  try {
+    await publishToUser(targetUserId.data, "", "LEARN_SYNC", { classId: classId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_UNBAN] Sending LEARN_SYNC to ${targetUserId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
   res.status(200).json({ data: { unbanned: true } });
+};
+
+// ===========================================================================
+// GET /learn/classes/:classId/history
+// ===========================================================================
+export const listClassHistoryController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  if (!classId.success) {
+    classNotFound(res);
+    return;
+  }
+  const parsedQuery = classHistoryQuerySchema.safeParse(req.query);
+  if (!parsedQuery.success) {
+    validationFailed(res, "Please check the history page parameters.", parsedQuery.error);
+    return;
+  }
+
+  let result;
+  try {
+    result = await listClassHistory(authUser.userId, classId.data, parsedQuery.data);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_HISTORY] Listing history of class ${classId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't load the class history. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    classNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+  res.status(200).json({ data: { items: result.items, nextCursor: result.nextCursor } });
 };
 
 // ===========================================================================
@@ -1296,6 +1524,20 @@ export const uploadClassDocumentController = async (req: Request, res: Response)
     res.status(502).json({ error: { code: "UPLOAD_FAILED", message: "We couldn't store that file. Please try again." } });
     return;
   }
+  try {
+    const roomRes = await pool.query<{ id: string }>(
+      `SELECT id FROM chat_rooms WHERE learn_class_id = $1`,
+      [classId.data],
+    );
+    const roomId = roomRes.rows[0]?.id;
+    if (roomId !== undefined) {
+      await publishToMembers(roomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
+    }
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_UPLOAD] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
   res.status(201).json({ data: { document: result.document } });
 };
 
@@ -1345,6 +1587,20 @@ export const createClassNoteController = async (req: Request, res: Response): Pr
     res.status(409).json({ error: { code: "LIBRARY_FULL", message: "Your library has the most documents it can hold. Delete some first." } });
     return;
   }
+  try {
+    const roomRes = await pool.query<{ id: string }>(
+      `SELECT id FROM chat_rooms WHERE learn_class_id = $1`,
+      [classId.data],
+    );
+    const roomId = roomRes.rows[0]?.id;
+    if (roomId !== undefined) {
+      await publishToMembers(roomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
+    }
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_NOTE] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
   res.status(201).json({ data: { document: result.document } });
 };
 
@@ -1392,6 +1648,20 @@ export const copyDocumentToClassController = async (req: Request, res: Response)
   if (result.outcome === "too_many_documents") {
     res.status(409).json({ error: { code: "LIBRARY_FULL", message: "Your library has the most documents it can hold. Delete some first." } });
     return;
+  }
+  try {
+    const roomRes = await pool.query<{ id: string }>(
+      `SELECT id FROM chat_rooms WHERE learn_class_id = $1`,
+      [classId.data],
+    );
+    const roomId = roomRes.rows[0]?.id;
+    if (roomId !== undefined) {
+      await publishToMembers(roomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
+    }
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_COPY] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
   }
   res.status(201).json({ data: { document: result.document } });
 };
@@ -1486,6 +1756,20 @@ export const updateClassDocumentController = async (req: Request, res: Response)
     });
     return;
   }
+  try {
+    const roomRes = await pool.query<{ id: string }>(
+      `SELECT id FROM chat_rooms WHERE learn_class_id = $1`,
+      [classId.data],
+    );
+    const roomId = roomRes.rows[0]?.id;
+    if (roomId !== undefined) {
+      await publishToMembers(roomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
+    }
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_DOC_UPDATE] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
   res.status(200).json({ data: { document: result.document } });
 };
 
@@ -1535,6 +1819,20 @@ export const reorderClassDocumentController = async (req: Request, res: Response
     documentNotFound(res);
     return;
   }
+  try {
+    const roomRes = await pool.query<{ id: string }>(
+      `SELECT id FROM chat_rooms WHERE learn_class_id = $1`,
+      [classId.data],
+    );
+    const roomId = roomRes.rows[0]?.id;
+    if (roomId !== undefined) {
+      await publishToMembers(roomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
+    }
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_DOC_REORDER] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
   res.status(200).json({ data: { document: result.document } });
 };
 
@@ -1578,6 +1876,20 @@ export const deleteClassDocumentController = async (req: Request, res: Response)
   if (result.outcome === "document_not_found") {
     documentNotFound(res);
     return;
+  }
+  try {
+    const roomRes = await pool.query<{ id: string }>(
+      `SELECT id FROM chat_rooms WHERE learn_class_id = $1`,
+      [classId.data],
+    );
+    const roomId = roomRes.rows[0]?.id;
+    if (roomId !== undefined) {
+      await publishToMembers(roomId, "LEARN_SYNC", { classId: classId.data }, authUser.userId);
+    }
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_DOC_DELETE] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
   }
   res.status(200).json({ data: { deleted: true } });
 };

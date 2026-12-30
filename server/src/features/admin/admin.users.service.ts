@@ -310,11 +310,11 @@ export const getAdminUserDetail = async (
                     AND rt.revoked_at IS NULL
                     AND rt.expires_at > now()
                     AND rt.family_expires_at > now()) AS active_sessions,
-                -- "News and offers" (email_subscriptions; no row = never opted in).
+                -- "News and offers" (email_subscriptions; no row = default true).
                 COALESCE(
                   (SELECT es.subscribed FROM email_subscriptions es
                     WHERE es.user_id = u.id AND es.topic = 'news_and_offers'),
-                  false
+                  true
                 ) AS marketing_opt_in,
                 (SELECT count(*) FROM posts p
                   WHERE p.author_id = u.id AND p.published_at IS NOT NULL AND p.removed_at IS NULL) AS posts_published,

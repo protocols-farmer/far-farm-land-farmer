@@ -128,11 +128,13 @@ export const buildWholeAppContext = async (
           if (h.sub_status === null) {
             statusPart = "not started";
           } else if (
-            (h.sub_status === "corrected" || h.sub_status === "appealed" || h.sub_status === "resolved") &&
+            (h.sub_status === "released" || h.sub_status === "appealed") &&
             h.total_score !== null &&
             h.max_score !== null
           ) {
             statusPart = `${h.sub_status} (${h.total_score}/${h.max_score})`;
+          } else if (h.sub_status === "graded") {
+            statusPart = "submitted";
           } else {
             statusPart = h.sub_status;
           }

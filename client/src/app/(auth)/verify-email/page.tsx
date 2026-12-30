@@ -5,7 +5,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { useForm, SubmitHandler } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2, CheckCircle2, MailCheck } from "lucide-react";
+import { Loader2, CheckCircle2 } from "lucide-react";
 import { useMe, useVerifyEmail } from "@/lib/features/auth/authQueries";
 import {
   verifyEmailSchema,
@@ -66,9 +66,6 @@ function VerifyEmailForm({ email }: { email: string }) {
   return (
     <Card className="w-full max-w-md mx-auto text-center border-border">
       <CardHeader>
-        <div className="mx-auto bg-primary/10 p-3 w-fit mb-2">
-          <MailCheck className="h-6 w-6 text-primary" />
-        </div>
         <CardTitle className="text-lg font-semibold">Verify your email</CardTitle>
         <CardDescription className="px-2">
           Enter the 6-digit code we sent to{" "}

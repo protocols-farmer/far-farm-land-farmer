@@ -330,7 +330,7 @@ export default function GuideSectionForm({
                   </div>
                   <div
                     className={cn(
-                      "border p-1 bg-muted/5 h-113 overflow-y-auto focus-within:border-primary transition-colors custom-scrollbar",
+                      "border p-1 bg-muted/5 h-113 overflow-hidden focus-within:border-primary transition-colors",
                       isPreviewing && "hidden",
                     )}
                   >
@@ -341,6 +341,7 @@ export default function GuideSectionForm({
                       allowImageUpload
                       onUploadingChange={setIsUploadingPictures}
                       showCharacterCount={false}
+                      minHeightClassName="min-h-[260px]"
                     />
                   </div>
                   {isPreviewing && (

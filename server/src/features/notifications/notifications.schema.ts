@@ -14,7 +14,7 @@ export const notificationsQuerySchema = z.strictObject({
   limit: z.coerce.number().int().min(1).max(NOTIFICATIONS_MAX_PAGE_SIZE).default(NOTIFICATIONS_DEFAULT_PAGE_SIZE),
 });
 
-// PATCH /notifications/preferences: any of the activity types, on or off.
+// PATCH /notifications/preferences: any of the activity or Learn types, on or off.
 export const notificationPreferencesSchema = z
   .strictObject({
     NEW_FOLLOWER: z.boolean().optional(),
@@ -24,5 +24,19 @@ export const notificationPreferencesSchema = z
     COMMENT_REPLY: z.boolean().optional(),
     COMMENT_MENTION: z.boolean().optional(),
     COMMENT_LIKE: z.boolean().optional(),
+    LEARN_CLASS_INVITE: z.boolean().optional(),
+    LEARN_CLASS_JOIN_REQUEST: z.boolean().optional(),
+    LEARN_CLASS_REQUEST_APPROVED: z.boolean().optional(),
+    LEARN_CLASS_REQUEST_DECLINED: z.boolean().optional(),
+    LEARN_CLASS_MEMBER_JOINED: z.boolean().optional(),
+    LEARN_CLASS_INVITE_DECLINED: z.boolean().optional(),
+    LEARN_CLASS_MEMBER_LEFT: z.boolean().optional(),
+    LEARN_CLASS_MEMBER_KICKED: z.boolean().optional(),
+    LEARN_CLASS_MEMBER_BANNED: z.boolean().optional(),
+    LEARN_CLASS_MEMBER_UNBANNED: z.boolean().optional(),
+    LEARN_HOMEWORK_PUBLISHED: z.boolean().optional(),
+    LEARN_HOMEWORK_GRADED: z.boolean().optional(),
+    LEARN_HOMEWORK_APPEALED: z.boolean().optional(),
+    LEARN_HOMEWORK_APPEAL_RESOLVED: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, { error: "Change at least one setting." });

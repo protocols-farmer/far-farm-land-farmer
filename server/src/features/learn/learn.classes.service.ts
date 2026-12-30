@@ -23,6 +23,8 @@ import {
 import type {
   LearnClassBanView,
   LearnClassDetailView,
+  LearnClassHistoryAction,
+  LearnClassHistoryItemView,
   LearnClassInviteKind,
   LearnClassInviteView,
   LearnClassJoinPreview,
@@ -176,6 +178,11 @@ export const createClass = async (
       await client.query(
         `INSERT INTO chat_members (room_id, user_id, permissions, text_color) VALUES ($1, $2, $3, $4)`,
         [roomId, userId, [...ROOM_PERMISSIONS], DEFAULT_TEXT_COLOR],
+      );
+      await client.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, action, details)
+         VALUES ($1, $2, 'class_created', $3)`,
+        [classId, userId, input.name.slice(0, 500)],
       );
 
       const loaded = await client.query<{ learn_class: LearnClassView }>(
@@ -413,21 +420,6 @@ export const updateClass = async (
     return { outcome: "not_owner" };
   }
 
-  let nextName = memberRow.name;
-  if (input.name !== undefined) {
-    nextName = input.name;
-  }
-  let nextDescription = memberRow.description;
-  if (input.description !== undefined) {
-    nextDescription = input.description;
-  }
-  const chatChanged = nextName !== memberRow.name || nextDescription !== memberRow.description;
-  const shelfDescription = nextDescription.slice(0, LEARN_SHELF_DESCRIPTION_MAX_LENGTH);
-  let chatDescription: string | null = null;
-  if (nextDescription !== "") {
-    chatDescription = nextDescription.slice(0, ROOM_DESCRIPTION_MAX_LENGTH);
-  }
-
   let client: PoolClient;
   try {
     client = await pool.connect();
@@ -437,16 +429,67 @@ export const updateClass = async (
   }
 
   let updatedClass: LearnClassView | null = null;
+  let chatChanged = false;
   try {
     await client.query("BEGIN");
+    const locked = await client.query<{ name: string; description: string; join_link_requires_approval: boolean }>(
+      `SELECT name, description, join_link_requires_approval FROM learn_classes WHERE id = $1 AND owner_id = $2 FOR UPDATE`,
+      [classId, userId],
+    );
+    const lockedRow = locked.rows[0];
+    if (lockedRow === undefined) {
+      await client.query("ROLLBACK");
+      client.release();
+      return { outcome: "not_found" };
+    }
+    let nextName = lockedRow.name;
+    if (input.name !== undefined) {
+      nextName = input.name;
+    }
+    let nextDescription = lockedRow.description;
+    if (input.description !== undefined) {
+      nextDescription = input.description;
+    }
+    chatChanged = nextName !== lockedRow.name || nextDescription !== lockedRow.description;
+    const approvalChanged =
+      input.joinLinkRequiresApproval !== undefined &&
+      input.joinLinkRequiresApproval !== lockedRow.join_link_requires_approval;
+    const shelfDescription = nextDescription.slice(0, LEARN_SHELF_DESCRIPTION_MAX_LENGTH);
+    let chatDescription: string | null = null;
+    if (nextDescription !== "") {
+      chatDescription = nextDescription.slice(0, ROOM_DESCRIPTION_MAX_LENGTH);
+    }
+
     await client.query(
       `UPDATE learn_classes
           SET name = $2,
               description = $3,
-              join_link_requires_approval = coalesce($4, join_link_requires_approval)
+              join_link_requires_approval = coalesce($4, join_link_requires_approval),
+              updated_at = now()
         WHERE id = $1 AND owner_id = $5`,
       [classId, nextName, nextDescription, input.joinLinkRequiresApproval ?? null, userId],
     );
+    if (chatChanged) {
+      const changedParts: string[] = [];
+      if (nextName !== lockedRow.name) {
+        changedParts.push(`Renamed to "${nextName}"`);
+      }
+      if (nextDescription !== lockedRow.description) {
+        changedParts.push("Updated description");
+      }
+      await client.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, action, details)
+         VALUES ($1, $2, 'class_updated', $3)`,
+        [classId, userId, changedParts.join(" · ").slice(0, 500)],
+      );
+    }
+    if (approvalChanged) {
+      await client.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, action, details)
+         VALUES ($1, $2, 'join_link_approval_changed', $3)`,
+        [classId, userId, input.joinLinkRequiresApproval ? "Approval required for join link" : "Instant join via link"],
+      );
+    }
     if (chatChanged || input.shelfWoodTone !== undefined || input.shelfDecoration !== undefined) {
       await client.query(
         `UPDATE learn_shelves
@@ -607,8 +650,12 @@ export const updateClassJoinLink = async (
 ): Promise<UpdateJoinLinkResult> => {
   let membership;
   try {
-    membership = await pool.query<{ role: LearnClassRole; join_token: string | null }>(
-      `SELECT m.role, c.join_token
+    membership = await pool.query<{
+      role: LearnClassRole;
+      join_token: string | null;
+      join_link_requires_approval: boolean;
+    }>(
+      `SELECT m.role, c.join_token, c.join_link_requires_approval
          FROM learn_class_members m
          JOIN learn_classes c ON c.id = m.class_id
         WHERE m.class_id = $1 AND m.user_id = $2`,
@@ -655,6 +702,42 @@ export const updateClassJoinLink = async (
   const row = updated.rows[0];
   if (row === undefined) {
     return { outcome: "not_found" };
+  }
+
+  try {
+    if (input.enabled === false && memberRow.join_token !== null) {
+      await pool.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, action, details)
+         VALUES ($1, $2, 'join_link_disabled', '')`,
+        [classId, userId],
+      );
+    } else if (input.regenerate === true) {
+      await pool.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, action, details)
+         VALUES ($1, $2, 'join_link_replaced', 'Old join link stopped working')`,
+        [classId, userId],
+      );
+    } else if (input.enabled === true && memberRow.join_token === null) {
+      await pool.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, action, details)
+         VALUES ($1, $2, 'join_link_enabled', '')`,
+        [classId, userId],
+      );
+    }
+    if (
+      input.requiresApproval !== undefined &&
+      input.requiresApproval !== memberRow.join_link_requires_approval
+    ) {
+      await pool.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, action, details)
+         VALUES ($1, $2, 'join_link_approval_changed', $3)`,
+        [classId, userId, input.requiresApproval ? "Approval required for join link" : "Instant join via link"],
+      );
+    }
+  } catch (histErr) {
+    process.stderr.write(
+      `[LEARN_CLASS_LINK] Recording join link history for class ${classId} failed: ${inspect(histErr, { depth: null })}\n`,
+    );
   }
   return {
     outcome: "updated",
@@ -738,6 +821,10 @@ export type JoinClassByTokenResult =
   | {
       outcome: "joined";
       learnClass: LearnClassView;
+      classId: string;
+      className: string;
+      ownerId: string;
+      memberUsername: string;
       chatRoomId: string;
       joinMessage: ChatMessageView | null;
       rosterEntry: RosterMember | null;
@@ -857,6 +944,11 @@ export const joinClassByToken = async (userId: string, token: string): Promise<J
             const userRes = await client.query<{ username: string }>(`SELECT username FROM users WHERE id = $1`, [userId]);
             requesterUsername = userRes.rows[0]?.username ?? "";
             requestId = newReqId;
+            await client.query(
+              `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+               VALUES ($1, $2, $2, 'join_request_submitted', '')`,
+              [classId, userId],
+            );
             status = "requested";
             await client.query("COMMIT");
           }
@@ -897,6 +989,13 @@ export const joinClassByToken = async (userId: string, token: string): Promise<J
                 [chatRoomId, userId],
               );
             }
+            const userRes = await client.query<{ username: string }>(`SELECT username FROM users WHERE id = $1`, [userId]);
+            requesterUsername = userRes.rows[0]?.username ?? "";
+            await client.query(
+              `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+               VALUES ($1, $2, $2, 'member_joined_link', '')`,
+              [classId, userId],
+            );
             const loaded = await client.query<{ learn_class: LearnClassView }>(
               `SELECT ${CLASS_VIEW_JSON} AS learn_class
                  FROM learn_class_members me
@@ -977,6 +1076,10 @@ export const joinClassByToken = async (userId: string, token: string): Promise<J
   return {
     outcome: "joined",
     learnClass: learnClass,
+    classId: classId,
+    className: className,
+    ownerId: ownerId,
+    memberUsername: requesterUsername,
     chatRoomId: chatRoomId,
     joinMessage: joinMessage,
     rosterEntry: rosterEntry,
@@ -1234,6 +1337,11 @@ export const inviteToClass = async (
                 [memberRow.chat_room_id, target.id],
               );
             }
+            await client.query(
+              `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+               VALUES ($1, $2, $3, 'join_request_approved', 'Approved via invite')`,
+              [classId, ownerId, target.id],
+            );
             const joinedAt = addedMember.rows[0]?.joined_at ?? new Date();
             joinedMember = {
               userId: target.id,
@@ -1260,6 +1368,11 @@ export const inviteToClass = async (
           if (row === undefined) {
             throw new Error("INSERT INTO learn_class_invites RETURNING gave no row");
           }
+          await client.query(
+            `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+             VALUES ($1, $2, $3, 'invite_sent', '')`,
+            [classId, ownerId, target.id],
+          );
           createdInvite = {
             id: row.id,
             classId: classId,
@@ -1352,7 +1465,12 @@ export const cancelClassInvite = async (
   ownerId: string,
   classId: string,
   inviteId: string,
-): Promise<{ outcome: "cancelled" } | { outcome: "not_found" } | { outcome: "not_owner" } | { outcome: "invite_not_found" }> => {
+): Promise<
+  | { outcome: "cancelled"; invitedUserId: string }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "invite_not_found" }
+> => {
   let membership;
   try {
     membership = await pool.query<{ role: LearnClassRole }>(
@@ -1373,19 +1491,30 @@ export const cancelClassInvite = async (
 
   let deleted;
   try {
-    deleted = await pool.query(
+    deleted = await pool.query<{ user_id: string }>(
       `DELETE FROM learn_class_invites
-        WHERE id = $1 AND class_id = $2 AND kind = 'invite' AND status = 'pending'`,
+        WHERE id = $1 AND class_id = $2 AND kind = 'invite' AND status = 'pending'
+        RETURNING user_id`,
       [inviteId, classId],
     );
   } catch (err) {
     process.stderr.write(`[LEARN_CLASS_INVITE_CANCEL] Cancelling invite ${inviteId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`);
     throw err;
   }
-  if ((deleted.rowCount ?? 0) === 0) {
+  const cancelledRow = deleted.rows[0];
+  if (cancelledRow === undefined) {
     return { outcome: "invite_not_found" };
   }
-  return { outcome: "cancelled" };
+  try {
+    await pool.query(
+      `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+       VALUES ($1, $2, $3, 'invite_cancelled', '')`,
+      [classId, ownerId, cancelledRow.user_id],
+    );
+  } catch (histErr) {
+    process.stderr.write(`[LEARN_CLASS_INVITE_CANCEL] Recording history in class ${classId} failed: ${inspect(histErr, { depth: null })}\n`);
+  }
+  return { outcome: "cancelled", invitedUserId: cancelledRow.user_id };
 };
 
 // ===========================================================================
@@ -1395,6 +1524,10 @@ export type AcceptClassInviteResult =
   | {
       outcome: "accepted";
       learnClass: LearnClassView;
+      classId: string;
+      className: string;
+      ownerId: string;
+      memberUsername: string;
       chatRoomId: string;
       joinMessage: ChatMessageView | null;
       rosterEntry: RosterMember | null;
@@ -1413,17 +1546,28 @@ export const acceptClassInvite = async (userId: string, inviteId: string): Promi
   }
 
   let status: "not_found" | "banned" | "class_full" | "accepted" = "not_found";
+  let classId = "";
+  let className = "";
+  let ownerId = "";
+  let memberUsername = "";
   let chatRoomId = "";
   let joinMessageId: string | null = null;
   let learnClass: LearnClassView | null = null;
 
   try {
     await client.query("BEGIN");
-    const found = await client.query<{ class_id: string; chat_room_id: string }>(
-      `SELECT i.class_id, r.id AS chat_room_id
+    const found = await client.query<{
+      class_id: string;
+      class_name: string;
+      owner_id: string;
+      chat_room_id: string;
+      member_username: string;
+    }>(
+      `SELECT i.class_id, c.name AS class_name, c.owner_id, r.id AS chat_room_id, u.username AS member_username
          FROM learn_class_invites i
          JOIN learn_classes c ON c.id = i.class_id
          JOIN users o ON o.id = c.owner_id
+         JOIN users u ON u.id = i.user_id
          JOIN chat_rooms r ON r.learn_class_id = c.id
         WHERE i.id = $1 AND i.user_id = $2 AND i.kind = 'invite' AND i.status = 'pending'
           AND o.delete_after IS NULL
@@ -1435,6 +1579,10 @@ export const acceptClassInvite = async (userId: string, inviteId: string): Promi
     if (row === undefined) {
       await client.query("ROLLBACK");
     } else {
+      classId = row.class_id;
+      className = row.class_name;
+      ownerId = row.owner_id;
+      memberUsername = row.member_username;
       chatRoomId = row.chat_room_id;
       const banCheck = await client.query(
         `SELECT 1 FROM learn_class_bans WHERE class_id = $1 AND user_id = $2`,
@@ -1484,6 +1632,11 @@ export const acceptClassInvite = async (userId: string, inviteId: string): Promi
             [chatRoomId, userId],
           );
         }
+        await client.query(
+          `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+           VALUES ($1, $2, $2, 'member_joined_invite', '')`,
+          [row.class_id, userId],
+        );
         const loaded = await client.query<{ learn_class: LearnClassView }>(
           `SELECT ${CLASS_VIEW_JSON} AS learn_class
              FROM learn_class_members me
@@ -1543,6 +1696,10 @@ export const acceptClassInvite = async (userId: string, inviteId: string): Promi
   return {
     outcome: "accepted",
     learnClass: learnClass,
+    classId: classId,
+    className: className,
+    ownerId: ownerId,
+    memberUsername: memberUsername,
     chatRoomId: chatRoomId,
     joinMessage: joinMessage,
     rosterEntry: rosterEntry,
@@ -1555,23 +1712,45 @@ export const acceptClassInvite = async (userId: string, inviteId: string): Promi
 export const declineClassInvite = async (
   userId: string,
   inviteId: string,
-): Promise<{ outcome: "declined" } | { outcome: "not_found" }> => {
+): Promise<
+  | { outcome: "declined"; classId: string; className: string; ownerId: string; declinerUsername: string }
+  | { outcome: "not_found" }
+> => {
   let updated;
   try {
-    updated = await pool.query(
-      `UPDATE learn_class_invites
+    updated = await pool.query<{ class_id: string; class_name: string; owner_id: string; decliner_username: string }>(
+      `UPDATE learn_class_invites i
           SET status = 'declined', responded_at = now()
-        WHERE id = $1 AND user_id = $2 AND kind = 'invite' AND status = 'pending'`,
+         FROM learn_classes c, users u
+        WHERE i.id = $1 AND i.user_id = $2 AND i.kind = 'invite' AND i.status = 'pending'
+          AND c.id = i.class_id AND u.id = i.user_id
+        RETURNING i.class_id, c.name AS class_name, c.owner_id, u.username AS decliner_username`,
       [inviteId, userId],
     );
   } catch (err) {
     process.stderr.write(`[LEARN_CLASS_INVITE_DECLINE] Declining invite ${inviteId} for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
     throw err;
   }
-  if ((updated.rowCount ?? 0) === 0) {
+  const row = updated.rows[0];
+  if (row === undefined) {
     return { outcome: "not_found" };
   }
-  return { outcome: "declined" };
+  try {
+    await pool.query(
+      `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+       VALUES ($1, $2, $2, 'invite_declined', '')`,
+      [row.class_id, userId],
+    );
+  } catch (histErr) {
+    process.stderr.write(`[LEARN_CLASS_INVITE_DECLINE] Recording history in class ${row.class_id} failed: ${inspect(histErr, { depth: null })}\n`);
+  }
+  return {
+    outcome: "declined",
+    classId: row.class_id,
+    className: row.class_name,
+    ownerId: row.owner_id,
+    declinerUsername: row.decliner_username,
+  };
 };
 
 // ===========================================================================
@@ -1709,6 +1888,11 @@ export const approveClassJoinRequest = async (
               [memberRow.chat_room_id, reqRow.user_id],
             );
           }
+          await client.query(
+            `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+             VALUES ($1, $2, $3, 'join_request_approved', '')`,
+            [classId, ownerId, reqRow.user_id],
+          );
           const joinedAt = insertedMember.rows[0]?.joined_at ?? new Date();
           approvedMember = {
             userId: reqRow.user_id,
@@ -1830,6 +2014,15 @@ export const declineClassJoinRequest = async (
   if (row === undefined) {
     return { outcome: "request_not_found" };
   }
+  try {
+    await pool.query(
+      `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+       VALUES ($1, $2, $3, 'join_request_declined', '')`,
+      [classId, ownerId, row.user_id],
+    );
+  } catch (histErr) {
+    process.stderr.write(`[LEARN_CLASS_REQ_DECLINE] Recording history in class ${classId} failed: ${inspect(histErr, { depth: null })}\n`);
+  }
   return { outcome: "declined", requesterId: row.user_id, className: memberRow.class_name };
 };
 
@@ -1839,12 +2032,24 @@ export const declineClassJoinRequest = async (
 export const leaveClass = async (
   userId: string,
   classId: string,
-): Promise<{ outcome: "left"; chatRoomId: string } | { outcome: "not_found" } | { outcome: "is_owner" }> => {
+): Promise<
+  | { outcome: "left"; chatRoomId: string; ownerId: string; className: string; memberUsername: string }
+  | { outcome: "not_found" }
+  | { outcome: "is_owner" }
+> => {
   let membership;
   try {
-    membership = await pool.query<{ role: LearnClassRole; chat_room_id: string }>(
-      `SELECT m.role, r.id AS chat_room_id
+    membership = await pool.query<{
+      role: LearnClassRole;
+      chat_room_id: string;
+      owner_id: string;
+      class_name: string;
+      member_username: string;
+    }>(
+      `SELECT m.role, r.id AS chat_room_id, c.owner_id, c.name AS class_name, u.username AS member_username
          FROM learn_class_members m
+         JOIN learn_classes c ON c.id = m.class_id
+         JOIN users u ON u.id = m.user_id
          JOIN chat_rooms r ON r.learn_class_id = m.class_id
         WHERE m.class_id = $1 AND m.user_id = $2`,
       [classId, userId],
@@ -1897,6 +2102,11 @@ export const leaveClass = async (
             AND ch.owner_id = $1 AND s.class_id = $2`,
         [userId, classId],
       );
+      await client.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+         VALUES ($1, $2, $2, 'member_left', '')`,
+        [classId, userId],
+      );
       removed = true;
       await client.query("COMMIT");
     }
@@ -1915,7 +2125,13 @@ export const leaveClass = async (
   if (!removed) {
     return { outcome: "not_found" };
   }
-  return { outcome: "left", chatRoomId: memberRow.chat_room_id };
+  return {
+    outcome: "left",
+    chatRoomId: memberRow.chat_room_id,
+    ownerId: memberRow.owner_id,
+    className: memberRow.class_name,
+    memberUsername: memberRow.member_username,
+  };
 };
 
 // ===========================================================================
@@ -1926,7 +2142,7 @@ export const removeClassMember = async (
   classId: string,
   targetUserId: string,
 ): Promise<
-  | { outcome: "removed"; chatRoomId: string }
+  | { outcome: "removed"; chatRoomId: string; className: string }
   | { outcome: "not_found" }
   | { outcome: "not_owner" }
   | { outcome: "cannot_remove_owner" }
@@ -1934,9 +2150,10 @@ export const removeClassMember = async (
 > => {
   let membership;
   try {
-    membership = await pool.query<{ role: LearnClassRole; chat_room_id: string }>(
-      `SELECT m.role, r.id AS chat_room_id
+    membership = await pool.query<{ role: LearnClassRole; chat_room_id: string; class_name: string }>(
+      `SELECT m.role, r.id AS chat_room_id, c.name AS class_name
          FROM learn_class_members m
+         JOIN learn_classes c ON c.id = m.class_id
          JOIN chat_rooms r ON r.learn_class_id = m.class_id
         WHERE m.class_id = $1 AND m.user_id = $2`,
       [classId, ownerId],
@@ -1995,6 +2212,11 @@ export const removeClassMember = async (
             AND ch.owner_id = $1 AND s.class_id = $2`,
         [targetUserId, classId],
       );
+      await client.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+         VALUES ($1, $2, $3, 'member_kicked', '')`,
+        [classId, ownerId, targetUserId],
+      );
       removed = true;
       await client.query("COMMIT");
     }
@@ -2015,14 +2237,14 @@ export const removeClassMember = async (
   if (!removed) {
     return { outcome: "member_not_found" };
   }
-  return { outcome: "removed", chatRoomId: memberRow.chat_room_id };
+  return { outcome: "removed", chatRoomId: memberRow.chat_room_id, className: memberRow.class_name };
 };
 
 // ===========================================================================
 // POST /learn/classes/:classId/bans/:userId
 // ===========================================================================
 export type BanClassMemberResult =
-  | { outcome: "banned"; ban: LearnClassBanView; chatRoomId: string; wasMember: boolean }
+  | { outcome: "banned"; ban: LearnClassBanView; chatRoomId: string; className: string; wasMember: boolean }
   | { outcome: "not_found" }
   | { outcome: "not_owner" }
   | { outcome: "cannot_ban_owner" }
@@ -2036,9 +2258,10 @@ export const banClassMember = async (
 ): Promise<BanClassMemberResult> => {
   let membership;
   try {
-    membership = await pool.query<{ role: LearnClassRole; chat_room_id: string }>(
-      `SELECT m.role, r.id AS chat_room_id
+    membership = await pool.query<{ role: LearnClassRole; chat_room_id: string; class_name: string }>(
+      `SELECT m.role, r.id AS chat_room_id, c.name AS class_name
          FROM learn_class_members m
+         JOIN learn_classes c ON c.id = m.class_id
          JOIN chat_rooms r ON r.learn_class_id = m.class_id
         WHERE m.class_id = $1 AND m.user_id = $2`,
       [classId, ownerId],
@@ -2134,6 +2357,11 @@ export const banClassMember = async (
             AND ch.owner_id = $1 AND s.class_id = $2`,
         [targetUserId, classId],
       );
+      await client.query(
+        `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+         VALUES ($1, $2, $3, 'member_banned', $4)`,
+        [classId, ownerId, targetUserId, reason.slice(0, 500)],
+      );
       banView = {
         userId: target.id,
         reason: reason,
@@ -2164,7 +2392,13 @@ export const banClassMember = async (
   if (banView === null) {
     return { outcome: "not_found" };
   }
-  return { outcome: "banned", ban: banView, chatRoomId: memberRow.chat_room_id, wasMember: wasMember };
+  return {
+    outcome: "banned",
+    ban: banView,
+    chatRoomId: memberRow.chat_room_id,
+    className: memberRow.class_name,
+    wasMember: wasMember,
+  };
 };
 
 // ===========================================================================
@@ -2174,11 +2408,19 @@ export const unbanClassMember = async (
   ownerId: string,
   classId: string,
   targetUserId: string,
-): Promise<{ outcome: "unbanned" } | { outcome: "not_found" } | { outcome: "not_owner" } | { outcome: "ban_not_found" }> => {
+): Promise<
+  | { outcome: "unbanned"; className: string }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" }
+  | { outcome: "ban_not_found" }
+> => {
   let membership;
   try {
-    membership = await pool.query<{ role: LearnClassRole }>(
-      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+    membership = await pool.query<{ role: LearnClassRole; class_name: string }>(
+      `SELECT m.role, c.name AS class_name
+         FROM learn_class_members m
+         JOIN learn_classes c ON c.id = m.class_id
+        WHERE m.class_id = $1 AND m.user_id = $2`,
       [classId, ownerId],
     );
   } catch (err) {
@@ -2206,6 +2448,135 @@ export const unbanClassMember = async (
   if ((deleted.rowCount ?? 0) === 0) {
     return { outcome: "ban_not_found" };
   }
-  return { outcome: "unbanned" };
+  try {
+    await pool.query(
+      `INSERT INTO learn_class_history (class_id, actor_id, target_user_id, action, details)
+       VALUES ($1, $2, $3, 'member_unbanned', '')`,
+      [classId, ownerId, targetUserId],
+    );
+  } catch (histErr) {
+    process.stderr.write(`[LEARN_CLASS_UNBAN] Recording unban history in class ${classId} failed: ${inspect(histErr, { depth: null })}\n`);
+  }
+  return { outcome: "unbanned", className: memberRow.class_name };
+};
+
+// ===========================================================================
+// GET /learn/classes/:classId/history (owner only, 90-day audit log)
+// ===========================================================================
+export type ListClassHistoryResult =
+  | { outcome: "listed"; items: LearnClassHistoryItemView[]; nextCursor: string | null }
+  | { outcome: "not_found" }
+  | { outcome: "not_owner" };
+
+export const listClassHistory = async (
+  ownerId: string,
+  classId: string,
+  input: { cursor?: string | undefined; limit: number },
+): Promise<ListClassHistoryResult> => {
+  let membership;
+  try {
+    membership = await pool.query<{ role: LearnClassRole }>(
+      `SELECT role FROM learn_class_members WHERE class_id = $1 AND user_id = $2`,
+      [classId, ownerId],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_HISTORY] Checking ownership of ${ownerId} in class ${classId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+  const memberRow = membership.rows[0];
+  if (memberRow === undefined) {
+    return { outcome: "not_found" };
+  }
+  if (memberRow.role !== "owner") {
+    return { outcome: "not_owner" };
+  }
+
+  let cursorTime: Date | null = null;
+  let cursorId: string | null = null;
+  if (input.cursor !== undefined) {
+    const parts = input.cursor.split("|");
+    if (parts[0] && parts[1]) {
+      cursorTime = new Date(parts[0]);
+      cursorId = parts[1];
+    }
+  }
+
+  let res;
+  try {
+    res = await pool.query<{
+      id: string;
+      class_id: string;
+      action: LearnClassHistoryAction;
+      details: string;
+      created_at: Date;
+      actor_id: string | null;
+      actor_username: string | null;
+      actor_display_name: string | null;
+      actor_avatar_url: string | null;
+      target_id: string | null;
+      target_username: string | null;
+      target_display_name: string | null;
+      target_avatar_url: string | null;
+    }>(
+      `SELECT h.id, h.class_id, h.action, h.details, h.created_at,
+              a.id AS actor_id, a.username AS actor_username, a.display_name AS actor_display_name, a.avatar_url AS actor_avatar_url,
+              t.id AS target_id, t.username AS target_username, t.display_name AS target_display_name, t.avatar_url AS target_avatar_url
+         FROM learn_class_history h
+         LEFT JOIN users a ON a.id = h.actor_id
+         LEFT JOIN users t ON t.id = h.target_user_id
+        WHERE h.class_id = $1
+          AND ($2::timestamptz IS NULL OR (h.created_at, h.id) < ($2::timestamptz, $3::uuid))
+        ORDER BY h.created_at DESC, h.id DESC
+        LIMIT $4`,
+      [classId, cursorTime, cursorId, input.limit + 1],
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_CLASS_HISTORY] Listing history of class ${classId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
+
+  const hasMore = res.rows.length > input.limit;
+  const pageRows = hasMore ? res.rows.slice(0, input.limit) : res.rows;
+  const items: LearnClassHistoryItemView[] = [];
+  for (const row of pageRows) {
+    items.push({
+      id: row.id,
+      classId: row.class_id,
+      action: row.action,
+      details: row.details,
+      actor:
+        row.actor_id !== null && row.actor_username !== null && row.actor_display_name !== null
+          ? {
+              id: row.actor_id,
+              username: row.actor_username,
+              displayName: row.actor_display_name,
+              profileImage: row.actor_avatar_url,
+            }
+          : null,
+      target:
+        row.target_id !== null && row.target_username !== null && row.target_display_name !== null
+          ? {
+              id: row.target_id,
+              username: row.target_username,
+              displayName: row.target_display_name,
+              profileImage: row.target_avatar_url,
+            }
+          : null,
+      createdAt: row.created_at.toISOString(),
+    });
+  }
+
+  let nextCursor: string | null = null;
+  if (hasMore) {
+    const last = pageRows[pageRows.length - 1];
+    if (last !== undefined) {
+      nextCursor = `${last.created_at.toISOString()}|${last.id}`;
+    }
+  }
+  return { outcome: "listed", items: items, nextCursor: nextCursor };
 };
 

@@ -259,7 +259,10 @@ export const generateTestJson = async (input: {
       rubrics.push({
         questionId: qId,
         modelAnswer: `Suggested model answer for Q${pos} (${kind}).`,
-        gradingCriteria: `Award up to ${pts} pts for a clear, accurate response covering key concepts${sourceNote}.`,
+        gradingCriteria:
+          kind === "mcq"
+            ? ""
+            : `Award up to ${pts} pts for a clear, accurate response covering key concepts${sourceNote}.`,
       });
     }
     const payload = {
@@ -286,7 +289,9 @@ export const generateTestJson = async (input: {
       const answerMatch = /<student_answer>([\s\S]*?)<\/student_answer>/.exec(body);
       const answerText = (answerMatch?.[1] ?? "").trim();
       const unreadable = body.includes("<file_status>unreadable</file_status>");
-      const hasImage = body.includes("<file_status>image_attached</file_status>");
+      const hasImage =
+        body.includes("<file_status>image_attached</file_status>") ||
+        body.includes("<file_status>mixed_files</file_status>");
 
       if (unreadable) {
         grades.push({

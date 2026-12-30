@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Editor } from "@tiptap/react";
 import katex from "katex";
 
@@ -69,6 +69,26 @@ export const normalizeLinkInput = (raw: string): string => {
   return `https://${value}`;
 };
 
+const DEFAULT_COLOR_SWATCH = "#c98a3c";
+
+/** Converts rgb(...) or #rgb to #rrggbb so <input type="color"> never logs format warnings. */
+const toHexColor = (value: string | undefined | null): string => {
+  if (!value) return DEFAULT_COLOR_SWATCH;
+  const trimmed = value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+  const shortHex = /^#([0-9a-f]{3})$/i.exec(trimmed);
+  if (shortHex) {
+    const [r, g, b] = shortHex[1].split("");
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed);
+  if (rgb) {
+    const hex = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, "0");
+    return `#${hex(rgb[1])}${hex(rgb[2])}${hex(rgb[3])}`;
+  }
+  return DEFAULT_COLOR_SWATCH;
+};
+
 interface IconButtonProps {
   onClick: () => void;
   isActive?: boolean;
@@ -89,6 +109,7 @@ function IconButton({
   return (
     <button
       type="button"
+      onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       disabled={disabled}
       className={cn(
@@ -147,7 +168,20 @@ export default function MenuBar({
   const [imageDraft, setImageDraft] = useState<string | null>(null);
   const [imageError, setImageError] = useState("");
   const [mathError, setMathError] = useState("");
+  const [, setEditorTick] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Re-render only the toolbar buttons when selection or marks change in TipTap v3.
+  useEffect(() => {
+    if (!editor) return;
+    const bump = () => setEditorTick((t) => (t + 1) % 1_000_000);
+    editor.on("selectionUpdate", bump);
+    editor.on("transaction", bump);
+    return () => {
+      editor.off("selectionUpdate", bump);
+      editor.off("transaction", bump);
+    };
+  }, [editor]);
 
   const mathPreview = useMemo(() => {
     if (!mathDraft) return { html: "", error: "" };
@@ -499,18 +533,32 @@ export default function MenuBar({
             />
 
             {/* Color Picker */}
-            <div className="flex items-center px-2 border-l ml-1">
-              <Paintbrush className="w-4 h-4 mr-1 opacity-50" />
+            <div className="flex items-center gap-1 px-2 border-l ml-1">
+              <Paintbrush className="w-4 h-4 opacity-60 shrink-0" aria-hidden="true" />
               <input
                 type="color"
+                aria-label="Text color"
+                title="Text color"
                 onInput={(e) =>
                   (editor.chain().focus() as any)
                     .setColor((e.target as HTMLInputElement).value)
                     .run()
                 }
-                value={editor.getAttributes("textStyle").color || "#000000"}
-                className="w-5 h-5 cursor-pointer bg-transparent border-none appearance-none"
+                value={toHexColor(editor.getAttributes("textStyle").color)}
+                className="w-5 h-5 cursor-pointer bg-transparent border border-border p-0"
               />
+              {editor.getAttributes("textStyle").color && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => (editor.chain().focus() as any).unsetColor().run()}
+                  title="Reset text color"
+                  aria-label="Reset text color"
+                  className="p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
 

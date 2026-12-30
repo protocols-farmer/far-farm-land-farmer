@@ -58,13 +58,12 @@ export const EMAIL_TOPICS = [
 ] as const;
 export type EmailTopic = (typeof EMAIL_TOPICS)[number];
 
-// The choice of someone who never touched a topic. Announcements and offers are opt-in
-// (off); news about what happens to the person's own posts and comments is on, with an
-// unsubscribe link in every email.
+// The choice of someone who never touched a topic. All topics start on by default;
+// members can turn any topic off in Settings or via the unsubscribe link in every email.
 export const EMAIL_TOPIC_DEFAULTS: Record<EmailTopic, boolean> = {
-  news_and_offers: false,
-  platform_updates: false,
-  opportunity_digest: false,
+  news_and_offers: true,
+  platform_updates: true,
+  opportunity_digest: true,
   activity_followers: true,
   activity_post_likes: true,
   activity_post_comments: true,

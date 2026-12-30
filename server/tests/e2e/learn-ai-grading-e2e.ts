@@ -156,6 +156,7 @@ try {
         kind: "file",
         prompt: "Upload your soil report (PDF or photo).",
         points: 5,
+        maxFiles: 2,
       },
     ],
   });
@@ -174,12 +175,24 @@ try {
   const noKeySuggest = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/ai/suggest-answer-sheet`, {});
   check("suggest without AI key -> 409 AI_NO_KEY", noKeySuggest.status === 409 && noKeySuggest.json?.error?.code === "AI_NO_KEY", noKeySuggest.json);
   const noKeyBatch = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/ai/grade-all`, {});
-  check("grade-all without AI key -> 409 AI_NO_KEY", noKeyBatch.status === 409 && noKeyBatch.json?.error?.code === "AI_NO_KEY");
+  check(
+    "grade-all without marking scheme -> 422 NO_MARKING_SCHEME",
+    noKeyBatch.status === 422 && noKeyBatch.json?.error?.code === "NO_MARKING_SCHEME",
+    noKeyBatch.json,
+  );
 
   // Save owner's Gemini and Claude test keys
   const saveGem = await call(owner, "PUT", "/learn/ai/keys/gemini", { key: "test-gemini-key-1234" });
   const saveCla = await call(owner, "PUT", "/learn/ai/keys/claude", { key: "test-claude-key-5678" });
   check("owner saves Gemini & Claude keys", saveGem.status === 200 && saveCla.status === 200);
+
+  // Even WITH AI keys saved, AI grade-all MUST refuse when there is no marking scheme!
+  const noSchemeBatch = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/ai/grade-all`, {});
+  check(
+    "grade-all WITH AI key but NO marking scheme -> 422 NO_MARKING_SCHEME",
+    noSchemeBatch.status === 422 && noSchemeBatch.json?.error?.code === "NO_MARKING_SCHEME",
+    noSchemeBatch.json,
+  );
 
   // -------------------------------------------------------------------------
   // 2. Private reference files & class shelf context documents
@@ -220,17 +233,23 @@ try {
   });
   check("non-member downloading private reference file -> 404", eveDl.status === 404);
 
-  // Reject attaching personal doc outside class shelf
+  // Deprecated homework contextDocumentIds is rejected by strict schema (only marking scheme files are used)
   const badCtx = await call(owner, "PUT", `/learn/classes/${classId}/homeworks/${homeworkId}/answer-sheet`, {
-    contextDocumentIds: [personalDocId],
-  });
-  check("attaching personal doc (not on class shelf) -> 400", badCtx.status === 400 && badCtx.json?.error?.code === "INVALID_REFERENCE_DOC");
-
-  // Attach class shelf doc
-  const goodCtx = await call(owner, "PUT", `/learn/classes/${classId}/homeworks/${homeworkId}/answer-sheet`, {
     contextDocumentIds: [classDocId],
   });
-  check("attaching class shelf doc -> 200", goodCtx.status === 200 && goodCtx.json.data.homework.contextDocuments.length === 1);
+  check("deprecated contextDocumentIds rejected -> 400", badCtx.status === 400);
+
+  // Saving gradingCriteria on MCQ is silently stripped to "" (MCQs are auto-graded)
+  const mcqRubricSave = await call(owner, "PUT", `/learn/classes/${classId}/homeworks/${homeworkId}/answer-sheet`, {
+    rubrics: [{ questionId: qMcq, modelAnswer: "Why options 1 & 3 are right", gradingCriteria: "Should be ignored" }],
+  });
+  check(
+    "MCQ gradingCriteria is always stripped on backend save",
+    mcqRubricSave.status === 200 &&
+      mcqRubricSave.json.data.homework.questions[0].modelAnswer === "Why options 1 & 3 are right" &&
+      mcqRubricSave.json.data.homework.questions[0].gradingCriteria === "",
+    mcqRubricSave.json?.data?.homework?.questions?.[0],
+  );
 
   // -------------------------------------------------------------------------
   // 3. AI Suggest Answer Sheet (draft & published)
@@ -243,12 +262,12 @@ try {
     provider: "gemini",
   });
   check(
-    "owner AI suggest (Gemini) returns rubrics for all 4 questions using private & class docs",
+    "owner AI suggest (Gemini) returns rubrics for all 4 questions using marking scheme file (not class shelf docs)",
     suggestGem.status === 200 &&
       suggestGem.json.data.suggestion.provider === "gemini" &&
       suggestGem.json.data.suggestion.rubrics.length === 4 &&
       suggestGem.json.data.suggestion.gradingNotes.includes("marking-scheme.txt") &&
-      suggestGem.json.data.suggestion.gradingNotes.includes("soil-and-light"),
+      !suggestGem.json.data.suggestion.gradingNotes.includes("soil-and-light"),
     suggestGem.json,
   );
 
@@ -278,11 +297,10 @@ try {
   // Verify student cannot see private reference files, grading criteria, grading notes, or model answers before grading
   const bobHwBefore = await call(bob, "GET", `/learn/classes/${classId}/homeworks/${homeworkId}`);
   check(
-    "participant homework detail hides gradingNotes, referenceFiles, contextDocuments, modelAnswer, gradingCriteria",
+    "participant homework detail hides gradingNotes, referenceFiles, modelAnswer, gradingCriteria",
     bobHwBefore.status === 200 &&
       bobHwBefore.json.data.homework.gradingNotes === "" &&
       bobHwBefore.json.data.homework.referenceFiles.length === 0 &&
-      bobHwBefore.json.data.homework.contextDocuments.length === 0 &&
       bobHwBefore.json.data.homework.questions[1].modelAnswer === null &&
       bobHwBefore.json.data.homework.questions[1].gradingCriteria === null,
     bobHwBefore.json?.data?.homework,
@@ -305,7 +323,22 @@ try {
   const bobPdfForm = new FormData();
   bobPdfForm.append("file", new Blob([readFileSync(`${FIXTURES}/soil-and-light.pdf`)], { type: "application/pdf" }), "bob-report.pdf");
   const bobFileRes = await call(bob, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/answers/${qFile}/file`, bobPdfForm);
-  check("Bob uploads readable PDF answer -> 200", bobFileRes.status === 200);
+  const bobCodeForm = new FormData();
+  bobCodeForm.append("file", new Blob([Buffer.from("export function fixNitrogen(n: number) { return n * 2; }\n", "utf8")], { type: "text/plain" }), "solution.ts");
+  const bobFileRes2 = await call(bob, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/answers/${qFile}/file`, bobCodeForm);
+  check(
+    "Bob uploads 2 readable files (PDF + .ts code) -> 200 with files.length === 2",
+    bobFileRes.status === 200 && bobFileRes2.status === 200 && bobFileRes2.json.data.answer.files?.length === 2,
+    bobFileRes2.json,
+  );
+  const bobOverLimitForm = new FormData();
+  bobOverLimitForm.append("file", new Blob([Buffer.from("console.log('3rd');\n", "utf8")], { type: "text/plain" }), "third.js");
+  const bobFileRes3 = await call(bob, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/answers/${qFile}/file`, bobOverLimitForm);
+  check(
+    "Bob uploading 3rd file on maxFiles=2 question -> 409 ANSWER_FILE_LIMIT",
+    bobFileRes3.status === 409 && bobFileRes3.json?.error?.code === "ANSWER_FILE_LIMIT",
+    bobFileRes3.json,
+  );
   await call(bob, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/submit`);
 
   // Carol: wrong MCQ (0/2), short (3/3), long (4/4), unreadable empty PDF (0/5, needsReview=true) -> expected 7/14, needsReview=true
@@ -337,7 +370,14 @@ try {
   const davePngForm = new FormData();
   davePngForm.append("file", new Blob([TINY_PNG], { type: "image/png" }), "handwritten.png");
   const daveFileRes = await call(dave, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/answers/${qFile}/file`, davePngForm);
-  check("Dave uploads PNG image answer -> 200", daveFileRes.status === 200);
+  const davePyForm = new FormData();
+  davePyForm.append("file", new Blob([Buffer.from("def rotate_crops(crops):\n    return crops[1:] + crops[:1]\n", "utf8")], { type: "text/plain" }), "helper.py");
+  const daveFileRes2 = await call(dave, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/answers/${qFile}/file`, davePyForm);
+  check(
+    "Dave uploads mixed image + .py code files -> 200 with files.length === 2",
+    daveFileRes.status === 200 && daveFileRes2.status === 200 && daveFileRes2.json.data.answer.files?.length === 2,
+    daveFileRes2.json,
+  );
   await call(dave, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/submit`);
 
   // -------------------------------------------------------------------------
@@ -413,10 +453,10 @@ try {
     daveSub.json?.data?.submission,
   );
 
-  // Approve All AI Drafts -> should approve Bob & Dave (2), skip Carol (1 needsReview)!
+  // Approve All AI Drafts -> moves Bob & Dave to private `graded` (2), skips Carol (1 needsReview)!
   const approveAll = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/ai/approve-all`);
   check(
-    "approve-all publishes Bob & Dave (2) and skips Carol needing review (1)",
+    "approve-all moves Bob & Dave (2) to private graded and skips Carol needing review (1)",
     approveAll.status === 200 &&
       approveAll.json.data.approvedCount === 2 &&
       approveAll.json.data.skippedNeedsReviewCount === 1,
@@ -425,9 +465,9 @@ try {
 
   const bobAfterApprove = await call(owner, "GET", `/learn/classes/${classId}/homeworks/${homeworkId}/submissions/${bobSubId}`);
   check(
-    "Bob is now corrected (12/14) and aiDraft is cleared",
+    "Bob is now privately graded (12/14) and aiDraft is cleared",
     bobAfterApprove.status === 200 &&
-      bobAfterApprove.json.data.submission.status === "corrected" &&
+      bobAfterApprove.json.data.submission.status === "graded" &&
       bobAfterApprove.json.data.submission.totalScore === 12 &&
       bobAfterApprove.json.data.submission.aiDraft === null,
   );
@@ -440,16 +480,33 @@ try {
       carolAfterApprove.json.data.submission.aiDraft?.needsReview === true,
   );
 
+  // Before release: Bob still has NO LEARN_HOMEWORK_GRADED notice
+  const bobNoticesBefore = await call(bob, "GET", "/notifications");
+  check(
+    "Bob has NO LEARN_HOMEWORK_GRADED notice while privately graded",
+    !bobNoticesBefore.json.data.some((n: any) => n.type === "LEARN_HOMEWORK_GRADED"),
+  );
+
+  // Release All graded -> releases Bob & Dave (2) and notifies them (not Carol!)
+  const releaseAllRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/release-all`, {
+    canAppeal: true,
+  });
+  check(
+    "release-all releases Bob & Dave (2) to students",
+    releaseAllRes.status === 200 && releaseAllRes.json.data.releasedCount === 2,
+    releaseAllRes.json,
+  );
+
   // Bell notifications sent to Bob & Dave (not Carol)
   const bobNotices = await call(bob, "GET", "/notifications");
   const carolNotices = await call(carol, "GET", "/notifications");
   check(
-    "Bob got LEARN_HOMEWORK_GRADED bell notice; Carol did not yet",
+    "Bob got LEARN_HOMEWORK_GRADED bell notice on release; Carol did not yet",
     bobNotices.json.data.some((n: any) => n.type === "LEARN_HOMEWORK_GRADED") &&
       !carolNotices.json.data.some((n: any) => n.type === "LEARN_HOMEWORK_GRADED"),
   );
 
-  // Owner manually grades Carol (overriding file score to 4) -> clears aiDraft & notifies Carol
+  // Owner manually grades Carol (overriding file score to 4) -> private graded -> release
   const manualCarol = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/submissions/${carolSubId}/grade`, {
     grades: [
       { questionId: qMcq, pointsAwarded: 0, feedback: "Missed both correct choices." },
@@ -460,12 +517,16 @@ try {
     overallFeedback: "Solid work once scanned report was checked.",
   });
   check(
-    "manual grade on Carol clears aiDraft & moves to corrected (11/14)",
+    "manual grade on Carol clears aiDraft & moves to private graded (11/14)",
     manualCarol.status === 200 &&
-      manualCarol.json.data.submission.status === "corrected" &&
+      manualCarol.json.data.submission.status === "graded" &&
       manualCarol.json.data.submission.totalScore === 11 &&
       manualCarol.json.data.submission.aiDraft === null,
   );
+  const releaseCarol = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/submissions/${carolSubId}/release`, {
+    canAppeal: true,
+  });
+  check("owner releases Carol's grade -> released", releaseCarol.status === 200 && releaseCarol.json.data.submission.status === "released");
 
   // -------------------------------------------------------------------------
   // 7. showModelAnswersAfterGrading toggle
@@ -507,11 +568,30 @@ try {
     aiOnAppeal.status === 409 && aiOnAppeal.json?.error?.code === "NOT_GRADABLE",
   );
 
-  const resolveAppeal = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/submissions/${bobSubId}/resolve-appeal`, {
-    resolutionNote: "Added 1 point for mentioning rotation cycle.",
-    grades: [{ questionId: qLong, pointsAwarded: 3, feedback: "Bumped from 2 to 3." }],
+  const approveAppeal = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/submissions/${bobSubId}/appeal-decision`, {
+    decision: "approved",
+    teacherComment: "Added 1 point for mentioning rotation cycle.",
   });
-  check("owner resolves appeal manually -> 200 (13/14)", resolveAppeal.status === 200 && resolveAppeal.json.data.submission.totalScore === 13);
+  const regradeBob = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/submissions/${bobSubId}/grade`, {
+    grades: [
+      { questionId: qMcq, pointsAwarded: 2, feedback: "" },
+      { questionId: qShort, pointsAwarded: 3, feedback: "" },
+      { questionId: qLong, pointsAwarded: 3, feedback: "Bumped from 2 to 3." },
+      { questionId: qFile, pointsAwarded: 5, feedback: "" },
+    ],
+    overallFeedback: "Re-graded after appeal.",
+  });
+  const releaseBobAfterAppeal = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${homeworkId}/submissions/${bobSubId}/release`, {
+    canAppeal: false,
+  });
+  check(
+    "owner approves appeal, re-grades manually & releases -> 200 (13/14)",
+    approveAppeal.status === 200 &&
+      regradeBob.status === 200 &&
+      releaseBobAfterAppeal.status === 200 &&
+      releaseBobAfterAppeal.json.data.submission.totalScore === 13,
+    releaseBobAfterAppeal.json,
+  );
 
   // -------------------------------------------------------------------------
   // 9. Reference file deletion & Cloudinary trash trigger

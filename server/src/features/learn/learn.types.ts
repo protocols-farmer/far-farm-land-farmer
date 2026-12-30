@@ -379,6 +379,42 @@ export type LearnClassBanView = {
   user: LearnClassUserSnippet;
 };
 
+export const LEARN_CLASS_HISTORY_ACTIONS = [
+  "class_created",
+  "class_updated",
+  "join_link_enabled",
+  "join_link_disabled",
+  "join_link_replaced",
+  "join_link_approval_changed",
+  "member_joined_link",
+  "member_joined_invite",
+  "member_left",
+  "invite_sent",
+  "invite_cancelled",
+  "invite_declined",
+  "join_request_submitted",
+  "join_request_approved",
+  "join_request_declined",
+  "member_kicked",
+  "member_banned",
+  "member_unbanned",
+] as const;
+export type LearnClassHistoryAction = (typeof LEARN_CLASS_HISTORY_ACTIONS)[number];
+
+export const LEARN_CLASS_HISTORY_RETENTION_DAYS = 90;
+export const LEARN_CLASS_HISTORY_DEFAULT_LIMIT = 30;
+export const LEARN_CLASS_HISTORY_MAX_LIMIT = 50;
+
+export type LearnClassHistoryItemView = {
+  id: string;
+  classId: string;
+  action: LearnClassHistoryAction;
+  details: string;
+  actor: LearnClassUserSnippet | null;
+  target: LearnClassUserSnippet | null;
+  createdAt: string;
+};
+
 export type LearnClassDetailView = LearnClassView & {
   members: LearnClassMemberView[];
   /** Owner only; empty for participants. */
@@ -413,14 +449,17 @@ export type LearnHomeworkQuestionKind = (typeof LEARN_HOMEWORK_QUESTION_KINDS)[n
 export const LEARN_HOMEWORK_SUBMISSION_STATUSES = [
   "pending",
   "submitted",
-  "corrected",
+  "graded",
+  "released",
   "appealed",
-  "resolved",
 ] as const;
 export type LearnHomeworkSubmissionStatus = (typeof LEARN_HOMEWORK_SUBMISSION_STATUSES)[number];
 
+export const LEARN_HOMEWORK_APPEAL_DECISIONS = ["pending", "approved", "rejected"] as const;
+export type LearnHomeworkAppealDecision = (typeof LEARN_HOMEWORK_APPEAL_DECISIONS)[number];
+
 export const LEARN_HOMEWORK_TITLE_MAX_LENGTH = 150;
-export const LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH = 5000;
+export const LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH = 50000;
 export const LEARN_HOMEWORK_MAX_PER_CLASS = 200;
 export const LEARN_HOMEWORK_QUESTIONS_MAX = 100;
 export const LEARN_HOMEWORK_PROMPT_MAX_LENGTH = 4000;
@@ -436,13 +475,13 @@ export const LEARN_HOMEWORK_APPEAL_MIN_LENGTH = 5;
 export const LEARN_HOMEWORK_APPEAL_MAX_LENGTH = 2000;
 export const LEARN_HOMEWORK_FILE_SUBFOLDER = "learn-homework";
 export const LEARN_HOMEWORK_FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const LEARN_HOMEWORK_ANSWER_FILES_MAX = 5;
 export const LEARN_HOMEWORK_FILE_FIELD = "file";
 
 // Phase 5: AI grading & teacher answer sheet
 export const LEARN_HOMEWORK_GRADING_NOTES_MAX_LENGTH = 5000;
 export const LEARN_HOMEWORK_MODEL_ANSWER_MAX_LENGTH = 10000;
 export const LEARN_HOMEWORK_CRITERIA_MAX_LENGTH = 5000;
-export const LEARN_HOMEWORK_CONTEXT_DOCS_MAX = 5;
 export const LEARN_HOMEWORK_REF_FILES_MAX = 5;
 export const LEARN_HOMEWORK_REF_SUBFOLDER = "learn-homework-ref";
 export const LEARN_HOMEWORK_AI_CONTEXT_MAX_CHARS = 50000;
@@ -462,13 +501,6 @@ export type LearnHomeworkReferenceFileView = {
   fileMimeType: string;
   hasText: boolean;
   createdAt: string;
-};
-
-export type LearnHomeworkContextDocumentView = {
-  id: string;
-  title: string;
-  kind: LearnDocumentKind;
-  pageCount: number;
 };
 
 export type LearnHomeworkAiDraftSummaryView = {
@@ -494,6 +526,7 @@ export type LearnHomeworkQuestionView = {
   points: number;
   options: string[] | null;
   allowMultiple: boolean;
+  maxFiles: number;
   /** Shown to the class owner always, and to participants once their submission is corrected/appealed/resolved. */
   correctOptionIndices: number[] | null;
   /** Shown to the owner always, and to participants only when showModelAnswersAfterGrading is true and graded. */
@@ -502,14 +535,19 @@ export type LearnHomeworkQuestionView = {
   gradingCriteria: string | null;
 };
 
+export type LearnHomeworkAnswerFileView = {
+  id: string;
+  fileName: string;
+  fileSizeBytes: number;
+  fileMimeType: string;
+  createdAt: string;
+};
+
 export type LearnHomeworkAnswerView = {
   questionId: string;
   selectedOptionIndices: number[] | null;
   answerText: string | null;
-  fileName: string | null;
-  fileSizeBytes: number;
-  fileMimeType: string | null;
-  hasFile: boolean;
+  files: LearnHomeworkAnswerFileView[];
   pointsAwarded: number | null;
   feedback: string;
   /** Owner only: unapproved AI draft suggestion for this answer (null when none or for participants). */
@@ -517,9 +555,31 @@ export type LearnHomeworkAnswerView = {
   updatedAt: string;
 };
 
+export type LearnHomeworkAppealView = {
+  id: string;
+  submissionId: string;
+  homeworkId: string;
+  homeworkTitle: string;
+  student: LearnClassUserSnippet;
+  roundNumber: number;
+  studentMessage: string;
+  previousScore: number | null;
+  newScore: number | null;
+  maxScore: number;
+  decision: LearnHomeworkAppealDecision;
+  teacherComment: string;
+  allowReappeal: boolean | null;
+  submissionStatus: LearnHomeworkSubmissionStatus;
+  canAppealNow: boolean;
+  decidedAt: string | null;
+  createdAt: string;
+};
+
 export type LearnHomeworkSubmissionSummaryView = {
   id: string;
   homeworkId: string;
+  homeworkTitle?: string;
+  hasMarkingScheme?: boolean;
   student: LearnClassUserSnippet;
   status: LearnHomeworkSubmissionStatus;
   startedAt: string;
@@ -531,8 +591,14 @@ export type LearnHomeworkSubmissionSummaryView = {
   totalScore: number | null;
   maxScore: number;
   gradedAt: string | null;
+  releasedAt: string | null;
+  canAppeal: boolean;
+  appealRegradePending: boolean;
   appealedAt: string | null;
   resolvedAt: string | null;
+  latestAppealMessage?: string | null;
+  latestTeacherComment?: string | null;
+  latestAppealDecision?: LearnHomeworkAppealDecision | null;
   /** Owner only: unapproved AI draft grade summary (null when none or for participants). */
   aiDraft: LearnHomeworkAiDraftSummaryView | null;
 };
@@ -541,6 +607,7 @@ export type LearnHomeworkSubmissionDetailView = LearnHomeworkSubmissionSummaryVi
   overallFeedback: string;
   appealMessage: string | null;
   resolutionNote: string | null;
+  appeals: LearnHomeworkAppealView[];
   answers: LearnHomeworkAnswerView[];
 };
 
@@ -561,11 +628,31 @@ export type LearnHomeworkSummaryView = {
   /** Owner stats (0 for participants). */
   submittedCount: number;
   gradedCount: number;
+  releasedCount: number;
   appealedCount: number;
   totalStudents: number;
+  hasMarkingScheme: boolean;
   /** Participant's own submission summary (null if not started or for owner). */
   mySubmission: LearnHomeworkSubmissionSummaryView | null;
 };
+
+export type LearnClassHomeworkWorkspaceView =
+  | {
+      role: "owner";
+      drafts: LearnHomeworkSummaryView[];
+      published: LearnHomeworkSummaryView[];
+      ungraded: LearnHomeworkSubmissionSummaryView[];
+      graded: LearnHomeworkSubmissionSummaryView[];
+      released: LearnHomeworkSubmissionSummaryView[];
+      appeals: LearnHomeworkAppealView[];
+    }
+  | {
+      role: "participant";
+      homeworks: LearnHomeworkSummaryView[];
+      submitted: LearnHomeworkSubmissionSummaryView[];
+      graded: LearnHomeworkSubmissionSummaryView[];
+      appeals: LearnHomeworkAppealView[];
+    };
 
 export type LearnHomeworkDetailView = LearnHomeworkSummaryView & {
   showModelAnswersAfterGrading: boolean;
@@ -573,9 +660,7 @@ export type LearnHomeworkDetailView = LearnHomeworkSummaryView & {
   questionFile: LearnHomeworkQuestionFileView | null;
   /** Owner only (empty string for participants). */
   gradingNotes: string;
-  /** Owner only: class shelf docs attached as reference for AI grading. */
-  contextDocuments: LearnHomeworkContextDocumentView[];
-  /** Owner only: private teacher-only grading reference files. */
+  /** Owner only: private teacher-only marking scheme files. */
   referenceFiles: LearnHomeworkReferenceFileView[];
   questions: LearnHomeworkQuestionView[];
   /** Participant's own submission with answers (null if not started or for owner). */

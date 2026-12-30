@@ -1,12 +1,12 @@
 // src/components/layouts/pages/learn/HomeworkGradeView.tsx
 //
-// Class owner's view of a published homework: manage deadlines, view locked questions,
-// inspect every participant's submission status, grade question-by-question (with MCQ
-// auto-scores pre-filled), and resolve student appeals.
+// Class owner's view of a published homework: inspect submissions, grade manually or with
+// AI (only when a marking scheme is set), release marks to students, and review appeals.
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { format } from "date-fns";
 import toast from "react-hot-toast";
 import {
@@ -16,11 +16,9 @@ import {
   CheckCheck,
   CheckCircle2,
   Clock,
-  Download,
-  Flag,
+  FileCheck2,
   Loader2,
   Lock,
-  Sparkles,
   Timer,
   Trash2,
 } from "lucide-react";
@@ -30,13 +28,15 @@ import { useAiSettings } from "@/lib/features/learn/learnAiQueries";
 import {
   homeworkAnswerFileUrl,
   homeworkQuestionFileUrl,
+  homeworkReferenceFileUrl,
   useAiGradeAllSubmissions,
   useAiGradeSubmission,
   useApproveAllAiDrafts,
+  useDecideHomeworkAppeal,
   useDeleteHomework,
   useGradeHomework,
   useHomeworkSubmission,
-  useResolveHomeworkAppeal,
+  useSetHomeworkAppealAccess,
 } from "@/lib/features/learn/learnHomeworkQueries";
 import {
   formatBytes,
@@ -49,6 +49,7 @@ import {
   LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS,
   type LearnHomeworkDetail,
   type LearnHomeworkQuestion,
+  type LearnHomeworkReferenceFile,
   type LearnHomeworkSubmissionDetail,
 } from "@/lib/features/learn/learnTypes";
 import FieldCounter from "@/components/shared/FieldCounter";
@@ -56,8 +57,10 @@ import FieldCounter from "@/components/shared/FieldCounter";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
@@ -65,28 +68,43 @@ import HomeworkAnswerSheetPanel, {
   GradingAiModelSelect,
   type SelectedAiModel,
 } from "./HomeworkAnswerSheetPanel";
+import {
+  hasHomeworkInstructions,
+  HomeworkInstructionsContent,
+  HomeworkMarkdown,
+} from "./HomeworkMarkdown";
 import { LearnInlineError } from "./LearnInlineError";
 
 function SubmissionGradingPanel({
   classId,
   homeworkId,
+  hasMarkingScheme,
+  referenceFiles,
+  gradingNotes,
   submission,
   questions,
+  onOpenMarkingScheme,
   onBack,
 }: {
   classId: string;
   homeworkId: string;
+  hasMarkingScheme: boolean;
+  referenceFiles: LearnHomeworkReferenceFile[];
+  gradingNotes: string;
   submission: LearnHomeworkSubmissionDetail;
   questions: LearnHomeworkQuestion[];
+  onOpenMarkingScheme: () => void;
   onBack: () => void;
 }) {
   const { data: aiSettingsData } = useAiSettings();
   const gradeHw = useGradeHomework();
-  const resolveAppeal = useResolveHomeworkAppeal();
+  const setAppealAccess = useSetHomeworkAppealAccess();
+  const decideAppeal = useDecideHomeworkAppeal();
   const aiGradeSub = useAiGradeSubmission();
 
   const [selectedAi, setSelectedAi] = useState<SelectedAiModel>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiConfirmOpen, setAiConfirmOpen] = useState(false);
   const [gradeError, setGradeError] = useState<string | null>(null);
   const answersMap = new Map(submission.answers.map((a) => [a.questionId, a]));
 
@@ -97,51 +115,60 @@ function SubmissionGradingPanel({
 
   const hasAiDraft = submission.aiDraft !== null;
 
-  const [pointsByQ, setPointsByQ] = useState<Record<string, number>>(() => {
-    const init: Record<string, number> = {};
+  const [initialFormSnapshot] = useState(() => {
+    const pts: Record<string, string> = {};
+    const fb: Record<string, string> = {};
     for (const q of questions) {
       const ans = answersMap.get(q.id);
       if (submission.status === "submitted" && ans?.aiDraft) {
-        init[q.id] = ans.aiDraft.pointsAwarded;
+        pts[q.id] = String(ans.aiDraft.pointsAwarded);
+        fb[q.id] = ans.aiDraft.feedback;
       } else {
         const existing = ans?.pointsAwarded;
-        init[q.id] = existing !== null && existing !== undefined ? existing : 0;
+        pts[q.id] = String(existing !== null && existing !== undefined ? existing : 0);
+        fb[q.id] = ans?.feedback ?? "";
       }
     }
-    return init;
+    const overall =
+      submission.status === "submitted" && submission.aiDraft
+        ? submission.aiDraft.overallFeedback
+        : submission.overallFeedback;
+    return { pts, fb, overall };
   });
-  const [feedbackByQ, setFeedbackByQ] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
-    for (const q of questions) {
-      const ans = answersMap.get(q.id);
-      if (submission.status === "submitted" && ans?.aiDraft) {
-        init[q.id] = ans.aiDraft.feedback;
-      } else {
-        init[q.id] = ans?.feedback ?? "";
-      }
-    }
-    return init;
-  });
-  const [overallFeedback, setOverallFeedback] = useState(() =>
-    submission.status === "submitted" && submission.aiDraft
-      ? submission.aiDraft.overallFeedback
-      : submission.overallFeedback,
-  );
-  const [resolutionNote, setResolutionNote] = useState(submission.resolutionNote ?? "");
+
+  const [pointsByQ, setPointsByQ] = useState<Record<string, string>>(initialFormSnapshot.pts);
+  const [feedbackByQ, setFeedbackByQ] = useState<Record<string, string>>(initialFormSnapshot.fb);
+  const [overallFeedback, setOverallFeedback] = useState(initialFormSnapshot.overall);
+  const [teacherComment, setTeacherComment] = useState("");
+  const [allowReappeal, setAllowReappeal] = useState(false);
 
   const isAppealed = submission.status === "appealed";
-  const canGrade = submission.status === "submitted" || submission.status === "corrected";
-  const canEditScores = canGrade || isAppealed;
+  const isGraded = submission.status === "graded";
+  const isReleased = submission.status === "released";
+  const canGrade = submission.status === "submitted" || submission.status === "graded";
+  const canEditScores = canGrade;
 
-  const computedTotal = questions.reduce((sum, q) => sum + (Number(pointsByQ[q.id]) || 0), 0);
+  const hasManualFormEdits =
+    overallFeedback !== initialFormSnapshot.overall ||
+    questions.some(
+      (q) =>
+        (pointsByQ[q.id] ?? "0") !== (initialFormSnapshot.pts[q.id] ?? "0") ||
+        (feedbackByQ[q.id] ?? "") !== (initialFormSnapshot.fb[q.id] ?? ""),
+    );
+  const needsAiOverwriteConfirm = isGraded || hasManualFormEdits;
+
+  const computedTotal = questions.reduce(
+    (sum, q) => sum + Math.max(0, Math.min(q.points, Math.round(Number(pointsByQ[q.id]) || 0))),
+    0,
+  );
 
   const applyAiDraftToForm = (sub: LearnHomeworkSubmissionDetail) => {
     const map = new Map(sub.answers.map((a) => [a.questionId, a]));
-    const nextPts: Record<string, number> = {};
+    const nextPts: Record<string, string> = {};
     const nextFb: Record<string, string> = {};
     for (const q of questions) {
       const ans = map.get(q.id);
-      nextPts[q.id] = ans?.aiDraft ? ans.aiDraft.pointsAwarded : (ans?.pointsAwarded ?? 0);
+      nextPts[q.id] = String(ans?.aiDraft ? ans.aiDraft.pointsAwarded : (ans?.pointsAwarded ?? 0));
       nextFb[q.id] = ans?.aiDraft ? ans.aiDraft.feedback : (ans?.feedback ?? "");
     }
     setPointsByQ(nextPts);
@@ -153,6 +180,7 @@ function SubmissionGradingPanel({
 
   const handleRunAiGrade = async () => {
     setAiError(null);
+    setAiConfirmOpen(false);
     try {
       const res = await aiGradeSub.mutateAsync({
         classId,
@@ -164,8 +192,8 @@ function SubmissionGradingPanel({
       applyAiDraftToForm(res.data.submission);
       toast.success(
         res.data.submission.aiDraft?.needsReview
-          ? "AI draft ready — one or more file answers need manual review."
-          : "AI draft grade ready. Review and click Approve & publish grade.",
+          ? "AI draft ready. One or more file answers need manual review."
+          : "AI draft ready. Review scores and save to Graded.",
       );
     } catch (err) {
       setAiError(getErrorMessage(err, "We couldn't run AI grading."));
@@ -189,30 +217,54 @@ function SubmissionGradingPanel({
         grades: buildGrades(),
         overallFeedback: overallFeedback.trim(),
       });
-      toast.success("Grade saved and student notified.");
+      toast.success("Saved to Graded. Go to the Graded tab to release marks when ready.");
     } catch (err) {
       setGradeError(getErrorMessage(err, "We couldn't save the grade."));
     }
   };
 
-  const handleResolveAppeal = async () => {
+  const handleToggleAppealAccess = async (checked: boolean) => {
     setGradeError(null);
-    if (!resolutionNote.trim()) {
-      setGradeError("Please add a short resolution note for the student.");
-      return;
-    }
     try {
-      await resolveAppeal.mutateAsync({
+      await setAppealAccess.mutateAsync({
         classId,
         homeworkId,
         submissionId: submission.id,
-        resolutionNote: resolutionNote.trim(),
-        grades: buildGrades(),
-        overallFeedback: overallFeedback.trim(),
+        canAppeal: checked,
       });
-      toast.success("Appeal resolved and student notified.");
+      toast.success(checked ? "Student can now appeal this mark." : "Further appeals closed for this mark.");
     } catch (err) {
-      setGradeError(getErrorMessage(err, "We couldn't resolve the appeal."));
+      setGradeError(getErrorMessage(err, "We couldn't update appeal settings."));
+    }
+  };
+
+  const handleDecideAppeal = async (decision: "approved" | "rejected") => {
+    setGradeError(null);
+    if (decision === "rejected" && !teacherComment.trim()) {
+      setGradeError("Please add a comment explaining why the appeal was not approved.");
+      return;
+    }
+    try {
+      await decideAppeal.mutateAsync({
+        classId,
+        homeworkId,
+        submissionId: submission.id,
+        decision,
+        teacherComment: teacherComment.trim(),
+        allowReappeal: decision === "rejected" ? allowReappeal : false,
+      });
+      setTeacherComment("");
+      if (decision === "approved") {
+        toast.success("Appeal approved. Moved back to Ungraded for re-grading.");
+      } else {
+        toast.success(
+          allowReappeal
+            ? "Appeal not approved. Student may submit a re-appeal."
+            : "Appeal not approved. Further appeals closed.",
+        );
+      }
+    } catch (err) {
+      setGradeError(getErrorMessage(err, "We couldn't submit your appeal decision."));
     }
   };
 
@@ -227,6 +279,9 @@ function SubmissionGradingPanel({
           <span className="bg-muted px-2.5 py-1">
             {LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS[submission.status]}
           </span>
+          {submission.appealRegradePending && submission.status === "submitted" && (
+            <span className="bg-primary/15 px-2.5 py-1 text-primary">Appeal re-grade</span>
+          )}
           {submission.isLate && (
             <span className="bg-destructive/15 px-2.5 py-1 text-destructive">
               {formatLateDuration(submission.lateSeconds)}
@@ -235,14 +290,14 @@ function SubmissionGradingPanel({
           {submission.autoSubmitted && (
             <span className="bg-muted px-2.5 py-1 text-muted-foreground">Auto-submitted</span>
           )}
-          <span className="bg-primary/15 px-2.5 py-1 text-primary">
+          <span className="bg-primary/15 px-2.5 py-1 text-primary tabular-nums">
             Total: {computedTotal} / {submission.maxScore}
           </span>
         </div>
       </div>
 
       {/* Student header */}
-      <Card className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4">
+      <Card className="flex flex-row flex-wrap items-center justify-between gap-3 border bg-card p-4">
         <div className="flex min-w-0 items-center gap-3">
           <Avatar className="h-10 w-10 border">
             <AvatarImage src={submission.student.profileImage || undefined} />
@@ -260,33 +315,127 @@ function SubmissionGradingPanel({
         </div>
         {canGrade && (
           <div className="flex flex-wrap items-center gap-2">
-            <GradingAiModelSelect value={selectedAi} onChange={setSelectedAi} disabled={aiGradeSub.isPending} />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!hasAnyAiKey || aiGradeSub.isPending}
-              onClick={() => void handleRunAiGrade()}
-              className="h-8 font-bold"
-            >
-              {aiGradeSub.isPending ? (
-                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="mr-1.5 h-3.5 w-3.5 text-primary" />
-              )}
-              {hasAiDraft ? "Re-run AI grade" : "AI grade"}
-            </Button>
+            {hasMarkingScheme ? (
+              <>
+                <GradingAiModelSelect value={selectedAi} onChange={setSelectedAi} disabled={aiGradeSub.isPending} />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!hasAnyAiKey || aiGradeSub.isPending}
+                  onClick={() => {
+                    if (needsAiOverwriteConfirm) {
+                      setAiConfirmOpen(true);
+                    } else {
+                      void handleRunAiGrade();
+                    }
+                  }}
+                  className="h-8 font-bold"
+                >
+                  {aiGradeSub.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                  {hasAiDraft ? "Re-run AI grade" : "AI grade"}
+                </Button>
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">Manual grading · no marking scheme</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onOpenMarkingScheme}
+                  className="h-8 text-xs font-bold"
+                >
+                  <FileCheck2 className="mr-1.5 h-3.5 w-3.5" />
+                  Add marking scheme for AI
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+        {isReleased && (
+          <div className="flex items-center gap-2.5 text-xs">
+            <Label htmlFor="hw-panel-appeal-toggle" className="cursor-pointer font-semibold">
+              Allow appeal
+            </Label>
+            <Switch
+              id="hw-panel-appeal-toggle"
+              checked={submission.canAppeal}
+              disabled={setAppealAccess.isPending}
+              onCheckedChange={(checked) => void handleToggleAppealAccess(checked)}
+            />
           </div>
         )}
       </Card>
 
       <LearnInlineError message={aiError} onDismiss={() => setAiError(null)} />
 
+      {/* Marking scheme reference bar (lets teacher open uploaded PDFs/notes right while reviewing) */}
+      {hasMarkingScheme && (referenceFiles.length > 0 || gradingNotes.trim() !== "") && (
+        <Card className="space-y-2.5 border bg-card p-4" data-testid="hw-grading-marking-scheme">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-bold text-muted-foreground">
+              Marking scheme{referenceFiles.length > 0 ? ` (${referenceFiles.length} ${referenceFiles.length === 1 ? "file" : "files"})` : ""}
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onOpenMarkingScheme}
+              className="h-7 px-2 text-xs font-bold"
+            >
+              Edit marking scheme
+            </Button>
+          </div>
+          {referenceFiles.length > 0 && (
+            <div className="space-y-1.5">
+              {referenceFiles.map((rf) => (
+                <div
+                  key={rf.id}
+                  className="flex items-center justify-between gap-2 border bg-muted/20 px-3 py-1.5 text-xs"
+                >
+                  <span className="flex min-w-0 items-center gap-2 font-medium">
+                    <span className="truncate">{rf.fileName}</span>
+                    <span className="shrink-0 text-muted-foreground">({formatBytes(rf.fileSizeBytes)})</span>
+                    {!rf.hasText && (
+                      <span className="shrink-0 bg-destructive/15 px-1.5 py-0.5 text-[11px] font-bold text-destructive">
+                        No readable text
+                      </span>
+                    )}
+                  </span>
+                  <Button asChild size="sm" variant="outline" className="h-7 shrink-0 px-2.5 text-xs font-bold">
+                    <a href={homeworkReferenceFileUrl(classId, homeworkId, rf.id)} target="_blank" rel="noreferrer">
+                      Open
+                    </a>
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+          {gradingNotes.trim() !== "" && (
+            <p className="whitespace-pre-wrap border-l-2 border-primary/40 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+              <span className="font-bold text-foreground">Grading notes: </span>
+              {gradingNotes}
+            </p>
+          )}
+        </Card>
+      )}
+
+      {/* Approved appeal re-grade notice */}
+      {submission.status === "submitted" && submission.appealRegradePending && (
+        <Card className="border border-primary/40 bg-primary/5 p-4 text-xs">
+          <p className="font-bold text-primary">Approved appeal: re-grading in progress</p>
+          <p className="mt-1 text-muted-foreground">
+            Update any question scores below, save to Graded, then release the updated mark (you can choose whether to allow further appeals when releasing).
+          </p>
+        </Card>
+      )}
+
       {/* AI draft review banner */}
       {submission.aiDraft && (
         <Card
           className={cn(
-            "flex flex-wrap items-center justify-between gap-3 border p-4",
+            "flex flex-row flex-wrap items-center justify-between gap-3 border p-4",
             submission.aiDraft.needsReview
               ? "border-destructive/40 bg-destructive/5"
               : "border-primary/40 bg-primary/5",
@@ -300,10 +449,7 @@ function SubmissionGradingPanel({
                   <span className="text-destructive">AI draft needs manual review</span>
                 </>
               ) : (
-                <>
-                  <Sparkles className="h-3.5 w-3.5 text-primary" />
-                  <span className="text-primary">AI draft ready for review</span>
-                </>
+                <span className="text-primary">AI draft ready for review</span>
               )}
               <span className="text-muted-foreground">
                 · {submission.aiDraft.totalScore}/{submission.maxScore} pts (
@@ -312,8 +458,8 @@ function SubmissionGradingPanel({
             </p>
             <p className="text-muted-foreground">
               {submission.aiDraft.needsReview
-                ? "At least one file couldn't be read automatically. Check flagged questions before approving."
-                : "Review or edit any score below, then click Approve & publish grade to notify the student."}
+                ? "At least one file couldn't be read automatically. Check flagged questions before saving."
+                : "Review or edit any score below, then save to Graded (students won't see marks until you release them)."}
             </p>
           </div>
           {canGrade && (
@@ -330,11 +476,60 @@ function SubmissionGradingPanel({
         </Card>
       )}
 
-      {/* Appeal callout */}
-      {submission.appealMessage && (
+      {/* Active appeal callout */}
+      {isAppealed && submission.appealMessage && (
         <Card className="space-y-2 border border-destructive/40 bg-destructive/5 p-4">
-          <p className="text-xs font-bold text-destructive">Student appeal</p>
+          <p className="text-xs font-bold text-destructive">Active student appeal</p>
           <p className="whitespace-pre-wrap text-sm">{submission.appealMessage}</p>
+        </Card>
+      )}
+
+      {/* Appeal history */}
+      {submission.appeals.length > 0 && (
+        <Card className="space-y-2.5 border bg-card p-4">
+          <p className="text-xs font-bold text-muted-foreground">
+            Appeal history ({submission.appeals.length})
+          </p>
+          <div className="space-y-2">
+            {submission.appeals.map((a) => (
+              <div key={a.id} className="space-y-1 border-l-2 border-border pl-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold">Round {a.roundNumber}</span>
+                  <span
+                    className={cn(
+                      "px-1.5 py-0.5 font-bold",
+                      a.decision === "approved"
+                        ? "bg-primary/15 text-primary"
+                        : a.decision === "rejected"
+                          ? "bg-destructive/15 text-destructive"
+                          : "bg-muted text-muted-foreground",
+                    )}
+                  >
+                    {a.decision === "approved"
+                      ? "Approved"
+                      : a.decision === "rejected"
+                        ? a.allowReappeal
+                          ? "Not approved · Re-appeal open"
+                          : "Not approved · Closed"
+                        : "Pending review"}
+                  </span>
+                  {a.previousScore !== null && (
+                    <span className="text-muted-foreground tabular-nums">
+                      Score: {a.previousScore}
+                      {a.newScore !== null ? ` → ${a.newScore}` : ""} / {submission.maxScore}
+                    </span>
+                  )}
+                </div>
+                <p className="whitespace-pre-wrap text-foreground/90">{a.studentMessage}</p>
+                {a.teacherComment && (
+                  <p className="whitespace-pre-wrap text-muted-foreground">
+                    <span className="font-semibold text-foreground">Teacher: </span>
+                    {a.teacherComment}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
         </Card>
       )}
 
@@ -357,18 +552,18 @@ function SubmissionGradingPanel({
                     </span>
                   )}
                 </div>
-                <span className="text-xs font-bold text-muted-foreground">Max {q.points} pts</span>
+                <span className="text-xs font-bold text-muted-foreground tabular-nums">Max {q.points} pts</span>
               </div>
 
-              <p className="whitespace-pre-wrap text-sm font-medium">{q.prompt}</p>
+              <HomeworkMarkdown content={q.prompt} className="text-sm font-medium" />
 
               {(q.modelAnswer || q.gradingCriteria) && (
-                <div className="space-y-1 border-l-2 border-primary/40 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+                <div className="space-y-1.5 border-l-2 border-primary/40 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
                   {q.modelAnswer && (
-                    <p>
-                      <span className="font-bold text-foreground">Model answer: </span>
-                      {q.modelAnswer}
-                    </p>
+                    <div className="space-y-0.5">
+                      <span className="font-bold text-foreground">Model answer:</span>
+                      <HomeworkMarkdown content={q.modelAnswer} className="text-xs" />
+                    </div>
                   )}
                   {q.gradingCriteria && (
                     <p>
@@ -395,9 +590,9 @@ function SubmissionGradingPanel({
                           !picked && correct && "border-primary/40 bg-primary/5",
                         )}
                       >
-                        <span>
-                          {picked ? "● " : "○ "}
-                          {opt}
+                        <span className="flex min-w-0 items-baseline gap-1.5">
+                          <span className="shrink-0">{picked ? "●" : "○"}</span>
+                          <HomeworkMarkdown content={opt} inline className="min-w-0" />
                         </span>
                         <span className="flex shrink-0 items-center gap-2">
                           {picked && <span className="font-bold">Picked</span>}
@@ -410,29 +605,40 @@ function SubmissionGradingPanel({
               )}
 
               {(q.kind === "short" || q.kind === "long") && (
-                <p className="whitespace-pre-wrap border bg-muted/30 p-3 text-sm">
-                  {ans?.answerText ? ans.answerText : <span className="italic text-muted-foreground">No answer</span>}
-                </p>
+                <div className="border bg-muted/30 p-3 text-sm">
+                  {ans?.answerText ? (
+                    <HomeworkMarkdown content={ans.answerText} />
+                  ) : (
+                    <span className="italic text-muted-foreground">No answer</span>
+                  )}
+                </div>
               )}
 
               {q.kind === "file" &&
-                (ans?.hasFile && ans.fileName ? (
-                  <div className="flex items-center justify-between gap-2 border bg-muted/30 px-3 py-2 text-xs">
-                    <span className="truncate font-medium">
-                      {ans.fileName} ({formatBytes(ans.fileSizeBytes)})
-                    </span>
-                    <Button asChild size="sm" variant="outline" className="h-7 px-2.5 text-xs font-bold">
-                      <a
-                        href={homeworkAnswerFileUrl(classId, homeworkId, submission.id, q.id)}
-                        target="_blank"
-                        rel="noreferrer"
+                (ans && ans.files.length > 0 ? (
+                  <div className="space-y-1.5" data-testid={`hw-grade-files-${q.id}`}>
+                    {ans.files.map((f) => (
+                      <div
+                        key={f.id}
+                        className="flex items-center justify-between gap-2 border bg-muted/30 px-3 py-2 text-xs"
                       >
-                        <Download className="mr-1 h-3.5 w-3.5" /> Open file
-                      </a>
-                    </Button>
+                        <span className="truncate font-medium">
+                          {f.fileName} ({formatBytes(f.fileSizeBytes)})
+                        </span>
+                        <Button asChild size="sm" variant="outline" className="h-7 shrink-0 px-2.5 text-xs font-bold">
+                          <a
+                            href={homeworkAnswerFileUrl(classId, homeworkId, submission.id, q.id, f.id)}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Open
+                          </a>
+                        </Button>
+                      </div>
+                    ))}
                   </div>
                 ) : (
-                  <p className="border bg-muted/30 p-3 text-xs italic text-muted-foreground">No file uploaded</p>
+                  <p className="border bg-muted/30 p-3 text-xs italic text-muted-foreground">No files uploaded</p>
                 ))}
 
               {/* Grade inputs */}
@@ -447,9 +653,15 @@ function SubmissionGradingPanel({
                     min={0}
                     max={q.points}
                     disabled={!canEditScores}
-                    value={pointsByQ[q.id] ?? 0}
-                    onChange={(e) => setPointsByQ((prev) => ({ ...prev, [q.id]: Number(e.target.value) }))}
-                    className="h-9 text-sm"
+                    value={pointsByQ[q.id] ?? "0"}
+                    onChange={(e) => setPointsByQ((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                    onBlur={() =>
+                      setPointsByQ((prev) => ({
+                        ...prev,
+                        [q.id]: String(Math.max(0, Math.min(q.points, Math.round(Number(prev[q.id]) || 0)))),
+                      }))
+                    }
+                    className="h-9 text-sm tabular-nums"
                   />
                 </div>
                 <div className="space-y-1">
@@ -478,7 +690,7 @@ function SubmissionGradingPanel({
         })}
       </div>
 
-      {/* Overall feedback & submit button */}
+      {/* Overall feedback & actions */}
       <Card className="space-y-4 border bg-card p-5">
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
@@ -492,58 +704,122 @@ function SubmissionGradingPanel({
             maxLength={LEARN_HOMEWORK_OVERALL_FEEDBACK_MAX_LENGTH}
             value={overallFeedback}
             onChange={(e) => setOverallFeedback(e.target.value)}
+            className="max-h-40 overflow-y-auto"
             placeholder="General notes for the student..."
           />
         </div>
 
         {isAppealed && (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="hw-resolution-note">Resolution note</Label>
-              <FieldCounter count={resolutionNote.length} max={LEARN_HOMEWORK_APPEAL_MAX_LENGTH} />
+          <div className="space-y-3 border-t pt-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="hw-appeal-comment">Teacher comment (required if not approving)</Label>
+                <FieldCounter count={teacherComment.length} max={LEARN_HOMEWORK_APPEAL_MAX_LENGTH} />
+              </div>
+              <Textarea
+                id="hw-appeal-comment"
+                rows={2}
+                maxLength={LEARN_HOMEWORK_APPEAL_MAX_LENGTH}
+                value={teacherComment}
+                onChange={(e) => setTeacherComment(e.target.value)}
+                className="max-h-40 overflow-y-auto"
+                placeholder="Explain your decision to the student..."
+              />
             </div>
-            <Textarea
-              id="hw-resolution-note"
-              rows={2}
-              maxLength={LEARN_HOMEWORK_APPEAL_MAX_LENGTH}
-              value={resolutionNote}
-              onChange={(e) => setResolutionNote(e.target.value)}
-              placeholder="Explain your final decision on the appeal..."
-            />
-          </div>
-        )}
-
-        {submission.status === "resolved" && submission.resolutionNote && (
-          <div className="border-l-2 border-primary pl-3 text-xs">
-            <p className="font-bold text-primary">Resolution note</p>
-            <p className="mt-0.5 text-muted-foreground">{submission.resolutionNote}</p>
+            <label className="flex cursor-pointer items-center gap-2 text-xs">
+              <Checkbox
+                checked={allowReappeal}
+                onCheckedChange={(checked) => setAllowReappeal(checked === true)}
+              />
+              <span>If not approved, still allow student to submit another appeal</span>
+            </label>
           </div>
         )}
 
         <LearnInlineError message={gradeError} onDismiss={() => setGradeError(null)} />
 
-        <div className="flex justify-end gap-2">
-          {canGrade && (
-            <Button type="button" onClick={() => void handleSaveGrade()} disabled={gradeHw.isPending} className="font-bold">
-              {gradeHw.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {hasAiDraft && submission.status === "submitted"
-                ? `Approve & publish grade (${computedTotal}/${submission.maxScore})`
-                : `Save grade (${computedTotal}/${submission.maxScore})`}
-            </Button>
-          )}
-          {isAppealed && (
+        {canGrade && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+            <p className="text-xs text-muted-foreground">
+              {isGraded ? (
+                <>
+                  Saved in <span className="font-semibold text-foreground">Graded</span> privately. Choose appeal access
+                  and release from the Graded tab.
+                </>
+              ) : (
+                <>
+                  Saving moves this to <span className="font-semibold text-foreground">Graded</span> privately. Release
+                  marks from the Graded tab when ready.
+                </>
+              )}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {isGraded && (
+                <Button asChild type="button" variant="outline" className="font-bold">
+                  <Link href={`/learn/classes/${classId}?tab=homework&hwTab=graded`}>Go to Graded tab</Link>
+                </Button>
+              )}
+              <Button
+                type="button"
+                onClick={() => void handleSaveGrade()}
+                disabled={gradeHw.isPending}
+                className="font-bold"
+              >
+                {gradeHw.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {isGraded
+                  ? `Update grade (${computedTotal}/${submission.maxScore})`
+                  : `Save to Graded (${computedTotal}/${submission.maxScore})`}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {isAppealed && (
+          <div className="flex flex-wrap justify-end gap-2">
             <Button
               type="button"
-              onClick={() => void handleResolveAppeal()}
-              disabled={resolveAppeal.isPending}
+              variant="outline"
+              onClick={() => void handleDecideAppeal("rejected")}
+              disabled={decideAppeal.isPending}
+              className="font-bold text-destructive hover:text-destructive"
+            >
+              {decideAppeal.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Not approved
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleDecideAppeal("approved")}
+              disabled={decideAppeal.isPending}
               className="font-bold"
             >
-              {resolveAppeal.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Resolve appeal ({computedTotal}/{submission.maxScore})
+              {decideAppeal.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Approve &amp; move to Ungraded
             </Button>
-          )}
-        </div>
+          </div>
+        )}
+
+        {isReleased && (
+          <p className="border-t pt-3 text-xs text-muted-foreground">
+            {submission.canAppeal
+              ? "Mark is released and visible to the student. Appeals are currently open."
+              : "Mark is released and marked final (no appeals allowed)."}
+          </p>
+        )}
       </Card>
+
+      <ConfirmDeleteDialog
+        open={aiConfirmOpen}
+        onOpenChange={setAiConfirmOpen}
+        title="Replace current scores & feedback with AI draft?"
+        description={
+          isGraded
+            ? "This submission already has saved grades in Graded. Running AI grading will replace the scores and feedback in this form with a new AI draft (nothing is saved until you click Update grade)."
+            : "You have edited scores or feedback in this form. Running AI grading will replace your current edits with an AI draft."
+        }
+        confirmLabel="Run AI grade"
+        pending={aiGradeSub.isPending}
+        onConfirm={() => void handleRunAiGrade()}
+      />
     </div>
   );
 }
@@ -556,12 +832,18 @@ export default function HomeworkGradeView({
   homework: LearnHomeworkDetail;
 }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialSubId = searchParams.get("sub");
+  const initialSubTab = searchParams.get("subTab");
+
   const { data: aiSettingsData } = useAiSettings();
   const deleteHomework = useDeleteHomework();
   const aiGradeAll = useAiGradeAllSubmissions();
   const approveAll = useApproveAllAiDrafts();
-  const [subTab, setSubTab] = useState<"submissions" | "answer-sheet" | "questions">("submissions");
-  const [selectedSubmissionId, setSelectedSubmissionId] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<"submissions" | "answer-sheet" | "questions">(
+    initialSubTab === "marking-scheme" ? "answer-sheet" : "submissions",
+  );
+  const [selectedSubmissionId, setSelectedSubmissionId] = useState<string | null>(initialSubId);
   const [selectedAi, setSelectedAi] = useState<SelectedAiModel>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
@@ -577,6 +859,7 @@ export default function HomeworkGradeView({
     : false;
 
   const submittedRows = homework.studentRows.filter((r) => r.submission?.status === "submitted");
+  const gradedRows = homework.studentRows.filter((r) => r.submission?.status === "graded");
   const cleanAiDraftCount = submittedRows.filter(
     (r) => r.submission?.aiDraft !== null && r.submission?.aiDraft !== undefined && !r.submission.aiDraft.needsReview,
   ).length;
@@ -618,10 +901,12 @@ export default function HomeworkGradeView({
       const { approvedCount, skippedNeedsReviewCount } = res.data;
       if (skippedNeedsReviewCount > 0) {
         toast.success(
-          `Published ${approvedCount} grade${approvedCount === 1 ? "" : "s"} (${skippedNeedsReviewCount} flagged for manual review skipped).`,
+          `Moved ${approvedCount} AI draft${approvedCount === 1 ? "" : "s"} to Graded (${skippedNeedsReviewCount} flagged for review skipped). Release when ready.`,
         );
       } else {
-        toast.success(`Published ${approvedCount} grade${approvedCount === 1 ? "" : "s"} and notified students.`);
+        toast.success(
+          `Moved ${approvedCount} AI draft${approvedCount === 1 ? "" : "s"} to Graded. Release when ready for students.`,
+        );
       }
     } catch (err) {
       setAiBatchError(getErrorMessage(err, "We couldn't approve those drafts."));
@@ -650,12 +935,23 @@ export default function HomeworkGradeView({
     }
     return (
       <SubmissionGradingPanel
-        key={`${subData.data.submission.id}-${subData.data.submission.status}`}
+        key={`${subData.data.submission.id}-${subData.data.submission.status}-${subData.data.submission.canAppeal ? "a" : "f"}-${subData.data.submission.appeals.length}`}
         classId={classId}
         homeworkId={homework.id}
+        hasMarkingScheme={homework.hasMarkingScheme}
+        referenceFiles={homework.referenceFiles}
+        gradingNotes={homework.gradingNotes}
         submission={subData.data.submission}
         questions={subData.data.questions}
-        onBack={() => setSelectedSubmissionId(null)}
+        onOpenMarkingScheme={() => {
+          setSelectedSubmissionId(null);
+          setSubTab("answer-sheet");
+          router.replace(`/learn/classes/${classId}/homework/${homework.id}`, { scroll: false });
+        }}
+        onBack={() => {
+          setSelectedSubmissionId(null);
+          router.replace(`/learn/classes/${classId}/homework/${homework.id}`, { scroll: false });
+        }}
       />
     );
   }
@@ -663,7 +959,7 @@ export default function HomeworkGradeView({
   return (
     <div className="space-y-6">
       {/* Published metadata strip */}
-      <Card className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4">
+      <Card className="flex flex-row flex-wrap items-center justify-between gap-3 border bg-card p-4">
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1 bg-primary/15 px-2 py-0.5 font-bold text-primary">
             <Lock className="h-3 w-3" /> Published · Questions locked
@@ -702,14 +998,14 @@ export default function HomeworkGradeView({
       <LearnInlineError message={pageError} onDismiss={() => setPageError(null)} />
 
       {/* Sub-tabs */}
-      <div className="flex items-center gap-1 border-b" role="tablist">
+      <div className="flex items-center gap-1 overflow-x-auto border-b" role="tablist">
         <button
           type="button"
           role="tab"
           aria-selected={subTab === "submissions"}
           onClick={() => setSubTab("submissions")}
           className={cn(
-            "border-b-2 px-4 py-2 text-sm font-bold transition-colors",
+            "shrink-0 border-b-2 px-4 py-2 text-sm font-bold transition-colors",
             subTab === "submissions"
               ? "border-primary text-foreground"
               : "border-transparent text-muted-foreground hover:text-foreground",
@@ -723,13 +1019,14 @@ export default function HomeworkGradeView({
           aria-selected={subTab === "answer-sheet"}
           onClick={() => setSubTab("answer-sheet")}
           className={cn(
-            "border-b-2 px-4 py-2 text-sm font-bold transition-colors",
+            "inline-flex shrink-0 items-center gap-1.5 border-b-2 px-4 py-2 text-sm font-bold transition-colors",
             subTab === "answer-sheet"
               ? "border-primary text-foreground"
               : "border-transparent text-muted-foreground hover:text-foreground",
           )}
         >
-          Answer sheet
+          Marking scheme
+          {homework.hasMarkingScheme && <CheckCircle2 className="h-3.5 w-3.5 text-primary" />}
         </button>
         <button
           type="button"
@@ -737,7 +1034,7 @@ export default function HomeworkGradeView({
           aria-selected={subTab === "questions"}
           onClick={() => setSubTab("questions")}
           className={cn(
-            "border-b-2 px-4 py-2 text-sm font-bold transition-colors",
+            "shrink-0 border-b-2 px-4 py-2 text-sm font-bold transition-colors",
             subTab === "questions"
               ? "border-primary text-foreground"
               : "border-transparent text-muted-foreground hover:text-foreground",
@@ -754,56 +1051,85 @@ export default function HomeworkGradeView({
           </div>
         ) : (
           <div className="space-y-4">
-            {submittedRows.length > 0 && (
-              <Card className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4">
-                <div className="space-y-0.5 text-xs">
-                  <p className="inline-flex items-center gap-1.5 font-bold">
-                    <Sparkles className="h-3.5 w-3.5 text-primary" />
-                    AI grading assistant
-                  </p>
-                  <p className="text-muted-foreground">
-                    Drafts grades against your answer sheet for review before students are notified.
-                    {needsReviewDraftCount > 0 && ` ${needsReviewDraftCount} flagged for manual review.`}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <GradingAiModelSelect
-                    value={selectedAi}
-                    onChange={setSelectedAi}
-                    disabled={aiGradeAll.isPending}
-                  />
+            {submittedRows.length > 0 &&
+              (homework.hasMarkingScheme ? (
+                <Card className="flex flex-row flex-wrap items-center justify-between gap-3 border bg-card p-4">
+                  <div className="space-y-0.5 text-xs">
+                    <p className="font-bold">AI grading (using marking scheme)</p>
+                    <p className="text-muted-foreground">
+                      Drafts grades against your marking scheme. Approved drafts move to Graded privately until you release them.
+                      {needsReviewDraftCount > 0 && ` ${needsReviewDraftCount} flagged for manual review.`}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <GradingAiModelSelect
+                      value={selectedAi}
+                      onChange={setSelectedAi}
+                      disabled={aiGradeAll.isPending}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!hasAnyAiKey || aiGradeAll.isPending}
+                      onClick={() => void handleGradeAll()}
+                      className="h-8 font-bold"
+                    >
+                      {aiGradeAll.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                      AI grade all submitted ({submittedRows.length})
+                    </Button>
+                    {cleanAiDraftCount > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={approveAll.isPending}
+                        onClick={() => void handleApproveAll()}
+                        className="h-8 font-bold"
+                      >
+                        {approveAll.isPending ? (
+                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCheck className="mr-1.5 h-3.5 w-3.5" />
+                        )}
+                        Move AI drafts to Graded ({cleanAiDraftCount})
+                      </Button>
+                    )}
+                  </div>
+                </Card>
+              ) : (
+                <Card className="flex flex-row flex-wrap items-center justify-between gap-3 border bg-muted/20 p-4">
+                  <div className="space-y-0.5 text-xs">
+                    <p className="font-bold">Manual grading active</p>
+                    <p className="text-muted-foreground">
+                      Multiple choice is auto-graded on submission. Upload or write a marking scheme to unlock AI grading for short, long, and file answers.
+                    </p>
+                  </div>
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={!hasAnyAiKey || aiGradeAll.isPending}
-                    onClick={() => void handleGradeAll()}
-                    className="h-8 font-bold"
+                    onClick={() => setSubTab("answer-sheet")}
+                    className="h-8 shrink-0 font-bold"
                   >
-                    {aiGradeAll.isPending ? (
-                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="mr-1.5 h-3.5 w-3.5 text-primary" />
-                    )}
-                    AI grade all submitted ({submittedRows.length})
+                    <FileCheck2 className="mr-1.5 h-3.5 w-3.5" />
+                    Add marking scheme
                   </Button>
-                  {cleanAiDraftCount > 0 && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={approveAll.isPending}
-                      onClick={() => void handleApproveAll()}
-                      className="h-8 font-bold"
-                    >
-                      {approveAll.isPending ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <CheckCheck className="mr-1.5 h-3.5 w-3.5" />
-                      )}
-                      Approve all AI drafts ({cleanAiDraftCount})
-                    </Button>
-                  )}
+                </Card>
+              ))}
+
+            {gradedRows.length > 0 && (
+              <Card className="flex flex-row flex-wrap items-center justify-between gap-3 border border-primary/30 bg-primary/5 p-4">
+                <div className="space-y-0.5 text-xs">
+                  <p className="font-bold text-primary">
+                    {gradedRows.length} graded mark{gradedRows.length === 1 ? "" : "s"} ready in Graded
+                  </p>
+                  <p className="text-muted-foreground">
+                    Choose appeal access and release marks from the Graded tab when ready.
+                  </p>
                 </div>
+                <Button asChild size="sm" variant="outline" className="h-8 shrink-0 font-bold">
+                  <Link href={`/learn/classes/${classId}?tab=homework&hwTab=graded`}>Go to Graded tab</Link>
+                </Button>
               </Card>
             )}
 
@@ -830,17 +1156,29 @@ export default function HomeworkGradeView({
                       <>
                         <span
                           className={cn(
-                            "px-2 py-0.5 text-xs font-bold",
+                            "px-2 py-0.5 text-xs font-bold tabular-nums",
                             submission.status === "appealed"
                               ? "bg-destructive/15 text-destructive"
-                              : submission.status === "corrected" || submission.status === "resolved"
+                              : submission.status === "released"
                                 ? "bg-primary/15 text-primary"
-                                : "bg-muted text-muted-foreground",
+                                : submission.status === "graded"
+                                  ? "border border-primary/40 bg-primary/5 text-primary"
+                                  : "bg-muted text-muted-foreground",
                           )}
                         >
                           {LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS[submission.status]}
                           {submission.totalScore !== null ? ` · ${submission.totalScore}/${submission.maxScore}` : ""}
                         </span>
+                        {submission.appealRegradePending && submission.status === "submitted" && (
+                          <span className="bg-primary/15 px-2 py-0.5 text-xs font-bold text-primary">
+                            Appeal re-grade
+                          </span>
+                        )}
+                        {submission.status === "released" && !submission.canAppeal && (
+                          <span className="bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                            Final
+                          </span>
+                        )}
                         {submission.aiDraft && (
                           <span
                             className={cn(
@@ -856,8 +1194,7 @@ export default function HomeworkGradeView({
                               </>
                             ) : (
                               <>
-                                <Sparkles className="h-3 w-3" /> AI draft: {submission.aiDraft.totalScore}/
-                                {submission.maxScore}
+                                AI draft: {submission.aiDraft.totalScore}/{submission.maxScore}
                               </>
                             )}
                           </span>
@@ -880,7 +1217,9 @@ export default function HomeworkGradeView({
                                 ? submission.aiDraft
                                   ? "Review AI draft"
                                   : "Grade"
-                                : "View / edit grade"}
+                                : submission.status === "graded"
+                                  ? "Edit grade"
+                                  : "View mark"}
                           </Button>
                         )}
                       </>
@@ -902,9 +1241,15 @@ export default function HomeworkGradeView({
 
       {subTab === "questions" && (
         <div className="space-y-4">
+          {hasHomeworkInstructions(homework.instructions) && (
+            <Card className="space-y-2 border bg-card p-5">
+              <p className="text-xs font-bold text-muted-foreground">Instructions</p>
+              <HomeworkInstructionsContent content={homework.instructions} />
+            </Card>
+          )}
           {homework.questionFile && (
             <Card
-              className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4"
+              className="flex flex-row flex-wrap items-center justify-between gap-3 border bg-card p-4"
               data-testid="hw-owner-question-sheet"
             >
               <div className="min-w-0 flex-1">
@@ -917,7 +1262,6 @@ export default function HomeworkGradeView({
               </div>
               <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
                 <a href={homeworkQuestionFileUrl(classId, homework.id)} target="_blank" rel="noreferrer">
-                  <Download className="mr-1.5 h-3.5 w-3.5" />
                   Open question sheet
                 </a>
               </Button>
@@ -928,10 +1272,11 @@ export default function HomeworkGradeView({
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="bg-primary/15 px-2 py-0.5 font-bold text-primary">
                   Q{q.position} · {LEARN_HOMEWORK_KIND_LABELS[q.kind]}
+                  {q.kind === "file" && (q.maxFiles ?? 1) > 1 ? ` · up to ${q.maxFiles} files` : ""}
                 </span>
-                <span className="font-bold text-muted-foreground">{q.points} pts</span>
+                <span className="font-bold text-muted-foreground tabular-nums">{q.points} pts</span>
               </div>
-              <p className="whitespace-pre-wrap text-sm font-medium">{q.prompt}</p>
+              <HomeworkMarkdown content={q.prompt} className="text-sm font-medium" />
               {q.kind === "mcq" && q.options && (
                 <ul className="space-y-1 text-xs">
                   {q.options.map((opt, idx) => {
@@ -945,7 +1290,7 @@ export default function HomeworkGradeView({
                         )}
                       >
                         {isCorrect && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-primary" />}
-                        <span>{opt}</span>
+                        <HomeworkMarkdown content={opt} inline className="min-w-0" />
                       </li>
                     );
                   })}

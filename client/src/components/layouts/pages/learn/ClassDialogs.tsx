@@ -5,17 +5,16 @@
 // class document. Matches LearnDialogs.tsx in layout and style.
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useForm, useWatch, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useDropzone, type FileRejection } from "react-dropzone";
 import toast from "react-hot-toast";
-import { Check, Loader2, Search, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Loader2, Search, X } from "lucide-react";
 
 import { getErrorMessage } from "@/lib/api/client";
-import { useDebounce } from "@/hooks/useDebounce";
-import { useDocuments } from "@/lib/features/learn/learnQueries";
+import { useDocuments, useShelves } from "@/lib/features/learn/learnQueries";
 import {
   useCopyDocumentToClass,
   useCreateClass,
@@ -96,6 +95,12 @@ export function ClassFormDialog({
 
   const handleOpenChange = (next: boolean) => {
     setSubmitError(null);
+    if (!next) {
+      form.reset({ name: learnClass?.name ?? "", description: learnClass?.description ?? "" });
+      setRequiresApproval(learnClass?.joinLinkRequiresApproval ?? false);
+      setShelfWoodTone(learnClass?.shelfWoodTone ?? "walnut");
+      setShelfDecoration(learnClass?.shelfDecoration ?? "none");
+    }
     onOpenChange(next);
   };
 
@@ -117,8 +122,9 @@ export function ClassFormDialog({
             joinLinkRequiresApproval: requiresApproval,
           });
       toast.success(learnClass ? "Class saved." : "Class created.");
-      onOpenChange(false);
       form.reset();
+      setRequiresApproval(false);
+      onOpenChange(false);
       onSaved?.(result.data.class);
     } catch (error) {
       setSubmitError(getErrorMessage(error, "We couldn't save the class."));
@@ -173,6 +179,7 @@ export function ClassFormDialog({
                       {...field}
                       rows={3}
                       maxLength={LEARN_CLASS_DESCRIPTION_MAX_LENGTH}
+                      className="max-h-40 overflow-y-auto"
                       placeholder="What is this class about?"
                     />
                   </FormControl>
@@ -232,6 +239,7 @@ export function ClassJoinLinkDialog({
 }) {
   const updateLink = useUpdateClassJoinLink();
   const [copied, setCopied] = useState(false);
+  const [confirmReplace, setConfirmReplace] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const linkUrl =
@@ -241,11 +249,13 @@ export function ClassJoinLinkDialog({
 
   const handleOpenChange = (next: boolean) => {
     setActionError(null);
+    if (!next) setConfirmReplace(false);
     onOpenChange(next);
   };
 
   const toggleEnabled = async (enabled: boolean) => {
     setActionError(null);
+    setConfirmReplace(false);
     try {
       await updateLink.mutateAsync({ classId: learnClass.id, enabled });
       toast.success(enabled ? "Join link turned on." : "Join link turned off.");
@@ -268,6 +278,7 @@ export function ClassJoinLinkDialog({
     setActionError(null);
     try {
       await updateLink.mutateAsync({ classId: learnClass.id, regenerate: true });
+      setConfirmReplace(false);
       toast.success("New join link created. The old one stopped working.");
     } catch (error) {
       setActionError(getErrorMessage(error, "We couldn't replace the join link."));
@@ -343,16 +354,50 @@ export function ClassJoinLinkDialog({
                   {copied ? "Copied" : "Copy"}
                 </Button>
               </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => void regenerate()}
-                disabled={updateLink.isPending}
-                className="h-8 px-2 text-xs text-muted-foreground"
-              >
-                Replace link (stops the old one)
-              </Button>
+              {confirmReplace ? (
+                <div className="space-y-2.5 border border-destructive/40 bg-destructive/10 p-3">
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-destructive">Are you sure you want to replace this link?</p>
+                    <p className="text-xs text-muted-foreground">
+                      The old link will stop working right away and anyone using it won&apos;t be able to join. Current
+                      members stay in the class.
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={updateLink.isPending}
+                      onClick={() => setConfirmReplace(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      disabled={updateLink.isPending}
+                      onClick={() => void regenerate()}
+                      className="font-bold"
+                    >
+                      {updateLink.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                      Yes, replace link
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setConfirmReplace(true)}
+                  disabled={updateLink.isPending}
+                  className="font-bold"
+                >
+                  Replace link
+                </Button>
+              )}
             </div>
           )}
 
@@ -460,7 +505,8 @@ export function ClassUploadDialog({
   };
 
   const handleClose = (nextOpen: boolean) => {
-    if (!nextOpen && !uploading) {
+    if (uploading) return;
+    if (!nextOpen) {
       setQueue([]);
       setDropError(null);
     }
@@ -582,6 +628,11 @@ export function ClassNewNoteDialog({
 
   const handleOpenChange = (next: boolean) => {
     setSubmitError(null);
+    if (!next) {
+      form.reset();
+      setCoverStyle("realistic");
+      setCoverColor("burgundy");
+    }
     onOpenChange(next);
   };
 
@@ -675,16 +726,64 @@ export function CopyFromLibraryDialog({
   classId: string;
 }) {
   const [searchTerm, setSearchTerm] = useState("");
-  const q = useDebounce(searchTerm, 300).trim();
-  const { data, isLoading } = useDocuments(null, q);
-  const documents = data?.data.documents ?? [];
+  const [openShelves, setOpenShelves] = useState<Record<string, boolean>>({});
+  const { data: shelvesData, isLoading: shelvesLoading } = useShelves();
+  const { data, isLoading: docsLoading } = useDocuments(null, "");
+  const isLoading = shelvesLoading || docsLoading;
   const copyDoc = useCopyDocumentToClass();
   const [copiedIds, setCopiedIds] = useState<string[]>([]);
   const [copyingId, setCopyingId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
 
+  const term = searchTerm.trim().toLowerCase();
+
+  const shelfGroups = useMemo(() => {
+    const shelves = shelvesData?.data.shelves ?? [];
+    const allDocs = data?.data.documents ?? [];
+    const docsByShelf = new Map<string, typeof allDocs>();
+    for (const doc of allDocs) {
+      const bucket = docsByShelf.get(doc.shelfId) ?? [];
+      bucket.push(doc);
+      docsByShelf.set(doc.shelfId, bucket);
+    }
+
+    const groups: Array<{ id: string; name: string; documents: typeof allDocs }> = [];
+    for (const shelf of shelves) {
+      const shelfDocs = docsByShelf.get(shelf.id) ?? [];
+      if (shelfDocs.length === 0) continue;
+      if (term) {
+        const shelfMatches = shelf.name.toLowerCase().includes(term);
+        const filteredDocs = shelfMatches
+          ? shelfDocs
+          : shelfDocs.filter((doc) => doc.title.toLowerCase().includes(term));
+        if (filteredDocs.length > 0) {
+          groups.push({ id: shelf.id, name: shelf.name, documents: filteredDocs });
+        }
+      } else {
+        groups.push({ id: shelf.id, name: shelf.name, documents: shelfDocs });
+      }
+    }
+
+    return groups;
+  }, [shelvesData, data, term]);
+
+  const isShelfOpen = (shelfId: string) => {
+    if (term) return true;
+    if (shelfId in openShelves) return openShelves[shelfId];
+    return shelfGroups.length === 1;
+  };
+
+  const toggleShelf = (shelfId: string, currentlyOpen: boolean) => {
+    setOpenShelves((current) => ({ ...current, [shelfId]: !currentlyOpen }));
+  };
+
   const handleOpenChange = (next: boolean) => {
     setCopyError(null);
+    if (!next) {
+      setSearchTerm("");
+      setCopiedIds([]);
+      setOpenShelves({});
+    }
     onOpenChange(next);
   };
 
@@ -693,7 +792,7 @@ export function CopyFromLibraryDialog({
     setCopyingId(documentId);
     try {
       await copyDoc.mutateAsync({ classId, documentId });
-      setCopiedIds((previous) => [...previous, documentId]);
+      setCopiedIds((previous) => (previous.includes(documentId) ? previous : [...previous, documentId]));
       toast.success(`Added "${title}" to the class.`);
     } catch (error) {
       setCopyError(getErrorMessage(error, "We couldn't copy that document."));
@@ -708,7 +807,7 @@ export function CopyFromLibraryDialog({
         <DialogHeader>
           <DialogTitle>Add from my library</DialogTitle>
           <DialogDescription>
-            Copy a document or note from your personal library into this class. Deleting it later won&apos;t affect your personal copy.
+            Open a shelf and copy a document or note from your personal library into this class. Deleting it later won&apos;t affect your personal copy.
           </DialogDescription>
         </DialogHeader>
 
@@ -717,58 +816,99 @@ export function CopyFromLibraryDialog({
           <Input
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search your personal library..."
+            placeholder="Search shelves or documents..."
             className="pl-9"
+            aria-label="Search shelves or documents"
           />
         </div>
 
         <LearnInlineError message={copyError} onDismiss={() => setCopyError(null)} />
 
-        <div className="max-h-72 space-y-2 overflow-y-auto">
-          {isLoading && Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}
-          {!isLoading && documents.length === 0 && (
-            <div className="flex flex-col items-start gap-2 border border-dashed p-6 text-left">
+        <div className="max-h-72 divide-y overflow-y-auto border" aria-label="Your personal library shelves">
+          {isLoading && (
+            <div className="space-y-2 p-2">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-10 w-full" />
+              ))}
+            </div>
+          )}
+          {!isLoading && shelfGroups.length === 0 && (
+            <div className="flex flex-col items-start gap-2 p-6 text-left">
               <p className="text-xs text-muted-foreground">
-                {q ? "No documents match your search." : "Your personal library is empty."}
+                {term ? "No shelves or documents match your search." : "Your personal library is empty."}
               </p>
             </div>
           )}
-          {documents.map((doc) => {
-            const isCopying = copyingId === doc.id;
-            const isCopied = copiedIds.includes(doc.id);
-            return (
-              <div key={doc.id} className="flex items-center gap-3 border bg-card p-3">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold" title={doc.title}>
-                    {doc.title}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {LEARN_KIND_LABELS[doc.kind]}
-                    {doc.pageCount > 0 && ` · ${doc.pageCount} ${doc.pageCount === 1 ? "page" : "pages"}`}
-                  </p>
+          {!isLoading &&
+            shelfGroups.map((group) => {
+              const expanded = isShelfOpen(group.id);
+              const addedInShelf = group.documents.filter((doc) => copiedIds.includes(doc.id)).length;
+              return (
+                <div key={group.id}>
+                  <button
+                    type="button"
+                    onClick={() => toggleShelf(group.id, expanded)}
+                    aria-expanded={expanded}
+                    className="flex w-full items-center gap-2 bg-muted/25 px-3 py-2.5 text-left text-xs font-bold transition-colors hover:bg-accent"
+                  >
+                    {expanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{group.name}</span>
+                    {addedInShelf > 0 && (
+                      <span className="shrink-0 bg-primary/15 px-1.5 py-px text-[11px] font-semibold text-primary tabular-nums">
+                        {addedInShelf} added
+                      </span>
+                    )}
+                    <span className="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums">
+                      {group.documents.length}
+                    </span>
+                  </button>
+                  {expanded && (
+                    <div className="divide-y border-t bg-background/40">
+                      {group.documents.map((doc) => {
+                        const isCopying = copyingId === doc.id;
+                        const isCopied = copiedIds.includes(doc.id);
+                        return (
+                          <div key={doc.id} className="flex items-center gap-3 px-3 py-2.5 pl-7">
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-semibold" title={doc.title}>
+                                {doc.title}
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                {LEARN_KIND_LABELS[doc.kind]}
+                                {doc.pageCount > 0 && ` · ${doc.pageCount} ${doc.pageCount === 1 ? "page" : "pages"}`}
+                              </p>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={isCopied ? "secondary" : "outline"}
+                              disabled={copyingId !== null}
+                              onClick={() => void handleCopy(doc.id, doc.title)}
+                              className="shrink-0 font-bold"
+                            >
+                              {isCopying ? (
+                                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                              ) : isCopied ? (
+                                <Check className="mr-1.5 h-3.5 w-3.5 text-primary" />
+                              ) : null}
+                              {isCopied ? "Added" : "Add"}
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={isCopied ? "secondary" : "outline"}
-                  disabled={copyingId !== null}
-                  onClick={() => void handleCopy(doc.id, doc.title)}
-                  className="shrink-0 font-bold"
-                >
-                  {isCopying ? (
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                  ) : isCopied ? (
-                    <Check className="mr-1.5 h-3.5 w-3.5 text-primary" />
-                  ) : null}
-                  {isCopied ? "Added" : "Add"}
-                </Button>
-              </div>
-            );
-          })}
+              );
+            })}
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
             Done
           </Button>
         </DialogFooter>

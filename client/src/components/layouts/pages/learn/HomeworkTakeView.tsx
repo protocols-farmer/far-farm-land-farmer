@@ -14,13 +14,14 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Download,
   FileUp,
   Flag,
   Loader2,
+  Lock,
   Play,
   Send,
   Timer,
+  Trash2,
 } from "lucide-react";
 
 import { getErrorMessage, isApiError } from "@/lib/api/client";
@@ -28,6 +29,7 @@ import {
   homeworkAnswerFileUrl,
   homeworkQuestionFileUrl,
   useAppealHomework,
+  useDeleteHomeworkAnswerFile,
   useSaveHomeworkAnswer,
   useStartHomework,
   useSubmitHomework,
@@ -36,6 +38,8 @@ import {
 import {
   formatBytes,
   formatLateDuration,
+  LEARN_HOMEWORK_ANSWER_ACCEPT,
+  LEARN_HOMEWORK_ANSWER_FILES_MAX,
   LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH,
   LEARN_HOMEWORK_APPEAL_MAX_LENGTH,
   LEARN_HOMEWORK_KIND_LABELS,
@@ -53,6 +57,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
 import { LearnInlineError } from "./LearnInlineError";
+import {
+  hasHomeworkInstructions,
+  HomeworkInstructionsContent,
+  HomeworkMarkdown,
+  HomeworkMarkdownTextarea,
+} from "./HomeworkMarkdown";
 
 const formatCountdown = (ms: number): string => {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -107,6 +117,7 @@ export default function HomeworkTakeView({
   const startHw = useStartHomework();
   const saveAnswer = useSaveHomeworkAnswer();
   const uploadFile = useUploadHomeworkAnswerFile();
+  const deleteFile = useDeleteHomeworkAnswerFile();
   const submitHw = useSubmitHomework();
   const appealHw = useAppealHomework();
 
@@ -121,6 +132,7 @@ export default function HomeworkTakeView({
     return init;
   });
   const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
+  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
   const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
   const [appealMessage, setAppealMessage] = useState("");
   const [appealOpen, setAppealOpen] = useState(false);
@@ -165,7 +177,7 @@ export default function HomeworkTakeView({
       });
     } catch (err) {
       if (isApiError(err) && err.code === "HOMEWORK_AUTO_SUBMITTED") {
-        setActionError("Time ran out — your saved answers were submitted automatically.");
+        setActionError("Time ran out. Your saved answers were submitted automatically.");
         onRefresh();
       } else {
         setQuestionErrors((prev) => ({
@@ -192,7 +204,7 @@ export default function HomeworkTakeView({
       });
     } catch (err) {
       if (isApiError(err) && err.code === "HOMEWORK_AUTO_SUBMITTED") {
-        setActionError("Time ran out — your saved answers were submitted automatically.");
+        setActionError("Time ran out. Your saved answers were submitted automatically.");
         onRefresh();
       } else {
         setQuestionErrors((prev) => ({
@@ -205,15 +217,42 @@ export default function HomeworkTakeView({
     }
   };
 
-  const handleFileUpload = async (questionId: string, file: File) => {
+  const handleFileUpload = async (questionId: string, maxFiles: number, files: File[]) => {
+    if (files.length === 0) return;
     clearQuestionError(questionId);
+    const existingCount = answersByQuestion.get(questionId)?.files.length ?? 0;
+    const remainingSlots = maxFiles - existingCount;
+    if (remainingSlots <= 0) {
+      setQuestionErrors((prev) => ({
+        ...prev,
+        [questionId]:
+          maxFiles === 1
+            ? "You can upload at most 1 file for this question."
+            : `You can upload at most ${maxFiles} files for this question.`,
+      }));
+      return;
+    }
+    if (files.length > remainingSlots) {
+      setQuestionErrors((prev) => ({
+        ...prev,
+        [questionId]: `You selected ${files.length} files, but only ${remainingSlots} ${remainingSlots === 1 ? "slot is" : "slots are"} left (max ${maxFiles} ${maxFiles === 1 ? "file" : "files"}).`,
+      }));
+      return;
+    }
+
     setSavingQuestionId(questionId);
+    let uploadedCount = 0;
     try {
-      await uploadFile.mutateAsync({ classId, homeworkId: homework.id, questionId, file });
-      toast.success(`Uploaded ${file.name}.`);
+      for (const file of files) {
+        await uploadFile.mutateAsync({ classId, homeworkId: homework.id, questionId, file });
+        uploadedCount++;
+      }
+      toast.success(
+        uploadedCount === 1 ? `Uploaded ${files[0]?.name ?? "file"}.` : `Uploaded ${uploadedCount} files.`,
+      );
     } catch (err) {
       if (isApiError(err) && err.code === "HOMEWORK_AUTO_SUBMITTED") {
-        setActionError("Time ran out — your saved answers were submitted automatically.");
+        setActionError("Time ran out. Your saved answers were submitted automatically.");
         onRefresh();
       } else {
         setQuestionErrors((prev) => ({
@@ -223,6 +262,27 @@ export default function HomeworkTakeView({
       }
     } finally {
       setSavingQuestionId(null);
+    }
+  };
+
+  const handleFileDelete = async (questionId: string, fileId: string, fileName: string) => {
+    clearQuestionError(questionId);
+    setDeletingFileId(fileId);
+    try {
+      await deleteFile.mutateAsync({ classId, homeworkId: homework.id, questionId, fileId });
+      toast.success(`Removed ${fileName}.`);
+    } catch (err) {
+      if (isApiError(err) && err.code === "HOMEWORK_AUTO_SUBMITTED") {
+        setActionError("Time ran out. Your saved answers were submitted automatically.");
+        onRefresh();
+      } else {
+        setQuestionErrors((prev) => ({
+          ...prev,
+          [questionId]: getErrorMessage(err, "We couldn't remove that file."),
+        }));
+      }
+    } finally {
+      setDeletingFileId(null);
     }
   };
 
@@ -272,10 +332,10 @@ export default function HomeworkTakeView({
   if (!sub) {
     return (
       <Card className="space-y-5 border bg-card p-6">
-        {homework.instructions && (
+        {hasHomeworkInstructions(homework.instructions) && (
           <div className="space-y-1">
             <h2 className="text-xs font-bold text-muted-foreground">Instructions</h2>
-            <p className="whitespace-pre-wrap text-sm">{homework.instructions}</p>
+            <HomeworkInstructionsContent content={homework.instructions} />
           </div>
         )}
 
@@ -291,7 +351,6 @@ export default function HomeworkTakeView({
             </div>
             <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
               <a href={homeworkQuestionFileUrl(classId, homework.id)} target="_blank" rel="noreferrer">
-                <Download className="mr-1.5 h-3.5 w-3.5" />
                 Open question sheet
               </a>
             </Button>
@@ -338,7 +397,7 @@ export default function HomeworkTakeView({
           <div className="space-y-2">
             {isPastDue && (
               <p className="text-xs font-semibold text-destructive">
-                The due date has passed — your submission will be marked late.
+                The due date has passed. Your submission will be marked late.
               </p>
             )}
             <LearnInlineError message={actionError} onDismiss={() => setActionError(null)} />
@@ -353,25 +412,37 @@ export default function HomeworkTakeView({
   }
 
   const isTaking = sub.status === "pending";
-  const showGrade = sub.status === "corrected" || sub.status === "appealed" || sub.status === "resolved";
+  const showGrade = sub.status === "released" || sub.status === "appealed";
+  const canSubmitAppeal = sub.status === "released" && sub.canAppeal;
 
   return (
     <div className="space-y-6">
       {/* Status / timer banner */}
-      <Card className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4">
+      <Card className="flex flex-row flex-wrap items-center justify-between gap-3 border bg-card p-4">
         <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
           <span
             className={
               showGrade
                 ? "bg-primary/15 px-2.5 py-1 text-primary"
-                : "bg-muted px-2.5 py-1 text-foreground"
+                : sub.appealRegradePending
+                  ? "bg-amber-500/15 px-2.5 py-1 text-amber-600 dark:text-amber-400"
+                  : "bg-muted px-2.5 py-1 text-foreground"
             }
           >
-            {LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS[sub.status]}
+            {sub.appealRegradePending
+              ? "Appeal approved · Re-grading"
+              : sub.status === "released"
+                ? "Graded"
+                : LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS[sub.status]}
           </span>
           {showGrade && sub.totalScore !== null && (
-            <span className="bg-primary px-2.5 py-1 text-primary-foreground">
+            <span className="bg-primary px-2.5 py-1 tabular-nums text-primary-foreground">
               Score: {sub.totalScore} / {sub.maxScore}
+            </span>
+          )}
+          {sub.status === "released" && !sub.canAppeal && (
+            <span className="inline-flex items-center gap-1 bg-muted px-2.5 py-1 text-muted-foreground">
+              <Lock className="h-3 w-3" /> Final · appeals closed
             </span>
           )}
           {sub.isLate && (
@@ -394,10 +465,10 @@ export default function HomeworkTakeView({
               Submit homework
             </Button>
           )}
-          {sub.status === "corrected" && (
+          {canSubmitAppeal && (
             <Button size="sm" variant="outline" onClick={() => setAppealOpen((o) => !o)} className="font-bold">
               <Flag className="mr-1.5 h-3.5 w-3.5" />
-              Appeal grade
+              {sub.appeals.length > 0 ? "Re-appeal grade" : "Appeal grade"}
             </Button>
           )}
         </div>
@@ -405,60 +476,21 @@ export default function HomeworkTakeView({
 
       <LearnInlineError message={actionError} onDismiss={() => setActionError(null)} />
 
-      {homework.questionFile && (
-        <Card
-          className="flex flex-wrap items-center justify-between gap-3 border bg-card p-4"
-          data-testid="hw-student-question-sheet"
-        >
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-bold text-muted-foreground">Question sheet</p>
-            <p className="truncate text-sm font-semibold">{homework.questionFile.fileName}</p>
-            <p className="text-xs text-muted-foreground">{formatBytes(homework.questionFile.fileSizeBytes)}</p>
-          </div>
-          <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
-            <a href={homeworkQuestionFileUrl(classId, homework.id)} target="_blank" rel="noreferrer">
-              <Download className="mr-1.5 h-3.5 w-3.5" />
-              Open question sheet
-            </a>
-          </Button>
-        </Card>
-      )}
-
-      {/* Overall feedback / appeal status */}
-      {showGrade && sub.overallFeedback && (
-        <Card className="space-y-1 border border-primary/30 bg-primary/5 p-4">
-          <p className="text-xs font-bold text-primary">Teacher feedback</p>
-          <p className="whitespace-pre-wrap text-sm">{sub.overallFeedback}</p>
-        </Card>
-      )}
-
-      {sub.appealMessage && (
-        <Card className="space-y-2 border p-4">
-          <p className="text-xs font-bold text-muted-foreground">Your appeal</p>
-          <p className="whitespace-pre-wrap text-sm">{sub.appealMessage}</p>
-          {sub.resolutionNote && (
-            <div className="border-t pt-2">
-              <p className="text-xs font-bold text-primary">Resolution</p>
-              <p className="mt-0.5 whitespace-pre-wrap text-sm">{sub.resolutionNote}</p>
-            </div>
-          )}
-        </Card>
-      )}
-
-      {appealOpen && sub.status === "corrected" && (
+      {appealOpen && canSubmitAppeal && (
         <Card className="space-y-3 border border-primary/40 bg-card p-4">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-bold">Appeal your grade</h3>
+            <h3 className="text-sm font-bold">{sub.appeals.length > 0 ? "Re-appeal your grade" : "Appeal your grade"}</h3>
             <FieldCounter count={appealMessage.length} max={LEARN_HOMEWORK_APPEAL_MAX_LENGTH} />
           </div>
           <p className="text-xs text-muted-foreground">
-            Explain which question(s) you&apos;d like the owner to review. You can submit one appeal per homework.
+            Explain which question(s) you&apos;d like your teacher to review.
           </p>
           <form onSubmit={(e) => void handleAppeal(e)} className="space-y-3">
             <Textarea
               rows={3}
               value={appealMessage}
               onChange={(e) => setAppealMessage(e.target.value)}
+              className="max-h-40 overflow-y-auto"
               placeholder="Explain why you think a question deserves another look..."
               maxLength={LEARN_HOMEWORK_APPEAL_MAX_LENGTH}
             />
@@ -484,6 +516,89 @@ export default function HomeworkTakeView({
         </Card>
       )}
 
+      {hasHomeworkInstructions(homework.instructions) && (
+        <Card className="space-y-1.5 border bg-card p-4">
+          <p className="text-xs font-bold text-muted-foreground">Instructions</p>
+          <HomeworkInstructionsContent content={homework.instructions} />
+        </Card>
+      )}
+
+      {homework.questionFile && (
+        <Card
+          className="flex flex-row flex-wrap items-center justify-between gap-3 border bg-card p-4"
+          data-testid="hw-student-question-sheet"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-muted-foreground">Question sheet</p>
+            <p className="truncate text-sm font-semibold">{homework.questionFile.fileName}</p>
+            <p className="text-xs text-muted-foreground">{formatBytes(homework.questionFile.fileSizeBytes)}</p>
+          </div>
+          <Button asChild size="sm" variant="outline" className="shrink-0 font-bold">
+            <a href={homeworkQuestionFileUrl(classId, homework.id)} target="_blank" rel="noreferrer">
+              Open question sheet
+            </a>
+          </Button>
+        </Card>
+      )}
+
+      {/* Overall feedback / appeal status */}
+      {showGrade && sub.overallFeedback && (
+        <Card className="space-y-1 border border-primary/30 bg-primary/5 p-4">
+          <p className="text-xs font-bold text-primary">Teacher feedback</p>
+          <p className="whitespace-pre-wrap text-sm">{sub.overallFeedback}</p>
+        </Card>
+      )}
+
+      {sub.appealRegradePending && (
+        <Card className="space-y-1 border border-amber-500/40 bg-amber-500/5 p-4">
+          <p className="text-xs font-bold text-amber-600 dark:text-amber-400">Appeal approved: re-grading in progress</p>
+          <p className="text-sm text-muted-foreground">
+            Your teacher approved your appeal and sent your submission back for re-grading. Your updated score will
+            appear in Graded once released.
+          </p>
+        </Card>
+      )}
+
+      {sub.appeals.length > 0 && (
+        <Card className="space-y-3 border p-4">
+          <p className="text-xs font-bold text-muted-foreground">Appeal history ({sub.appeals.length})</p>
+          <div className="space-y-3 divide-y">
+            {sub.appeals.map((ap) => (
+              <div key={ap.id} className="space-y-1 pt-2 first:pt-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-bold">Appeal #{ap.roundNumber}</span>
+                  <span
+                    className={cn(
+                      "px-2 py-0.5 text-[11px] font-bold",
+                      ap.decision === "pending"
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                        : ap.decision === "approved"
+                          ? "bg-primary/15 text-primary"
+                          : "bg-destructive/15 text-destructive",
+                    )}
+                  >
+                    {ap.decision === "pending"
+                      ? "Under review"
+                      : ap.decision === "approved"
+                        ? ap.newScore !== null
+                          ? `Approved (${ap.previousScore ?? 0} → ${ap.newScore}/${ap.maxScore})`
+                          : "Approved · Re-grading"
+                        : "Not approved"}
+                  </span>
+                </div>
+                <p className="whitespace-pre-wrap text-sm">{ap.studentMessage}</p>
+                {ap.teacherComment && (
+                  <p className="border-l-2 border-primary pl-2.5 text-xs">
+                    <span className="font-bold text-primary">Teacher: </span>
+                    {ap.teacherComment}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {/* Questions */}
       <div className="space-y-4">
         {homework.questions.map((q) => {
@@ -500,6 +615,7 @@ export default function HomeworkTakeView({
                   <span className="text-xs font-medium text-muted-foreground">
                     {LEARN_HOMEWORK_KIND_LABELS[q.kind]}
                     {q.kind === "mcq" && q.allowMultiple ? " (select all that apply)" : ""}
+                    {q.kind === "file" && (q.maxFiles ?? 1) > 1 ? ` (up to ${q.maxFiles} files)` : ""}
                   </span>
                 </div>
                 <div className="flex items-center gap-2 text-xs font-bold">
@@ -514,7 +630,7 @@ export default function HomeworkTakeView({
                 </div>
               </div>
 
-              <p className="whitespace-pre-wrap text-sm font-medium">{q.prompt}</p>
+              <HomeworkMarkdown content={q.prompt} className="text-sm font-medium" />
 
               {/* MCQ */}
               {q.kind === "mcq" && q.options && (
@@ -548,7 +664,7 @@ export default function HomeworkTakeView({
                           }}
                           className="h-4 w-4 accent-primary"
                         />
-                        <span className="flex-1">{opt}</span>
+                        <HomeworkMarkdown content={opt} inline className="flex-1" />
                         {showGrade && isCorrect && (
                           <span className="inline-flex items-center gap-1 text-xs font-bold text-primary">
                             <CheckCircle2 className="h-3.5 w-3.5" /> Correct
@@ -576,77 +692,151 @@ export default function HomeworkTakeView({
                     </div>
                   </div>
                 ) : (
-                  <p className="border bg-muted/30 p-3 text-sm">
-                    {ans?.answerText ? ans.answerText : <span className="italic text-muted-foreground">No answer</span>}
-                  </p>
+                  <div className="border bg-muted/30 p-3 text-sm">
+                    {ans?.answerText ? (
+                      <HomeworkMarkdown content={ans.answerText} inline />
+                    ) : (
+                      <span className="italic text-muted-foreground">No answer</span>
+                    )}
+                  </div>
                 ))}
 
               {/* Long answer */}
               {q.kind === "long" &&
                 (isTaking ? (
                   <div className="space-y-1">
-                    <Textarea
-                      rows={4}
+                    <HomeworkMarkdownTextarea
+                      rows={5}
                       value={textValue}
                       maxLength={LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH}
-                      onChange={(e) => setTextDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      onChange={(next) => setTextDrafts((prev) => ({ ...prev, [q.id]: next }))}
                       onBlur={() => void handleSaveText(q.id, textValue)}
-                      placeholder="Write your response..."
+                      placeholder="Write your response... (supports Markdown, ```code blocks```, and $LaTeX$)"
                     />
                     <div className="flex justify-end">
                       <FieldCounter count={textValue.length} max={LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH} />
                     </div>
                   </div>
                 ) : (
-                  <p className="whitespace-pre-wrap border bg-muted/30 p-3 text-sm">
-                    {ans?.answerText ? ans.answerText : <span className="italic text-muted-foreground">No answer</span>}
-                  </p>
+                  <div className="border bg-muted/30 p-3 text-sm">
+                    {ans?.answerText ? (
+                      <HomeworkMarkdown content={ans.answerText} />
+                    ) : (
+                      <span className="italic text-muted-foreground">No answer</span>
+                    )}
+                  </div>
                 ))}
 
               {/* File upload */}
-              {q.kind === "file" && (
-                <div className="space-y-2">
-                  {ans?.hasFile && ans.fileName && (
-                    <div className="flex items-center justify-between gap-2 border bg-muted/30 px-3 py-2 text-xs">
-                      <span className="flex min-w-0 items-center gap-2 font-medium">
-                        <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
-                        <span className="truncate">{ans.fileName}</span>
-                        <span className="shrink-0 text-muted-foreground">({formatBytes(ans.fileSizeBytes)})</span>
-                      </span>
-                      <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs font-bold">
-                        <a href={homeworkAnswerFileUrl(classId, homework.id, sub.id, q.id)} target="_blank" rel="noreferrer">
-                          <Download className="mr-1 h-3.5 w-3.5" /> Open
-                        </a>
-                      </Button>
-                    </div>
-                  )}
-                  {isTaking && (
-                    <div>
-                      <Label
-                        htmlFor={`file-ans-${q.id}`}
-                        className="inline-flex cursor-pointer items-center gap-2 border px-3 py-2 text-xs font-bold transition-colors hover:bg-accent"
-                      >
-                        <FileUp className="h-3.5 w-3.5 text-primary" />
-                        {ans?.hasFile ? "Replace file" : "Upload file"}
-                      </Label>
-                      <input
-                        id={`file-ans-${q.id}`}
-                        type="file"
-                        className="sr-only"
-                        accept=".pdf,.docx,.txt,.md,.markdown,.png,.jpg,.jpeg,.webp"
-                        onChange={(e) => {
-                          const picked = e.target.files?.[0];
-                          if (picked) void handleFileUpload(q.id, picked);
-                          e.target.value = "";
-                        }}
-                      />
-                    </div>
-                  )}
-                  {!isTaking && !ans?.hasFile && (
-                    <p className="border bg-muted/30 p-3 text-xs italic text-muted-foreground">No file uploaded</p>
-                  )}
-                </div>
-              )}
+              {q.kind === "file" && (() => {
+                const maxFiles = Math.max(1, Math.min(LEARN_HOMEWORK_ANSWER_FILES_MAX, q.maxFiles ?? 1));
+                const allowMultipleFiles = maxFiles > 1;
+                const attachedFiles = ans?.files ?? [];
+                const canAddMore = attachedFiles.length < maxFiles;
+                return (
+                  <div className="space-y-2">
+                    {attachedFiles.length > 0 && (
+                      <div className="space-y-1.5" data-testid={`hw-answer-files-${q.id}`}>
+                        {attachedFiles.map((f) => (
+                          <div
+                            key={f.id}
+                            className="flex items-center justify-between gap-2 border bg-muted/30 px-3 py-2 text-xs"
+                          >
+                            <span className="flex min-w-0 items-center gap-2 font-medium">
+                              <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
+                              <span className="truncate">{f.fileName}</span>
+                              <span className="shrink-0 text-muted-foreground">({formatBytes(f.fileSizeBytes)})</span>
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs font-bold">
+                                <a
+                                  href={homeworkAnswerFileUrl(classId, homework.id, sub.id, q.id, f.id)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  Open
+                                </a>
+                              </Button>
+                              {isTaking && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={deletingFileId === f.id || savingThis}
+                                  onClick={() => void handleFileDelete(q.id, f.id, f.fileName)}
+                                  className="h-7 px-2 text-xs font-bold text-destructive hover:text-destructive"
+                                  aria-label={`Remove ${f.fileName}`}
+                                >
+                                  {deletingFileId === f.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  )}
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {isTaking && (
+                      <div>
+                        {canAddMore ? (
+                          <>
+                            <Label
+                              htmlFor={`file-ans-${q.id}`}
+                              className={cn(
+                                "inline-flex cursor-pointer items-center gap-2 border px-3 py-2 text-xs font-bold transition-colors hover:bg-accent",
+                                savingThis && "pointer-events-none opacity-60",
+                              )}
+                            >
+                              {savingThis ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                              ) : (
+                                <FileUp className="h-3.5 w-3.5 text-primary" />
+                              )}
+                              {!allowMultipleFiles
+                                ? "Upload file"
+                                : attachedFiles.length > 0
+                                  ? `Add files (${attachedFiles.length}/${maxFiles})`
+                                  : `Upload files (0/${maxFiles})`}
+                            </Label>
+                            <input
+                              id={`file-ans-${q.id}`}
+                              type="file"
+                              multiple={allowMultipleFiles}
+                              disabled={savingThis}
+                              className="sr-only"
+                              accept={LEARN_HOMEWORK_ANSWER_ACCEPT}
+                              onChange={(e) => {
+                                const picked = Array.from(e.target.files ?? []);
+                                if (picked.length > 0) void handleFileUpload(q.id, maxFiles, picked);
+                                e.target.value = "";
+                              }}
+                            />
+                            <p className="mt-1.5 text-[11px] text-muted-foreground">
+                              {allowMultipleFiles
+                                ? `Up to ${maxFiles} files. PDF, Word (.docx), images (up to 25 MB), or text/Markdown/code files (.ts, .py, .c, etc., up to 2 MB).`
+                                : "1 file max. PDF, Word (.docx), image (up to 25 MB), or text/Markdown/code file (.ts, .py, .c, etc., up to 2 MB)."}
+                            </p>
+                          </>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            {allowMultipleFiles
+                              ? `${maxFiles}/${maxFiles} files attached. Remove a file to upload another.`
+                              : "1/1 file attached. Remove it to upload a different file."}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {!isTaking && attachedFiles.length === 0 && (
+                      <p className="border bg-muted/30 p-3 text-xs italic text-muted-foreground">
+                        {allowMultipleFiles ? "No files uploaded" : "No file uploaded"}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               {showGrade && ans?.feedback && (
                 <div className="border-l-2 border-primary/50 pl-3 text-xs text-muted-foreground">
@@ -658,7 +848,7 @@ export default function HomeworkTakeView({
               {showGrade && q.modelAnswer && q.modelAnswer.trim() !== "" && (
                 <div className="border bg-primary/5 px-3 py-2 text-xs">
                   <p className="font-bold text-primary">Model answer</p>
-                  <p className="mt-1 whitespace-pre-wrap text-foreground">{q.modelAnswer}</p>
+                  <HomeworkMarkdown content={q.modelAnswer} className="mt-1 text-foreground" />
                 </div>
               )}
 

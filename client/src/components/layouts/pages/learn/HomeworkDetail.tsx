@@ -7,7 +7,7 @@
 import Link from "next/link";
 import { ArrowLeft, Loader2 } from "lucide-react";
 
-import { getErrorMessage } from "@/lib/api/client";
+import { getErrorMessage, isApiError } from "@/lib/api/client";
 import { useClassDetail } from "@/lib/features/learn/learnClassesQueries";
 import { useHomeworkDetail } from "@/lib/features/learn/learnHomeworkQueries";
 
@@ -32,15 +32,29 @@ export default function HomeworkDetail({ classId, homeworkId }: { classId: strin
   const homework = hwData?.data.homework;
 
   if (isError || !homework || !learnClass) {
+    const classUnavailable = !learnClass;
+    const isUnavailable = !error || (isApiError(error) && error.status === 404);
     return (
       <div className="flex flex-1 items-center justify-center p-8">
         <div className="flex w-full max-w-md flex-col items-start gap-3 border bg-card p-6 text-left">
-          <h1 className="text-xl font-bold">We couldn&apos;t open this homework</h1>
+          <h1 className="text-xl font-bold">
+            {classUnavailable
+              ? "This class is no longer available"
+              : isUnavailable
+                ? "This homework is no longer available"
+                : "We couldn\u2019t open this homework"}
+          </h1>
           <p className="text-sm text-muted-foreground">
-            {getErrorMessage(error, "It may have been deleted, or it hasn't been published yet.")}
+            {classUnavailable
+              ? "It may have been deleted by its owner, or you may no longer be a member."
+              : isUnavailable
+                ? "It may have been deleted by the teacher, or it hasn\u2019t been published yet."
+                : getErrorMessage(error, "Please try again in a moment.")}
           </p>
           <Button asChild variant="outline" className="font-bold">
-            <Link href={`/learn/classes/${classId}?tab=homework`}>Back to class</Link>
+            <Link href={classUnavailable ? "/learn/classes" : `/learn/classes/${classId}?tab=homework`}>
+              {classUnavailable ? "Back to classes" : "Back to class"}
+            </Link>
           </Button>
         </div>
       </div>
@@ -50,7 +64,7 @@ export default function HomeworkDetail({ classId, homeworkId }: { classId: strin
   const isOwner = learnClass.role === "owner";
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6 lg:p-8">
+    <div className="relative min-h-0 flex-1 overflow-y-auto p-4 md:p-6 lg:p-8">
       <div className="mx-auto w-full max-w-4xl space-y-6">
         <header className="space-y-2">
           <Link

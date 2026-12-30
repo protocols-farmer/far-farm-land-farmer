@@ -10,7 +10,7 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { Loader2 } from "lucide-react";
 
-import { getErrorMessage } from "@/lib/api/client";
+import { getErrorMessage, isApiError } from "@/lib/api/client";
 import { useClassJoinPreview, useJoinClassByToken } from "@/lib/features/learn/learnClassesQueries";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -33,12 +33,17 @@ export default function ClassJoinView({ token }: { token: string }) {
   }
 
   if (isError || !data) {
+    const isUnavailable = !error || (isApiError(error) && error.status === 404);
     return (
       <div className="flex flex-1 items-center justify-center p-8">
         <div className="flex w-full max-w-md flex-col items-start gap-3 border bg-card p-6 text-left">
-          <h1 className="text-xl font-bold">This invite link doesn&apos;t work</h1>
+          <h1 className="text-xl font-bold">
+            {isUnavailable ? "This class or invite link is no longer available" : "We couldn\u2019t open this invite link"}
+          </h1>
           <p className="text-sm text-muted-foreground">
-            {getErrorMessage(error, "The owner may have turned the link off or replaced it.")}
+            {isUnavailable
+              ? "The class may have been deleted, or the owner turned off or replaced this invite link."
+              : getErrorMessage(error, "Please try again in a moment.")}
           </p>
           <Button asChild variant="outline" className="font-bold">
             <Link href="/learn/classes">Go to classes</Link>

@@ -183,7 +183,7 @@ export default function EmailSettingsForm() {
       <Card className="border bg-card">
         <CardHeader>
           <CardTitle className="text-xl font-bold">Announcements</CardTitle>
-          <CardDescription>News from the Far Farm Land team. Off unless you turn them on.</CardDescription>
+          <CardDescription>News from the Far Farm Land team. On by default; turn them off any time.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 border p-3">
           <TopicSwitch topic="news_and_offers" preferences={data} disabled={busy} onChange={onTopicChange} />

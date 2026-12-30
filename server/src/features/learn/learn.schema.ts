@@ -13,12 +13,14 @@ import {
   LEARN_BOOK_COVER_STYLES,
   LEARN_CLASS_BAN_REASON_MAX_LENGTH,
   LEARN_CLASS_DESCRIPTION_MAX_LENGTH,
+  LEARN_CLASS_HISTORY_DEFAULT_LIMIT,
+  LEARN_CLASS_HISTORY_MAX_LIMIT,
   LEARN_CLASS_NAME_MAX_LENGTH,
   LEARN_DOCUMENT_TITLE_MAX_LENGTH,
+  LEARN_HOMEWORK_ANSWER_FILES_MAX,
   LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH,
   LEARN_HOMEWORK_APPEAL_MAX_LENGTH,
   LEARN_HOMEWORK_APPEAL_MIN_LENGTH,
-  LEARN_HOMEWORK_CONTEXT_DOCS_MAX,
   LEARN_HOMEWORK_CRITERIA_MAX_LENGTH,
   LEARN_HOMEWORK_FEEDBACK_MAX_LENGTH,
   LEARN_HOMEWORK_GRADING_NOTES_MAX_LENGTH,
@@ -660,6 +662,14 @@ export const homeworkQuestionInputSchema = z
       .nullable()
       .optional(),
     allowMultiple: z.boolean().default(false),
+    maxFiles: z
+      .number({ error: "Max files must be a whole number." })
+      .int({ error: "Max files must be a whole number." })
+      .min(1, { error: "Max files must be at least 1." })
+      .max(LEARN_HOMEWORK_ANSWER_FILES_MAX, {
+        error: `A question can allow at most ${LEARN_HOMEWORK_ANSWER_FILES_MAX} files.`,
+      })
+      .default(1),
     correctOptionIndices: z
       .array(z.number().int().min(0))
       .nullable()
@@ -724,6 +734,13 @@ export const homeworkQuestionInputSchema = z
           message: "Only multiple choice questions can allow multiple answers.",
         });
       }
+    }
+    if (q.kind !== "file" && q.maxFiles !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["maxFiles"],
+        message: "Only file upload questions can allow multiple files.",
+      });
     }
   });
 
@@ -843,27 +860,53 @@ export const appealHomeworkSchema = z.strictObject({
     ),
 });
 
-// POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/resolve-appeal
-export const resolveHomeworkAppealSchema = z.strictObject({
-  resolutionNote: z
-    .string({ error: "Please add a short note explaining your decision." })
-    .transform((value) => value.trim())
-    .pipe(
-      z
-        .string()
-        .min(1, { error: "Please add a short note explaining your decision." })
-        .max(LEARN_HOMEWORK_APPEAL_MAX_LENGTH, {
-          error: `The resolution note can be at most ${LEARN_HOMEWORK_APPEAL_MAX_LENGTH} characters.`,
+// POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/release
+export const releaseHomeworkGradeSchema = z.strictObject({
+  canAppeal: z.boolean().default(true),
+});
+
+// POST /learn/classes/:classId/homeworks/release-all (and per-homework)
+export const releaseAllHomeworkGradesSchema = z.strictObject({
+  canAppeal: z.boolean().default(true),
+});
+
+// PATCH /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/appeal-access
+export const setHomeworkAppealAccessSchema = z.strictObject({
+  canAppeal: z.boolean(),
+});
+
+// POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/appeal-decision
+export const decideHomeworkAppealSchema = z
+  .strictObject({
+    decision: z.enum(["approved", "rejected"]),
+    teacherComment: z
+      .string()
+      .transform((value) => value.trim())
+      .pipe(
+        z.string().max(LEARN_HOMEWORK_APPEAL_MAX_LENGTH, {
+          error: `Teacher comment can be at most ${LEARN_HOMEWORK_APPEAL_MAX_LENGTH} characters.`,
         }),
-    ),
-  grades: z.array(questionGradeItemSchema).optional(),
-  overallFeedback: z
+      )
+      .default(""),
+    allowReappeal: z.boolean().default(false),
+  })
+  .refine((value) => value.decision === "approved" || value.teacherComment.length >= 1, {
+    error: "Please add a comment explaining why the appeal was not approved.",
+    path: ["teacherComment"],
+  });
+
+// GET /learn/classes/:classId/history?cursor=<iso>|<uuid>&limit=30
+export const classHistoryQuerySchema = z.strictObject({
+  cursor: z
     .string()
-    .trim()
-    .max(LEARN_HOMEWORK_OVERALL_FEEDBACK_MAX_LENGTH, {
-      error: `Overall feedback can be at most ${LEARN_HOMEWORK_OVERALL_FEEDBACK_MAX_LENGTH} characters.`,
-    })
+    .regex(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\|[0-9a-f-]{36}$/, { error: "That page link isn't valid." })
     .optional(),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(LEARN_CLASS_HISTORY_MAX_LIMIT)
+    .default(LEARN_CLASS_HISTORY_DEFAULT_LIMIT),
 });
 
 // ===========================================================================
@@ -896,13 +939,6 @@ export const saveHomeworkAnswerSheetSchema = z.strictObject({
     .max(LEARN_HOMEWORK_GRADING_NOTES_MAX_LENGTH, {
       error: `Grading notes can be at most ${LEARN_HOMEWORK_GRADING_NOTES_MAX_LENGTH} characters.`,
     })
-    .optional(),
-  contextDocumentIds: z
-    .array(z.uuid({ error: "That document doesn't exist." }))
-    .max(LEARN_HOMEWORK_CONTEXT_DOCS_MAX, {
-      error: `Attach at most ${LEARN_HOMEWORK_CONTEXT_DOCS_MAX} class documents.`,
-    })
-    .refine((ids) => new Set(ids).size === ids.length, { error: "Each document can only be attached once." })
     .optional(),
   rubrics: z.array(rubricItemSchema).max(LEARN_HOMEWORK_QUESTIONS_MAX).optional(),
 });

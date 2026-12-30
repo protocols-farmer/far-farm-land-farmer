@@ -7,6 +7,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { inspect } from "node:util";
 import multer from "multer";
 import { z } from "zod";
+import { pool } from "../../db/psql.ts";
 import { redis } from "../../db/redis.ts";
 import { cloudinary } from "../../db/cloudinary.ts";
 import {
@@ -14,20 +15,25 @@ import {
   LEARN_UPLOAD_LIMIT_WINDOW_SECONDS,
   REDIS_KEY_PREFIX,
 } from "../../config/env.ts";
+import { publishToMembers, publishToUser } from "../chat/chat.events.ts";
 import { notifyNotice } from "../notifications/notifications.service.ts";
 import {
   appealHomeworkSchema,
   createHomeworkSchema,
+  decideHomeworkAppealSchema,
   gradeHomeworkSchema,
   learnIdSchema,
-  resolveHomeworkAppealSchema,
+  releaseAllHomeworkGradesSchema,
+  releaseHomeworkGradeSchema,
   saveHomeworkAnswerSchema,
+  setHomeworkAppealAccessSchema,
   updateHomeworkSchema,
 } from "./learn.schema.ts";
 import {
   createHomework,
   deleteHomework,
   deleteHomeworkQuestionFile,
+  getClassHomeworkWorkspace,
   getHomeworkDetail,
   listClassHomeworks,
   publishHomework,
@@ -37,16 +43,23 @@ import {
 } from "./learn.homework.service.ts";
 import {
   appealHomeworkSubmission,
+  decideHomeworkAppeal,
+  deleteHomeworkAnswerFile,
   getHomeworkSubmission,
   gradeHomeworkSubmission,
   readHomeworkAnswerFile,
-  resolveHomeworkAppeal,
+  releaseAllHomeworkGrades,
+  releaseHomeworkSubmission,
   saveHomeworkAnswer,
+  setHomeworkSubmissionAppealAccess,
   startHomework,
   submitHomework,
   uploadHomeworkAnswerFile,
 } from "./learn.homework.submissions.service.ts";
-import { LEARN_HOMEWORK_FILE_FIELD, LEARN_HOMEWORK_FILE_MAX_BYTES } from "./learn.types.ts";
+import {
+  LEARN_HOMEWORK_FILE_FIELD,
+  LEARN_HOMEWORK_FILE_MAX_BYTES,
+} from "./learn.types.ts";
 
 const HOMEWORK_FILE_LINK_TTL_SECONDS = 120;
 
@@ -89,6 +102,37 @@ const homeworkFileUpload = multer({
     parts: 1,
   },
 }).single(LEARN_HOMEWORK_FILE_FIELD);
+
+// ===========================================================================
+// GET /learn/classes/:classId/homeworks/workspace
+// ===========================================================================
+export const getHomeworkWorkspaceController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  if (!classId.success) {
+    classNotFound(res);
+    return;
+  }
+  let result;
+  try {
+    result = await getClassHomeworkWorkspace(authUser.userId, classId.data);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_WORKSPACE] Loading workspace for class ${classId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't load the homework workspace. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    classNotFound(res);
+    return;
+  }
+  res.status(200).json({ data: { workspace: result.workspace } });
+};
 
 // ===========================================================================
 // GET /learn/classes/:classId/homeworks
@@ -274,6 +318,22 @@ export const updateHomeworkController = async (req: Request, res: Response): Pro
     });
     return;
   }
+  if (result.homework.status === "published") {
+    try {
+      const roomRes = await pool.query<{ id: string }>(
+        `SELECT id FROM chat_rooms WHERE learn_class_id = $1`,
+        [classId.data],
+      );
+      const roomId = roomRes.rows[0]?.id;
+      if (roomId !== undefined) {
+        await publishToMembers(roomId, "LEARN_SYNC", { classId: classId.data, homeworkId: homeworkId.data }, authUser.userId);
+      }
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_HW_UPDATE] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
+  }
   res.status(200).json({ data: { homework: result.homework } });
 };
 
@@ -345,6 +405,13 @@ export const publishHomeworkController = async (req: Request, res: Response): Pr
         `[LEARN_HW_PUBLISH] Notifying ${participantId} failed: ${inspect(notifyErr, { depth: null })}\n`,
       );
     }
+    try {
+      await publishToUser(participantId, "", "LEARN_SYNC", { classId: classId.data, homeworkId: homeworkId.data });
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_HW_PUBLISH] Sending LEARN_SYNC to ${participantId} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
   }
   res.status(200).json({ data: { homework: result.homework } });
 };
@@ -389,6 +456,22 @@ export const deleteHomeworkController = async (req: Request, res: Response): Pro
   if (result.outcome === "homework_not_found") {
     homeworkNotFound(res);
     return;
+  }
+  if (result.wasPublished) {
+    try {
+      const roomRes = await pool.query<{ id: string }>(
+        `SELECT id FROM chat_rooms WHERE learn_class_id = $1`,
+        [classId.data],
+      );
+      const roomId = roomRes.rows[0]?.id;
+      if (roomId !== undefined) {
+        await publishToMembers(roomId, "LEARN_SYNC", { classId: classId.data, homeworkId: homeworkId.data }, authUser.userId);
+      }
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_HW_DELETE] Sending LEARN_SYNC for class ${classId.data} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
   }
   res.status(200).json({ data: { deleted: true } });
 };
@@ -609,9 +692,30 @@ export const uploadHomeworkAnswerFileController = async (req: Request, res: Resp
     res.status(400).json({ error: { code: "INVALID_ANSWER", message: "This question doesn't take a file upload." } });
     return;
   }
+  if (result.outcome === "too_many_files") {
+    res.status(409).json({
+      error: {
+        code: "ANSWER_FILE_LIMIT",
+        message:
+          result.maxFiles === 1
+            ? "You can upload at most 1 file for this question."
+            : `You can upload at most ${result.maxFiles} files for this question.`,
+      },
+    });
+    return;
+  }
+  if (result.outcome === "code_file_too_large") {
+    res.status(413).json({
+      error: { code: "FILE_TOO_LARGE", message: "Code and text files can be at most 2 MB." },
+    });
+    return;
+  }
   if (result.outcome === "unsupported_file") {
     res.status(415).json({
-      error: { code: "UNSUPPORTED_FILE", message: "Upload a PDF, Word (.docx), text, Markdown, PNG, JPEG or WebP file." },
+      error: {
+        code: "UNSUPPORTED_FILE",
+        message: "Upload a PDF, Word (.docx), text, Markdown, source code (.ts, .py, .c, etc.), or image (PNG, JPEG, WebP) file.",
+      },
     });
     return;
   }
@@ -621,6 +725,54 @@ export const uploadHomeworkAnswerFileController = async (req: Request, res: Resp
   }
   if (result.outcome === "upload_failed") {
     res.status(502).json({ error: { code: "UPLOAD_FAILED", message: "We couldn't store that file. Please try again." } });
+    return;
+  }
+  res.status(200).json({ data: { answer: result.answer } });
+};
+
+// ===========================================================================
+// DELETE /learn/classes/:classId/homeworks/:homeworkId/answers/:questionId/files/:fileId
+// ===========================================================================
+export const deleteHomeworkAnswerFileController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
+  const questionId = learnIdSchema.safeParse(req.params["questionId"]);
+  const fileId = learnIdSchema.safeParse(req.params["fileId"]);
+  if (!classId.success || !homeworkId.success || !questionId.success || !fileId.success) {
+    homeworkNotFound(res);
+    return;
+  }
+  let result;
+  try {
+    result = await deleteHomeworkAnswerFile(authUser.userId, classId.data, homeworkId.data, questionId.data, fileId.data);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_FILE_DEL] Removing answer file ${fileId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't remove that file. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found" || result.outcome === "file_not_found") {
+    homeworkNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_started") {
+    res.status(409).json({ error: { code: "NOT_STARTED", message: "Start this homework before editing your answers." } });
+    return;
+  }
+  if (result.outcome === "already_submitted") {
+    res.status(409).json({ error: { code: "ALREADY_SUBMITTED", message: "This homework has already been submitted." } });
+    return;
+  }
+  if (result.outcome === "auto_submitted") {
+    res.status(409).json({
+      error: { code: "HOMEWORK_AUTO_SUBMITTED", message: "Time ran out and your saved answers were submitted automatically." },
+    });
     return;
   }
   res.status(200).json({ data: { answer: result.answer } });
@@ -663,6 +815,13 @@ export const submitHomeworkController = async (req: Request, res: Response): Pro
     res.status(409).json({ error: { code: "ALREADY_SUBMITTED", message: "You've already submitted this homework." } });
     return;
   }
+  try {
+    await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: classId.data, homeworkId: homeworkId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_HW_SUBMIT] Sending LEARN_SYNC to owner ${result.ownerId} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
   res.status(200).json({ data: { submission: result.submission } });
 };
 
@@ -702,7 +861,7 @@ export const getHomeworkSubmissionController = async (req: Request, res: Respons
 };
 
 // ===========================================================================
-// GET /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/answers/:questionId/file
+// GET /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/answers/:questionId/files/:fileId
 // ===========================================================================
 export const homeworkAnswerFileController = async (req: Request, res: Response): Promise<void> => {
   const authUser = req.authUser;
@@ -714,7 +873,14 @@ export const homeworkAnswerFileController = async (req: Request, res: Response):
   const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
   const submissionId = learnIdSchema.safeParse(req.params["submissionId"]);
   const questionId = learnIdSchema.safeParse(req.params["questionId"]);
-  if (!classId.success || !homeworkId.success || !submissionId.success || !questionId.success) {
+  const fileId = learnIdSchema.safeParse(req.params["fileId"]);
+  if (
+    !classId.success ||
+    !homeworkId.success ||
+    !submissionId.success ||
+    !questionId.success ||
+    !fileId.success
+  ) {
     submissionNotFound(res);
     return;
   }
@@ -726,6 +892,7 @@ export const homeworkAnswerFileController = async (req: Request, res: Response):
       homeworkId.data,
       submissionId.data,
       questionId.data,
+      fileId.data,
     );
   } catch (err) {
     process.stderr.write(
@@ -845,7 +1012,7 @@ export const gradeHomeworkController = async (req: Request, res: Response): Prom
   }
   if (result.outcome === "not_gradable") {
     res.status(409).json({
-      error: { code: "NOT_GRADABLE", message: "Only submitted or corrected work can be graded here." },
+      error: { code: "NOT_GRADABLE", message: "Only submitted or graded (unreleased) work can be graded here." },
     });
     return;
   }
@@ -854,11 +1021,75 @@ export const gradeHomeworkController = async (req: Request, res: Response): Prom
     return;
   }
 
+  // Saving a grade puts it into the private `graded` stage — students are notified only when released.
+  res.status(200).json({ data: { submission: result.submission } });
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/release
+// ===========================================================================
+export const releaseHomeworkSubmissionController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
+  const submissionId = learnIdSchema.safeParse(req.params["submissionId"]);
+  if (!classId.success) {
+    classNotFound(res);
+    return;
+  }
+  if (!homeworkId.success || !submissionId.success) {
+    submissionNotFound(res);
+    return;
+  }
+  const parsed = releaseHomeworkGradeSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    validationFailed(res, "Please check the release options.", parsed.error);
+    return;
+  }
+  let result;
+  try {
+    result = await releaseHomeworkSubmission(
+      authUser.userId,
+      classId.data,
+      homeworkId.data,
+      submissionId.data,
+      parsed.data.canAppeal,
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_RELEASE] Releasing submission ${submissionId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't release that mark. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    classNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+  if (result.outcome === "submission_not_found") {
+    submissionNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_graded") {
+    res.status(409).json({
+      error: { code: "NOT_GRADED", message: "Grade this submission before releasing its mark." },
+    });
+    return;
+  }
+
   try {
     await notifyNotice({
       recipientId: result.studentId,
       type: "LEARN_HOMEWORK_GRADED",
-      title: `Homework graded: ${result.homeworkTitle}`,
+      title: `Grade released: ${result.homeworkTitle}`,
       body: `Score: ${result.submission.totalScore ?? 0} / ${result.submission.maxScore}`,
       link: `/learn/classes/${classId.data}/homework/${homeworkId.data}`,
       postId: null,
@@ -866,7 +1097,252 @@ export const gradeHomeworkController = async (req: Request, res: Response): Prom
     });
   } catch (notifyErr) {
     process.stderr.write(
-      `[LEARN_HW_GRADE] Notifying ${result.studentId} failed: ${inspect(notifyErr, { depth: null })}\n`,
+      `[LEARN_HW_RELEASE] Notifying ${result.studentId} failed: ${inspect(notifyErr, { depth: null })}\n`,
+    );
+  }
+  try {
+    await publishToUser(result.studentId, "", "LEARN_SYNC", { classId: classId.data, homeworkId: homeworkId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_HW_RELEASE] Sending LEARN_SYNC to ${result.studentId} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
+  res.status(200).json({ data: { submission: result.submission } });
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/homeworks/release-all
+// POST /learn/classes/:classId/homeworks/:homeworkId/release-all
+// ===========================================================================
+export const releaseAllHomeworkGradesController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  if (!classId.success) {
+    classNotFound(res);
+    return;
+  }
+  let homeworkId: string | null = null;
+  if (req.params["homeworkId"] !== undefined) {
+    const parsedHwId = learnIdSchema.safeParse(req.params["homeworkId"]);
+    if (!parsedHwId.success) {
+      homeworkNotFound(res);
+      return;
+    }
+    homeworkId = parsedHwId.data;
+  }
+  const parsed = releaseAllHomeworkGradesSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    validationFailed(res, "Please check the release options.", parsed.error);
+    return;
+  }
+  let result;
+  try {
+    result = await releaseAllHomeworkGrades(authUser.userId, classId.data, homeworkId, parsed.data.canAppeal);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_RELEASE_ALL] Releasing marks in class ${classId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't release those marks. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    classNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+
+  for (const item of result.releasedItems) {
+    try {
+      await notifyNotice({
+        recipientId: item.studentId,
+        type: "LEARN_HOMEWORK_GRADED",
+        title: `Grade released: ${item.homeworkTitle}`,
+        body: `Score: ${item.totalScore} / ${item.maxScore}`,
+        link: `/learn/classes/${classId.data}/homework/${item.homeworkId}`,
+        postId: null,
+        opportunityId: null,
+      });
+    } catch (notifyErr) {
+      process.stderr.write(
+        `[LEARN_HW_RELEASE_ALL] Notifying ${item.studentId} failed: ${inspect(notifyErr, { depth: null })}\n`,
+      );
+    }
+    try {
+      await publishToUser(item.studentId, "", "LEARN_SYNC", { classId: classId.data, homeworkId: item.homeworkId });
+    } catch (syncErr) {
+      process.stderr.write(
+        `[LEARN_HW_RELEASE_ALL] Sending LEARN_SYNC to ${item.studentId} failed: ${inspect(syncErr, { depth: null })}\n`,
+      );
+    }
+  }
+  res.status(200).json({ data: { releasedCount: result.releasedCount } });
+};
+
+// ===========================================================================
+// PATCH /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/appeal-access
+// ===========================================================================
+export const setHomeworkAppealAccessController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
+  const submissionId = learnIdSchema.safeParse(req.params["submissionId"]);
+  if (!classId.success) {
+    classNotFound(res);
+    return;
+  }
+  if (!homeworkId.success || !submissionId.success) {
+    submissionNotFound(res);
+    return;
+  }
+  const parsed = setHomeworkAppealAccessSchema.safeParse(req.body);
+  if (!parsed.success) {
+    validationFailed(res, "Please choose whether appeals are allowed.", parsed.error);
+    return;
+  }
+  let result;
+  try {
+    result = await setHomeworkSubmissionAppealAccess(
+      authUser.userId,
+      classId.data,
+      homeworkId.data,
+      submissionId.data,
+      parsed.data.canAppeal,
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_APPEAL_ACCESS] Updating appeal access for ${submissionId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't update appeal access. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    classNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+  if (result.outcome === "submission_not_found") {
+    submissionNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_released") {
+    res.status(409).json({
+      error: { code: "NOT_RELEASED", message: "Appeal access can only be changed on released grades." },
+    });
+    return;
+  }
+  try {
+    await publishToUser(result.submission.student.id, "", "LEARN_SYNC", {
+      classId: classId.data,
+      homeworkId: homeworkId.data,
+    });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_HW_APPEAL_ACCESS] Sending LEARN_SYNC to ${result.submission.student.id} failed: ${inspect(syncErr, { depth: null })}\n`,
+    );
+  }
+  res.status(200).json({ data: { submission: result.submission } });
+};
+
+// ===========================================================================
+// POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/appeal-decision
+// ===========================================================================
+export const decideHomeworkAppealController = async (req: Request, res: Response): Promise<void> => {
+  const authUser = req.authUser;
+  if (authUser === undefined) {
+    notLoggedIn(res);
+    return;
+  }
+  const classId = learnIdSchema.safeParse(req.params["classId"]);
+  const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
+  const submissionId = learnIdSchema.safeParse(req.params["submissionId"]);
+  if (!classId.success) {
+    classNotFound(res);
+    return;
+  }
+  if (!homeworkId.success || !submissionId.success) {
+    submissionNotFound(res);
+    return;
+  }
+  const parsed = decideHomeworkAppealSchema.safeParse(req.body);
+  if (!parsed.success) {
+    validationFailed(res, "Please check the appeal decision.", parsed.error);
+    return;
+  }
+  let result;
+  try {
+    result = await decideHomeworkAppeal(authUser.userId, classId.data, homeworkId.data, submissionId.data, {
+      decision: parsed.data.decision,
+      teacherComment: parsed.data.teacherComment,
+      allowReappeal: parsed.data.allowReappeal,
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_APPEAL_DECIDE] Deciding appeal on ${submissionId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    internalError(res, "We couldn't save that appeal decision. Please try again.");
+    return;
+  }
+  if (result.outcome === "not_found") {
+    classNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_owner") {
+    notClassOwner(res);
+    return;
+  }
+  if (result.outcome === "submission_not_found") {
+    submissionNotFound(res);
+    return;
+  }
+  if (result.outcome === "not_appealed") {
+    res.status(409).json({
+      error: { code: "NOT_APPEALED", message: "This submission doesn't have an open appeal." },
+    });
+    return;
+  }
+
+  try {
+    await notifyNotice({
+      recipientId: result.studentId,
+      type: "LEARN_HOMEWORK_APPEAL_RESOLVED",
+      title:
+        result.decision === "approved"
+          ? `Appeal approved: ${result.homeworkTitle}`
+          : `Appeal not approved: ${result.homeworkTitle}`,
+      body:
+        result.decision === "approved"
+          ? "Your work was sent back for re-grading. You'll be notified when the new mark is released."
+          : result.allowReappeal
+            ? "Your teacher left feedback. Further appeal is open."
+            : "Your teacher left feedback. Appeals are now closed.",
+      link: `/learn/classes/${classId.data}/homework/${homeworkId.data}`,
+      postId: null,
+      opportunityId: null,
+    });
+  } catch (notifyErr) {
+    process.stderr.write(
+      `[LEARN_HW_APPEAL_DECIDE] Notifying ${result.studentId} failed: ${inspect(notifyErr, { depth: null })}\n`,
+    );
+  }
+  try {
+    await publishToUser(result.studentId, "", "LEARN_SYNC", { classId: classId.data, homeworkId: homeworkId.data });
+  } catch (syncErr) {
+    process.stderr.write(
+      `[LEARN_HW_APPEAL_DECIDE] Sending LEARN_SYNC to ${result.studentId} failed: ${inspect(syncErr, { depth: null })}\n`,
     );
   }
   res.status(200).json({ data: { submission: result.submission } });
@@ -908,15 +1384,21 @@ export const appealHomeworkController = async (req: Request, res: Response): Pro
     homeworkNotFound(res);
     return;
   }
-  if (result.outcome === "not_corrected") {
+  if (result.outcome === "not_released") {
     res.status(409).json({
-      error: { code: "NOT_CORRECTED", message: "You can only appeal after your homework has been graded." },
+      error: { code: "NOT_RELEASED", message: "You can only appeal after your mark has been released." },
+    });
+    return;
+  }
+  if (result.outcome === "appeals_closed") {
+    res.status(409).json({
+      error: { code: "APPEALS_CLOSED", message: "Appeals are closed for this grade." },
     });
     return;
   }
   if (result.outcome === "already_appealed") {
     res.status(409).json({
-      error: { code: "ALREADY_APPEALED", message: "You've already submitted an appeal for this homework." },
+      error: { code: "ALREADY_APPEALED", message: "You already have an appeal waiting for review." },
     });
     return;
   }
@@ -936,84 +1418,11 @@ export const appealHomeworkController = async (req: Request, res: Response): Pro
       `[LEARN_HW_APPEAL] Notifying owner ${result.ownerId} failed: ${inspect(notifyErr, { depth: null })}\n`,
     );
   }
-  res.status(200).json({ data: { submission: result.submission } });
-};
-
-
-
-// ===========================================================================
-// POST /learn/classes/:classId/homeworks/:homeworkId/submissions/:submissionId/resolve-appeal
-// ===========================================================================
-export const resolveHomeworkAppealController = async (req: Request, res: Response): Promise<void> => {
-  const authUser = req.authUser;
-  if (authUser === undefined) {
-    notLoggedIn(res);
-    return;
-  }
-  const classId = learnIdSchema.safeParse(req.params["classId"]);
-  const homeworkId = learnIdSchema.safeParse(req.params["homeworkId"]);
-  const submissionId = learnIdSchema.safeParse(req.params["submissionId"]);
-  if (!classId.success) {
-    classNotFound(res);
-    return;
-  }
-  if (!homeworkId.success || !submissionId.success) {
-    submissionNotFound(res);
-    return;
-  }
-  const parsed = resolveHomeworkAppealSchema.safeParse(req.body);
-  if (!parsed.success) {
-    validationFailed(res, "Please check the resolution fields.", parsed.error);
-    return;
-  }
-  let result;
   try {
-    result = await resolveHomeworkAppeal(authUser.userId, classId.data, homeworkId.data, submissionId.data, {
-      resolutionNote: parsed.data.resolutionNote,
-      grades: parsed.data.grades,
-      overallFeedback: parsed.data.overallFeedback,
-    });
-  } catch (err) {
+    await publishToUser(result.ownerId, "", "LEARN_SYNC", { classId: classId.data, homeworkId: homeworkId.data });
+  } catch (syncErr) {
     process.stderr.write(
-      `[LEARN_HW_RESOLVE] Resolving appeal on submission ${submissionId.data} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
-    );
-    internalError(res, "We couldn't resolve that appeal. Please try again.");
-    return;
-  }
-  if (result.outcome === "not_found") {
-    classNotFound(res);
-    return;
-  }
-  if (result.outcome === "not_owner") {
-    notClassOwner(res);
-    return;
-  }
-  if (result.outcome === "submission_not_found") {
-    submissionNotFound(res);
-    return;
-  }
-  if (result.outcome === "not_appealed") {
-    res.status(409).json({ error: { code: "NOT_APPEALED", message: "This submission doesn't have an open appeal." } });
-    return;
-  }
-  if (result.outcome === "invalid_grade") {
-    res.status(400).json({ error: { code: "INVALID_GRADE", message: result.message } });
-    return;
-  }
-
-  try {
-    await notifyNotice({
-      recipientId: result.studentId,
-      type: "LEARN_HOMEWORK_APPEAL_RESOLVED",
-      title: `Appeal resolved: ${result.homeworkTitle}`,
-      body: `Final score: ${result.submission.totalScore ?? 0} / ${result.submission.maxScore}`,
-      link: `/learn/classes/${classId.data}/homework/${homeworkId.data}`,
-      postId: null,
-      opportunityId: null,
-    });
-  } catch (notifyErr) {
-    process.stderr.write(
-      `[LEARN_HW_RESOLVE] Notifying ${result.studentId} failed: ${inspect(notifyErr, { depth: null })}\n`,
+      `[LEARN_HW_APPEAL] Sending LEARN_SYNC to owner ${result.ownerId} failed: ${inspect(syncErr, { depth: null })}\n`,
     );
   }
   res.status(200).json({ data: { submission: result.submission } });
@@ -1123,9 +1532,18 @@ export const uploadHomeworkQuestionFileController = async (req: Request, res: Re
     });
     return;
   }
+  if (result.outcome === "code_file_too_large") {
+    res.status(413).json({
+      error: { code: "FILE_TOO_LARGE", message: "Code and text files can be at most 2 MB." },
+    });
+    return;
+  }
   if (result.outcome === "unsupported_file") {
     res.status(415).json({
-      error: { code: "UNSUPPORTED_FILE", message: "Upload a PDF, Word (.docx), text, or Markdown file." },
+      error: {
+        code: "UNSUPPORTED_FILE",
+        message: "Upload a PDF, Word (.docx), text, Markdown, or source code (.ts, .py, .c, etc.) file.",
+      },
     });
     return;
   }

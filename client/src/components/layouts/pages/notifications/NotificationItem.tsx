@@ -75,11 +75,15 @@ export default function NotificationItem({ notification }: NotificationItemProps
     notification.type === "OPPORTUNITY_APPROVED" ||
     notification.type === "ISSUE_REPORT_HANDLED" ||
     notification.type === "LEARN_CLASS_REQUEST_APPROVED" ||
+    notification.type === "LEARN_CLASS_MEMBER_UNBANNED" ||
     notification.type === "LEARN_HOMEWORK_GRADED" ||
     notification.type === "LEARN_HOMEWORK_APPEAL_RESOLVED";
   const classNotice =
     notification.type === "LEARN_CLASS_INVITE" ||
     notification.type === "LEARN_CLASS_JOIN_REQUEST" ||
+    notification.type === "LEARN_CLASS_MEMBER_JOINED" ||
+    notification.type === "LEARN_CLASS_INVITE_DECLINED" ||
+    notification.type === "LEARN_CLASS_MEMBER_LEFT" ||
     notification.type === "LEARN_HOMEWORK_PUBLISHED" ||
     notification.type === "LEARN_HOMEWORK_APPEALED";
 
@@ -100,7 +104,9 @@ export default function NotificationItem({ notification }: NotificationItemProps
               <GraduationCap className="h-5 w-5 text-primary" />
             ) : notification.type === "CONTENT_REMOVED" ||
               notification.type === "OPPORTUNITY_REJECTED" ||
-              notification.type === "LEARN_CLASS_REQUEST_DECLINED" ? (
+              notification.type === "LEARN_CLASS_REQUEST_DECLINED" ||
+              notification.type === "LEARN_CLASS_MEMBER_KICKED" ||
+              notification.type === "LEARN_CLASS_MEMBER_BANNED" ? (
               <ShieldAlert className="h-5 w-5 text-destructive" />
             ) : (
               <Bell className="h-5 w-5" />

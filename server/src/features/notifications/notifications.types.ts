@@ -15,23 +15,41 @@ export const ACTIVITY_NOTIFICATION_TYPES = [
 ] as const;
 export type ActivityNotificationType = (typeof ACTIVITY_NOTIFICATION_TYPES)[number];
 
-/** Moderation, staff decisions and Learn class notices: always shown. */
+/** Learn class & homework notices: delivered via notifyNotice, toggleable in Settings (ON by default). */
+export const LEARN_NOTIFICATION_TYPES = [
+  "LEARN_CLASS_INVITE",
+  "LEARN_CLASS_JOIN_REQUEST",
+  "LEARN_CLASS_REQUEST_APPROVED",
+  "LEARN_CLASS_REQUEST_DECLINED",
+  "LEARN_CLASS_MEMBER_JOINED",
+  "LEARN_CLASS_INVITE_DECLINED",
+  "LEARN_CLASS_MEMBER_LEFT",
+  "LEARN_CLASS_MEMBER_KICKED",
+  "LEARN_CLASS_MEMBER_BANNED",
+  "LEARN_CLASS_MEMBER_UNBANNED",
+  "LEARN_HOMEWORK_PUBLISHED",
+  "LEARN_HOMEWORK_GRADED",
+  "LEARN_HOMEWORK_APPEALED",
+  "LEARN_HOMEWORK_APPEAL_RESOLVED",
+] as const;
+export type LearnNotificationType = (typeof LEARN_NOTIFICATION_TYPES)[number];
+
+/** Moderation, staff decisions and Learn notices. Moderation/staff notices are always shown; Learn notices respect user toggles. */
 export const NOTICE_NOTIFICATION_TYPES = [
   "CONTENT_REMOVED",
   "CONTENT_RESTORED",
   "OPPORTUNITY_APPROVED",
   "OPPORTUNITY_REJECTED",
   "ISSUE_REPORT_HANDLED",
-  "LEARN_CLASS_INVITE",
-  "LEARN_CLASS_JOIN_REQUEST",
-  "LEARN_CLASS_REQUEST_APPROVED",
-  "LEARN_CLASS_REQUEST_DECLINED",
-  "LEARN_HOMEWORK_PUBLISHED",
-  "LEARN_HOMEWORK_GRADED",
-  "LEARN_HOMEWORK_APPEALED",
-  "LEARN_HOMEWORK_APPEAL_RESOLVED",
+  ...LEARN_NOTIFICATION_TYPES,
 ] as const;
 export type NoticeNotificationType = (typeof NOTICE_NOTIFICATION_TYPES)[number];
+
+export const PREFERENCE_NOTIFICATION_TYPES = [
+  ...ACTIVITY_NOTIFICATION_TYPES,
+  ...LEARN_NOTIFICATION_TYPES,
+] as const;
+export type PreferenceNotificationType = (typeof PREFERENCE_NOTIFICATION_TYPES)[number];
 
 export type NotificationType = ActivityNotificationType | NoticeNotificationType;
 
@@ -71,4 +89,4 @@ export type NotificationView = {
   link: string | null;
 };
 
-export type NotificationPreferences = Record<ActivityNotificationType, boolean>;
+export type NotificationPreferences = Record<PreferenceNotificationType, boolean>;

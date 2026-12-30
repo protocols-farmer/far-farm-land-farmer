@@ -752,9 +752,11 @@ export const copyDocumentToClass = async (
         page_count: number;
         body_html: string | null;
         body_text: string | null;
+        cover_style: LearnBookCoverStyle;
+        cover_color: LearnBookCoverColor;
       }>(
         `SELECT kind, title, file_public_id, file_name, file_size_bytes, mime_type,
-                page_count, body_html, body_text
+                page_count, body_html, body_text, cover_style, cover_color
            FROM learn_documents
           WHERE id = $1 AND owner_id = $2`,
         [sourceDocumentId, userId],
@@ -767,8 +769,9 @@ export const copyDocumentToClass = async (
         const inserted = await client.query<{ document: LearnDocumentSummary }>(
           `INSERT INTO learn_documents AS d
              (owner_id, shelf_id, kind, title, file_public_id, file_name, file_size_bytes,
-              mime_type, page_count, body_html, body_text)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+              mime_type, page_count, body_html, body_text, cover_style, cover_color, shelf_order)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                   coalesce((SELECT max(shelf_order) + 1 FROM learn_documents WHERE shelf_id = $2), 0))
            RETURNING ${DOCUMENT_SUMMARY_JSON} AS document`,
           [
             userId,
@@ -782,6 +785,8 @@ export const copyDocumentToClass = async (
             sourceRow.page_count,
             sourceRow.body_html,
             sourceRow.body_text,
+            sourceRow.cover_style,
+            sourceRow.cover_color,
           ],
         );
         const insertedRow = inserted.rows[0];
@@ -1080,6 +1085,11 @@ export const deleteClassDocument = async (
   }
   if ((deleted.rowCount ?? 0) === 0) {
     return { outcome: "document_not_found" };
+  }
+  try {
+    await pool.query(`UPDATE learn_classes SET updated_at = now() WHERE id = $1`, [classId]);
+  } catch (err) {
+    process.stderr.write(`[LEARN_CLASS_DOC_DELETE] Bumping updated_at for class ${classId} failed: ${inspect(err, { depth: null })}\n`);
   }
   return { outcome: "deleted" };
 };

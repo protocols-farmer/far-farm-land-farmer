@@ -10,6 +10,7 @@ import { inspect } from "node:util";
 import { pool } from "../../db/psql.ts";
 import { cloudinary, cloudinaryAgent } from "../../db/cloudinary.ts";
 import { CLOUDINARY_ENABLED } from "../../config/env.ts";
+import { LEARN_CLASS_HISTORY_RETENTION_DAYS } from "./learn.types.ts";
 
 // Any fixed number, different from every other lock (727270-727273 are taken).
 const LEARN_CLEANUP_ADVISORY_LOCK_KEY = 727280;
@@ -17,9 +18,6 @@ const LEARN_CLEANUP_ADVISORY_LOCK_KEY = 727280;
 const LEARN_CLEANUP_MAX_FILES = 500;
 
 export const runLearnCleanup = async (): Promise<void> => {
-  if (!CLOUDINARY_ENABLED) {
-    return;
-  }
   let lockClient: PoolClient;
   try {
     lockClient = await pool.connect();
@@ -37,27 +35,46 @@ export const runLearnCleanup = async (): Promise<void> => {
     }
 
     try {
-      const files = await lockClient.query<{ public_id: string }>(
-        `SELECT public_id FROM learn_file_trash ORDER BY created_at ASC LIMIT $1`,
-        [LEARN_CLEANUP_MAX_FILES],
-      );
-      let removedFiles = 0;
-      for (const file of files.rows) {
-        try {
-          // Built first: the SDK's types don't list `agent`, which it does pass on.
-          const destroyOptions = { resource_type: "raw", type: "private", invalidate: true, agent: cloudinaryAgent };
-          await cloudinary.uploader.destroy(file.public_id, destroyOptions);
-        } catch (err) {
-          process.stderr.write(
-            `[LEARN_CLEANUP] Removing library file ${file.public_id} from Cloudinary failed: ${inspect(err, { depth: null })}\n`,
-          );
-          continue;
+      if (CLOUDINARY_ENABLED) {
+        const files = await lockClient.query<{ public_id: string }>(
+          `SELECT public_id FROM learn_file_trash ORDER BY created_at ASC LIMIT $1`,
+          [LEARN_CLEANUP_MAX_FILES],
+        );
+        let removedFiles = 0;
+        for (const file of files.rows) {
+          try {
+            // Built first: the SDK's types don't list `agent`, which it does pass on.
+            const destroyOptions = { resource_type: "raw", type: "private", invalidate: true, agent: cloudinaryAgent };
+            await cloudinary.uploader.destroy(file.public_id, destroyOptions);
+          } catch (err) {
+            process.stderr.write(
+              `[LEARN_CLEANUP] Removing library file ${file.public_id} from Cloudinary failed: ${inspect(err, { depth: null })}\n`,
+            );
+            continue;
+          }
+          await lockClient.query(`DELETE FROM learn_file_trash WHERE public_id = $1`, [file.public_id]);
+          removedFiles = removedFiles + 1;
         }
-        await lockClient.query(`DELETE FROM learn_file_trash WHERE public_id = $1`, [file.public_id]);
-        removedFiles = removedFiles + 1;
+        if (removedFiles > 0) {
+          process.stdout.write(`[LEARN_CLEANUP] Removed ${removedFiles} library files that were deleted.\n`);
+        }
       }
-      if (removedFiles > 0) {
-        process.stdout.write(`[LEARN_CLEANUP] Removed ${removedFiles} library files that were deleted.\n`);
+
+      // Prune class member/moderation history older than 90 days.
+      try {
+        const pruned = await lockClient.query(
+          `DELETE FROM learn_class_history WHERE created_at < now() - make_interval(days => $1)`,
+          [LEARN_CLASS_HISTORY_RETENTION_DAYS],
+        );
+        if ((pruned.rowCount ?? 0) > 0) {
+          process.stdout.write(
+            `[LEARN_CLEANUP] Removed ${pruned.rowCount} class history rows older than ${LEARN_CLASS_HISTORY_RETENTION_DAYS} days.\n`,
+          );
+        }
+      } catch (historyErr) {
+        process.stderr.write(
+          `[LEARN_CLEANUP] Removing old class history failed: ${inspect(historyErr, { depth: null })}\n`,
+        );
       }
     } finally {
       try {

@@ -10,6 +10,8 @@ import { useRouter } from "next/navigation";
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { invalidateBell } from "@/lib/features/notifications/notificationsQueries";
+import { learnClassKeys } from "@/lib/features/learn/learnClassesQueries";
+import { learnHomeworkKeys } from "@/lib/features/learn/learnHomeworkQueries";
 import { chatKeys, friendKeys, markRoomRead } from "@/lib/features/chat/chatQueries";
 import { useChatStore } from "@/lib/stores/chatStore";
 import { useMe } from "@/lib/features/auth/authQueries";
@@ -292,10 +294,26 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
           invalidateBell(queryClient);
           break;
 
+        case WsServerAction.LEARN_SYNC: {
+          // Hybrid sync nudge: HTTP stays source of truth, refetch only mounted Learn queries for this class.
+          const syncClassId = typeof data?.classId === "string" && data.classId ? data.classId : null;
+          if (syncClassId) {
+            queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(syncClassId) });
+            queryClient.invalidateQueries({ queryKey: learnClassKeys.documentsAll(syncClassId) });
+            queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(syncClassId) });
+            queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
+            queryClient.invalidateQueries({ queryKey: learnClassKeys.invites });
+          } else {
+            queryClient.invalidateQueries({ queryKey: learnClassKeys.all });
+          }
+          break;
+        }
+
         case WsServerAction.ROOM_DELETED:
           queryClient.invalidateQueries({ queryKey: chatKeys.roomLists });
           queryClient.invalidateQueries({ queryKey: chatKeys.unread });
-          toast(`The room "${data.name ?? ""}" was deleted by its owner.`, { id: `deleted-${roomId}`, icon: "🗑️" });
+          queryClient.invalidateQueries({ queryKey: learnClassKeys.all });
+          toast(`The room "${data.name ?? ""}" was deleted by its owner.`, { id: `deleted-${roomId}` });
           if (isOnRoomPage(roomId)) router.replace("/chat");
           break;
 
@@ -380,9 +398,12 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
           break;
 
         case WsServerAction.ROSTER_UPDATED:
-          queryClient.invalidateQueries({ queryKey: chatKeys.members(roomId) });
+          if (roomId) {
+            queryClient.invalidateQueries({ queryKey: chatKeys.members(roomId) });
+            queryClient.invalidateQueries({ queryKey: chatKeys.activity(roomId) });
+          }
           queryClient.invalidateQueries({ queryKey: chatKeys.rooms });
-          queryClient.invalidateQueries({ queryKey: chatKeys.activity(roomId) });
+          queryClient.invalidateQueries({ queryKey: learnClassKeys.all });
           if (data?.userId && data?.role) chat.updateMemberRole(data.userId, data.role, data.permissions);
           break;
 
@@ -392,6 +413,7 @@ export const useChatSocketEvents = (isAuthenticated: boolean) => {
         case WsServerAction.ROOM_LEFT: {
           queryClient.invalidateQueries({ queryKey: chatKeys.rooms });
           queryClient.invalidateQueries({ queryKey: chatKeys.unread });
+          queryClient.invalidateQueries({ queryKey: learnClassKeys.all });
           const reason = typeof data.reason === "string" && data.reason ? ` Reason: "${data.reason}"` : "";
           if (action === WsServerAction.USER_KICKED) {
             toast.error(`You were removed from the room.${reason}`, { id: `kicked-${roomId}`, duration: 6000 });

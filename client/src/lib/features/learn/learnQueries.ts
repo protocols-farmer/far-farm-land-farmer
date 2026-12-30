@@ -230,6 +230,9 @@ export const useUpdateDocument = () => {
     onSuccess: (_data, args) => {
       refreshLibrary(queryClient);
       queryClient.invalidateQueries({ queryKey: learnKeys.document(args.documentId) });
+      // Also refresh class shelves when editing/renaming a class document in DocumentReader.
+      queryClient.invalidateQueries({ queryKey: ["learn", "classes", "docs"] });
+      queryClient.invalidateQueries({ queryKey: ["learn", "classes", "list"] });
     },
   });
 };
@@ -262,8 +265,9 @@ export const useDeleteDocument = () => {
     onSuccess: (_data, documentId) => {
       refreshLibrary(queryClient);
       queryClient.removeQueries({ queryKey: learnKeys.document(documentId) });
-      // Its AI chats go with it, and other chats stop reading it.
+      // Its AI chats go with it, other chats stop reading it, and class shelves refresh if it belonged to a class.
       queryClient.invalidateQueries({ queryKey: ["learn", "ai"] });
+      queryClient.invalidateQueries({ queryKey: ["learn", "classes"] });
     },
   });
 };
@@ -305,7 +309,10 @@ export const useEditableCopy = () => {
       apiRequest<{ data: { document: LearnDocumentSummary } }>(`/learn/documents/${id(documentId)}/editable-copy`, {
         method: "POST",
       }),
-    onSuccess: () => refreshLibrary(queryClient),
+    onSuccess: () => {
+      refreshLibrary(queryClient);
+      queryClient.invalidateQueries({ queryKey: ["learn", "classes"] });
+    },
   });
 };
 

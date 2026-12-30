@@ -81,6 +81,7 @@
   --border: oklch(0.85 0.03 80);
   --input: oklch(0.85 0.03 80);
   --ring: oklch(0.53 0.1 75);
+  --prose-bold: oklch(0.14 0.03 55);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -123,6 +124,7 @@
   --border: oklch(0.32 0.02 60);
   --input: oklch(0.32 0.02 60);
   --ring: oklch(0.65 0.1 75);
+  --prose-bold: oklch(0.96 0.03 82);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
@@ -146,46 +148,84 @@
     @apply bg-background text-foreground;
   }
 
-  /* --- TYPOGRAPHY COLOR FIX (AGGRESSIVE) --- */
-  /* This maps the Typography plugin variables to your actual theme colors */
+  /* --- TYPOGRAPHY COLOR & FORMATTING FIX --- */
+  /* Maps the Typography plugin variables to theme tokens without breaking inline colors */
   .tiptap,
   .prose {
     --tw-prose-body: var(--foreground) !important;
-    --tw-prose-headings: var(--foreground) !important;
+    --tw-prose-headings: var(--prose-bold) !important;
     --tw-prose-lead: var(--foreground) !important;
     --tw-prose-links: var(--primary) !important;
-    --tw-prose-bold: var(--foreground) !important;
+    --tw-prose-bold: var(--prose-bold) !important;
     --tw-prose-counters: var(--foreground) !important;
     --tw-prose-bullets: var(--foreground) !important;
     --tw-prose-hr: var(--border) !important;
     --tw-prose-quotes: var(--foreground) !important;
+    --tw-prose-quote-borders: var(--primary) !important;
     --tw-prose-captions: var(--muted-foreground) !important;
     --tw-prose-th-borders: var(--border) !important;
     --tw-prose-td-borders: var(--border) !important;
-    color: var(--foreground) !important;
+    color: var(--foreground);
   }
 
-  /* Forced overrides for specific tags to ensure inheritance */
-  .tiptap p,
-  .prose p,
+  /* Comfortaa's bold axis caps at 700 and looks thin at body sizes; reinforce stroke & contrast */
+  .tiptap strong,
+  .tiptap b,
+  .prose strong,
+  .prose b {
+    font-weight: 700 !important;
+    color: var(--prose-bold);
+    text-shadow: 0.028em 0 0 currentColor, -0.014em 0 0 currentColor;
+  }
+
+  /* Keep custom text colors and link colors intact inside bold/heading spans */
+  .tiptap [style*="color"] strong,
+  .tiptap [style*="color"] b,
+  .prose [style*="color"] strong,
+  .prose [style*="color"] b,
+  .tiptap a strong,
+  .tiptap a b,
+  .prose a strong,
+  .prose a b {
+    color: inherit !important;
+  }
+
   .tiptap h1,
   .prose h1,
   .tiptap h2,
   .prose h2,
   .tiptap h3,
-  .prose h3,
-  .tiptap li,
-  .prose li,
-  .tiptap strong,
-  .prose strong {
-    color: var(--foreground) !important;
+  .prose h3 {
+    font-weight: 700;
+    color: var(--prose-bold);
+    text-shadow: 0.02em 0 0 currentColor;
   }
 
-  /* Ensures spans inside the editor (like those from formatting) follow the theme, 
-     but skips the syntax highlighting spans in your code blocks. 
-  */
-  .tiptap span:not([class^="hljs-"]) {
-    color: var(--foreground) !important;
+  /* Theme-matched highlight instead of harsh browser neon yellow */
+  .tiptap mark,
+  .prose mark {
+    background-color: color-mix(in oklch, var(--primary) 35%, transparent);
+    color: inherit;
+    padding: 0.05em 0.15em;
+  }
+
+  /* Reliable subscript & superscript vertical offset in both editor and renderer */
+  .tiptap sub,
+  .prose sub {
+    font-size: 0.75em;
+    line-height: 0;
+    position: relative;
+    vertical-align: baseline;
+    bottom: -0.25em;
+  }
+
+  .tiptap sup,
+  .prose sup {
+    font-size: 0.75em;
+    line-height: 0;
+    position: relative;
+    vertical-align: baseline;
+    top: -0.5em;
   }
 
   /* --- CODE BLOCKS (SYNTAX HIGHLIGHTING) - UNTOUCHED --- */
@@ -253,29 +293,54 @@
     @apply flex items-start gap-3 my-2;
   }
 
+  .tiptap ul[data-type="taskList"] li > label,
+  .prose ul[data-type="taskList"] li > label {
+    flex: 0 0 auto;
+    margin-top: 0.25rem;
+    user-select: none;
+  }
+
+  .tiptap ul[data-type="taskList"] li > div,
+  .prose ul[data-type="taskList"] li > div {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .tiptap ul[data-type="taskList"] li > div > p,
+  .prose ul[data-type="taskList"] li > div > p {
+    margin: 0 !important;
+  }
+
+  .tiptap ul[data-type="taskList"] li[data-checked="true"] > div,
+  .prose ul[data-type="taskList"] li[data-checked="true"] > div {
+    text-decoration: line-through;
+    opacity: 0.65;
+  }
+
   .tiptap ul[data-type="taskList"] input[type="checkbox"],
   .prose ul[data-type="taskList"] input[type="checkbox"] {
-    @apply mt-1.5 cursor-pointer accent-primary h-4 w-4 rounded border-2 border-primary;
+    @apply cursor-pointer accent-primary h-4 w-4 rounded border-2 border-primary;
   }
 
   /* --- TABLES --- */
+  .tiptap .tableWrapper {
+    overflow-x: auto;
+    margin: 1.5rem 0;
+  }
+
+  .tiptap .tableWrapper table {
+    margin: 0;
+  }
+
   .tiptap table,
   .prose table {
     border-collapse: collapse;
     table-layout: fixed;
     width: 100%;
     margin: 1.5rem 0;
-    overflow: hidden;
     @apply border-2 border-border;
   }
-  .tiptap table {
-    border-collapse: collapse;
-    margin: 1.5rem 0;
-    overflow-x: auto; /* Allow the table to scroll */
-    display: block; /* Required for overflow-x to work on tables */
-    width: 100%;
-    @apply border-2 border-border;
-  }
+
   .tiptap td,
   .tiptap th,
   .prose td,
@@ -286,7 +351,7 @@
 
   .tiptap th,
   .prose th {
-    @apply bg-muted font-black;
+    @apply bg-muted font-bold;
   }
 
   /* Selected Table Cells in Editor */
@@ -298,7 +363,7 @@
     right: 0;
     top: 0;
     bottom: 0;
-    background: oklch(var(--primary) / 10%);
+    background: color-mix(in oklch, var(--primary) 18%, transparent);
     pointer-events: none;
   }
 

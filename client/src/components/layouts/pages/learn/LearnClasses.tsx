@@ -126,7 +126,12 @@ export default function LearnClasses() {
   const [chosenTab, setChosenTab] = useState<ClassesTab | null>(null);
 
   const { data: classesData, isLoading: classesLoading, isError, refetch } = useClasses();
-  const { data: invitesData } = useClassInvites();
+  const {
+    data: invitesData,
+    isLoading: invitesLoading,
+    isError: invitesError,
+    refetch: refetchInvites,
+  } = useClassInvites();
   const acceptInvite = useAcceptClassInvite();
   const declineInvite = useDeclineClassInvite();
 
@@ -325,7 +330,20 @@ export default function LearnClasses() {
         {activeTab === "invites" && (
           <div className="space-y-6">
             <LearnInlineError message={inviteError} onDismiss={() => setInviteError(null)} />
-            {pendingCount === 0 ? (
+            {invitesLoading ? (
+              <div className="space-y-2">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Skeleton key={i} className="h-20 w-full" />
+                ))}
+              </div>
+            ) : invitesError ? (
+              <div className="flex flex-col items-start gap-2 border border-dashed p-6 text-left">
+                <p className="text-sm font-semibold">We couldn&apos;t load your invites.</p>
+                <Button size="sm" variant="outline" onClick={() => void refetchInvites()}>
+                  Try again
+                </Button>
+              </div>
+            ) : pendingCount === 0 ? (
               <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/15 p-8 text-left">
                 <h3 className="text-lg font-bold">No pending invites</h3>
                 <p className="max-w-sm text-sm text-muted-foreground">
@@ -402,7 +420,7 @@ export default function LearnClasses() {
                     </h2>
                     <div className="space-y-2">
                       {requests.map((reqItem) => (
-                        <Card key={reqItem.id} className="flex items-center justify-between gap-3 border bg-card p-4">
+                        <Card key={reqItem.id} className="flex flex-row items-center justify-between gap-3 border bg-card p-4">
                           <div className="min-w-0 flex-1">
                             <p className="truncate font-semibold">{reqItem.className}</p>
                             <p className="text-xs text-muted-foreground">

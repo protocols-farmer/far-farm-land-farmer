@@ -161,6 +161,17 @@ export const LEARN_UPLOAD_ACCEPT = {
   "text/markdown": [".md", ".markdown"],
 };
 export const LEARN_FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const LEARN_HOMEWORK_CODE_FILE_MAX_BYTES = 2 * 1024 * 1024;
+export const LEARN_HOMEWORK_ANSWER_FILES_MAX = 5;
+
+const HOMEWORK_CODE_ACCEPT_EXTS =
+  ".ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.c,.h,.cpp,.hpp,.cc,.hh,.java,.kt,.cs,.go,.rs,.rb,.php,.swift,.dart,.scala,.r,.lua,.zig,.asm,.html,.css,.scss,.sql,.sh,.json,.yaml,.yml,.xml,.toml,.csv";
+
+/** Allowed file picker extensions for homework question sheets & marking schemes (server validates bytes + UTF-8). */
+export const LEARN_HOMEWORK_DOC_ACCEPT = `.pdf,.docx,.txt,.md,.markdown,${HOMEWORK_CODE_ACCEPT_EXTS}`;
+
+/** Allowed file picker extensions for student homework file answers (includes images). */
+export const LEARN_HOMEWORK_ANSWER_ACCEPT = `.pdf,.docx,.txt,.md,.markdown,.png,.jpg,.jpeg,.webp,${HOMEWORK_CODE_ACCEPT_EXTS}`;
 export const LEARN_SHELF_NAME_MAX_LENGTH = 60;
 export const LEARN_SHELF_DESCRIPTION_MAX_LENGTH = 300;
 export const LEARN_DOCUMENT_TITLE_MAX_LENGTH = 150;
@@ -194,7 +205,8 @@ export const LEARN_AI_MAX_PAGE_RANGE = 20;
 export const LEARN_STT_LANGUAGE_MAX_LENGTH = 40;
 export const LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH = 30;
 export const LEARN_HOMEWORK_TITLE_MAX_LENGTH = 150;
-export const LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH = 5000;
+export const LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH = 50000;
+export const LEARN_HOMEWORK_INSTRUCTIONS_TEXT_MAX = 10000;
 export const LEARN_HOMEWORK_PROMPT_MAX_LENGTH = 4000;
 export const LEARN_HOMEWORK_OPTION_MAX_LENGTH = 500;
 export const LEARN_HOMEWORK_ANSWER_TEXT_MAX_LENGTH = 20000;
@@ -393,6 +405,36 @@ export interface LearnClassBan {
   user: LearnClassUser;
 }
 
+export type LearnClassHistoryAction =
+  | "class_created"
+  | "class_updated"
+  | "join_link_enabled"
+  | "join_link_disabled"
+  | "join_link_replaced"
+  | "join_link_approval_changed"
+  | "member_joined_link"
+  | "member_joined_invite"
+  | "member_left"
+  | "invite_sent"
+  | "invite_cancelled"
+  | "invite_declined"
+  | "join_request_submitted"
+  | "join_request_approved"
+  | "join_request_declined"
+  | "member_kicked"
+  | "member_banned"
+  | "member_unbanned";
+
+export interface LearnClassHistoryItem {
+  id: string;
+  classId: string;
+  action: LearnClassHistoryAction;
+  details: string;
+  actor: LearnClassUser | null;
+  target: LearnClassUser | null;
+  createdAt: string;
+}
+
 export interface LearnClassDetail extends LearnClass {
   members: LearnClassMember[];
   pendingInvites: LearnClassInvite[];
@@ -416,7 +458,8 @@ export interface LearnClassJoinPreview {
 
 export type LearnHomeworkStatus = "draft" | "published";
 export type LearnHomeworkQuestionKind = "mcq" | "short" | "long" | "file";
-export type LearnHomeworkSubmissionStatus = "pending" | "submitted" | "corrected" | "appealed" | "resolved";
+export type LearnHomeworkSubmissionStatus = "pending" | "submitted" | "graded" | "released" | "appealed";
+export type LearnHomeworkAppealDecision = "pending" | "approved" | "rejected";
 
 export const LEARN_HOMEWORK_KIND_LABELS: Record<LearnHomeworkQuestionKind, string> = {
   mcq: "Multiple choice",
@@ -428,9 +471,9 @@ export const LEARN_HOMEWORK_KIND_LABELS: Record<LearnHomeworkQuestionKind, strin
 export const LEARN_HOMEWORK_SUBMISSION_STATUS_LABELS: Record<LearnHomeworkSubmissionStatus, string> = {
   pending: "In progress",
   submitted: "Submitted",
-  corrected: "Graded",
+  graded: "Graded",
+  released: "Released",
   appealed: "Appealed",
-  resolved: "Resolved",
 };
 
 export const formatLateDuration = (lateSeconds: number): string => {
@@ -449,6 +492,7 @@ export interface LearnHomeworkQuestionInput {
   points: number;
   options?: string[] | null;
   allowMultiple?: boolean;
+  maxFiles?: number;
   correctOptionIndices?: number[] | null;
 }
 
@@ -466,13 +510,6 @@ export interface LearnHomeworkReferenceFile {
   fileMimeType: string;
   hasText: boolean;
   createdAt: string;
-}
-
-export interface LearnHomeworkContextDocument {
-  id: string;
-  title: string;
-  kind: LearnDocumentKind;
-  pageCount: number;
 }
 
 export interface LearnHomeworkAiDraftSummary {
@@ -498,28 +535,56 @@ export interface LearnHomeworkQuestion {
   points: number;
   options: string[] | null;
   allowMultiple: boolean;
+  maxFiles: number;
   correctOptionIndices: number[] | null;
   modelAnswer: string | null;
   gradingCriteria: string | null;
+}
+
+export interface LearnHomeworkAnswerFile {
+  id: string;
+  fileName: string;
+  fileSizeBytes: number;
+  fileMimeType: string;
+  createdAt: string;
 }
 
 export interface LearnHomeworkAnswer {
   questionId: string;
   selectedOptionIndices: number[] | null;
   answerText: string | null;
-  fileName: string | null;
-  fileSizeBytes: number;
-  fileMimeType: string | null;
-  hasFile: boolean;
+  files: LearnHomeworkAnswerFile[];
   pointsAwarded: number | null;
   feedback: string;
   aiDraft: LearnHomeworkAnswerAiDraft | null;
   updatedAt: string;
 }
 
+export interface LearnHomeworkAppeal {
+  id: string;
+  submissionId: string;
+  homeworkId: string;
+  homeworkTitle: string;
+  student: LearnClassUser;
+  roundNumber: number;
+  studentMessage: string;
+  previousScore: number | null;
+  newScore: number | null;
+  maxScore: number;
+  decision: LearnHomeworkAppealDecision;
+  teacherComment: string;
+  allowReappeal: boolean | null;
+  submissionStatus: LearnHomeworkSubmissionStatus;
+  canAppealNow: boolean;
+  decidedAt: string | null;
+  createdAt: string;
+}
+
 export interface LearnHomeworkSubmissionSummary {
   id: string;
   homeworkId: string;
+  homeworkTitle?: string;
+  hasMarkingScheme?: boolean;
   student: LearnClassUser;
   status: LearnHomeworkSubmissionStatus;
   startedAt: string;
@@ -531,8 +596,14 @@ export interface LearnHomeworkSubmissionSummary {
   totalScore: number | null;
   maxScore: number;
   gradedAt: string | null;
+  releasedAt: string | null;
+  canAppeal: boolean;
+  appealRegradePending: boolean;
   appealedAt: string | null;
   resolvedAt: string | null;
+  latestAppealMessage?: string | null;
+  latestTeacherComment?: string | null;
+  latestAppealDecision?: LearnHomeworkAppealDecision | null;
   aiDraft: LearnHomeworkAiDraftSummary | null;
 }
 
@@ -540,6 +611,7 @@ export interface LearnHomeworkSubmissionDetail extends LearnHomeworkSubmissionSu
   overallFeedback: string;
   appealMessage: string | null;
   resolutionNote: string | null;
+  appeals: LearnHomeworkAppeal[];
   answers: LearnHomeworkAnswer[];
 }
 
@@ -559,16 +631,35 @@ export interface LearnHomeworkSummary {
   updatedAt: string;
   submittedCount: number;
   gradedCount: number;
+  releasedCount: number;
   appealedCount: number;
   totalStudents: number;
+  hasMarkingScheme: boolean;
   mySubmission: LearnHomeworkSubmissionSummary | null;
 }
+
+export type LearnClassHomeworkWorkspace =
+  | {
+      role: "owner";
+      drafts: LearnHomeworkSummary[];
+      published: LearnHomeworkSummary[];
+      ungraded: LearnHomeworkSubmissionSummary[];
+      graded: LearnHomeworkSubmissionSummary[];
+      released: LearnHomeworkSubmissionSummary[];
+      appeals: LearnHomeworkAppeal[];
+    }
+  | {
+      role: "participant";
+      homeworks: LearnHomeworkSummary[];
+      submitted: LearnHomeworkSubmissionSummary[];
+      graded: LearnHomeworkSubmissionSummary[];
+      appeals: LearnHomeworkAppeal[];
+    };
 
 export interface LearnHomeworkDetail extends LearnHomeworkSummary {
   showModelAnswersAfterGrading: boolean;
   questionFile: LearnHomeworkQuestionFile | null;
   gradingNotes: string;
-  contextDocuments: LearnHomeworkContextDocument[];
   referenceFiles: LearnHomeworkReferenceFile[];
   questions: LearnHomeworkQuestion[];
   mySubmissionDetail: LearnHomeworkSubmissionDetail | null;

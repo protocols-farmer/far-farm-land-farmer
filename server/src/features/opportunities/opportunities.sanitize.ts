@@ -9,7 +9,7 @@ import sanitizeHtml from "sanitize-html";
 export const DESCRIPTION_SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
   allowedTags: [
     "p", "br", "hr", "h1", "h2", "h3",
-    "strong", "b", "em", "i", "u", "s", "strike", "code", "pre", "blockquote", "mark", "span",
+    "strong", "b", "em", "i", "u", "s", "strike", "sub", "sup", "code", "pre", "blockquote", "mark", "span",
     "ul", "ol", "li", "label", "input", "div",
     "a",
     "table", "colgroup", "col", "thead", "tbody", "tr", "th", "td",
@@ -20,7 +20,8 @@ export const DESCRIPTION_SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
     h1: ["style"],
     h2: ["style"],
     h3: ["style"],
-    span: ["style"],
+    span: ["style", "data-type", "data-latex"],
+    div: ["data-type", "data-latex"],
     mark: ["style", "data-color"],
     code: ["class"],
     ul: ["data-type"],

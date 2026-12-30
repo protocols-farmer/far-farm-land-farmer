@@ -34,6 +34,119 @@ import { getErrorMessage } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 import { Bold, Italic, List, Heading2, Code, Link as LinkIcon, Loader2 } from "lucide-react";
 
+const BUBBLE_MENU_OPTIONS = {
+  placement: "bottom" as const,
+  strategy: "fixed" as const,
+  offset: 6,
+  flip: true,
+  shift: { padding: 8 },
+};
+
+const FLOATING_MENU_OPTIONS = {
+  placement: "bottom-start" as const,
+  strategy: "fixed" as const,
+  offset: 6,
+  flip: true,
+  shift: { padding: 8 },
+};
+
+const appendMenuToBody = () => document.body;
+
+function BubbleMenuActions({
+  editor,
+  onOpenLink,
+}: {
+  editor: Editor;
+  onOpenLink: () => void;
+}) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setTick((t) => (t + 1) % 1_000_000);
+    editor.on("selectionUpdate", bump);
+    editor.on("transaction", bump);
+    return () => {
+      editor.off("selectionUpdate", bump);
+      editor.off("transaction", bump);
+    };
+  }, [editor]);
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="Bold"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => editor.chain().focus().toggleBold().run()}
+        className={`p-2 hover:bg-accent ${editor.isActive("bold") ? "text-primary" : ""}`}
+      >
+        <Bold size={16} />
+      </button>
+      <button
+        type="button"
+        aria-label="Italic"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => editor.chain().focus().toggleItalic().run()}
+        className={`p-2 hover:bg-accent ${editor.isActive("italic") ? "text-primary" : ""}`}
+      >
+        <Italic size={16} />
+      </button>
+      <button
+        type="button"
+        aria-label="Link"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onOpenLink}
+        className={`p-2 hover:bg-accent ${editor.isActive("link") ? "text-primary" : ""}`}
+      >
+        <LinkIcon size={16} />
+      </button>
+    </>
+  );
+}
+
+function EditorStatusFooter({
+  editor,
+  maxCharacters,
+  showCharacterCount,
+  uploadingCount,
+}: {
+  editor: Editor;
+  maxCharacters: number;
+  showCharacterCount: boolean;
+  uploadingCount: number;
+}) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setTick((t) => (t + 1) % 1_000_000);
+    editor.on("update", bump);
+    return () => {
+      editor.off("update", bump);
+    };
+  }, [editor]);
+
+  const characters = editor.storage.characterCount.characters() as number;
+  const words = editor.storage.characterCount.words() as number;
+  const nearLimit = characters >= maxCharacters * 0.9;
+
+  return (
+    <div className="flex shrink-0 flex-wrap justify-between items-center gap-2 px-4 py-2 border-t text-xs text-muted-foreground bg-card/50">
+      <div className="flex items-center gap-3">
+        <span>{words.toLocaleString()} words</span>
+        {uploadingCount > 0 && (
+          <span className="inline-flex items-center gap-1 font-bold text-primary" role="status">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            Uploading {uploadingCount} picture{uploadingCount === 1 ? "" : "s"}...
+          </span>
+        )}
+      </div>
+      {showCharacterCount && (
+        <div className={cn(nearLimit && "font-bold text-destructive")}>
+          {characters.toLocaleString()} / {maxCharacters.toLocaleString()} characters
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface RichTextEditorProps {
   initialContent?: string;
   onChange: (htmlContent: string) => void;
@@ -52,6 +165,8 @@ interface RichTextEditorProps {
   allowPictures?: boolean;
   /** true = show Page break button in the toolbar (Learn notes). */
   allowPageBreaks?: boolean;
+  /** Tailwind min-height utility for the editable canvas (default "min-h-[50vh]"). */
+  minHeightClassName?: string;
 }
 
 export default function RichTextEditor({
@@ -65,10 +180,12 @@ export default function RichTextEditor({
   pictureRefusedMessage = "Pictures can't be pasted here. Use the image field of this form instead.",
   allowPictures = true,
   allowPageBreaks = false,
+  minHeightClassName = "min-h-[50vh]",
 }: RichTextEditorProps) {
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const [mathDraft, setMathDraft] = useState<MathDraft | null>(null);
   const [uploadingCount, setUploadingCount] = useState(0);
+  const lastEmittedHtmlRef = useRef<string | null>(null);
 
   // The editor's callbacks are created once: they read the latest props from refs.
   const allowImageUploadRef = useRef(allowImageUpload);
@@ -163,8 +280,10 @@ export default function RichTextEditor({
     content: initialContent,
     editorProps: {
       attributes: {
-        class:
-          "prose dark:prose-invert max-w-none focus:outline-none min-h-[50vh] p-5",
+        class: cn(
+          "prose dark:prose-invert max-w-none focus:outline-none p-5",
+          minHeightClassName,
+        ),
       },
       handlePaste: (_view, event) => {
         const currentEditor = editorRef.current;
@@ -212,8 +331,11 @@ export default function RichTextEditor({
     },
     onUpdate: ({ editor: updatedEditor }) => {
       // An empty editor is "", not "<p></p>", so "required" checks work.
-      onChange(updatedEditor.isEmpty ? "" : updatedEditor.getHTML());
+      const next = updatedEditor.isEmpty ? "" : updatedEditor.getHTML();
+      lastEmittedHtmlRef.current = next;
+      onChange(next);
     },
+    shouldRerenderOnTransaction: false,
     immediatelyRender: false,
   });
 
@@ -223,21 +345,19 @@ export default function RichTextEditor({
 
   useEffect(() => {
     if (!editor) return;
+    if (initialContent === lastEmittedHtmlRef.current) return;
     const current = editor.isEmpty ? "" : editor.getHTML();
     if (initialContent !== current) {
       editor.commands.setContent(initialContent, { emitUpdate: false });
     }
+    lastEmittedHtmlRef.current = initialContent;
   }, [initialContent, editor]);
 
   if (!editor) return null;
 
-  const characters = editor.storage.characterCount.characters() as number;
-  const words = editor.storage.characterCount.words() as number;
-  const nearLimit = characters >= maxCharacters * 0.9;
-
   return (
     <div className="flex flex-col h-full w-full border bg-background overflow-hidden shadow-sm relative">
-      <div className="shrink-0 border-b bg-card sticky top-0 z-10">
+      <div data-testid="tiptap-menubar" className="shrink-0 border-b bg-card sticky top-0 z-20">
         <MenuBar
           editor={editor}
           linkDraft={linkDraft}
@@ -261,50 +381,33 @@ export default function RichTextEditor({
         {/* BUBBLE MENU */}
         <BubbleMenu
           editor={editor}
-          options={{
-            placement: "top",
-            strategy: "fixed",
-          }}
-          className="flex bg-popover border overflow-hidden z-10"
+          options={BUBBLE_MENU_OPTIONS}
+          appendTo={appendMenuToBody}
+          updateDelay={100}
+          data-testid="tiptap-bubble-menu"
+          className="fixed flex bg-popover border shadow-md overflow-hidden z-50"
         >
-          <button
-            type="button"
-            aria-label="Bold"
-            onClick={() => editor.chain().focus().toggleBold().run()}
-            className={`p-2 hover:bg-accent ${editor.isActive("bold") ? "text-primary" : ""}`}
-          >
-            <Bold size={16} />
-          </button>
-          <button
-            type="button"
-            aria-label="Italic"
-            onClick={() => editor.chain().focus().toggleItalic().run()}
-            className={`p-2 hover:bg-accent ${editor.isActive("italic") ? "text-primary" : ""}`}
-          >
-            <Italic size={16} />
-          </button>
-          <button
-            type="button"
-            aria-label="Link"
-            onClick={() => setLinkDraft(editor.getAttributes("link").href || "")}
-            className={`p-2 hover:bg-accent ${editor.isActive("link") ? "text-primary" : ""}`}
-          >
-            <LinkIcon size={16} />
-          </button>
+          <BubbleMenuActions
+            editor={editor}
+            onOpenLink={() => {
+              setMathDraft(null);
+              setLinkDraft(editor.getAttributes("link").href || "");
+            }}
+          />
         </BubbleMenu>
 
         {/* FLOATING MENU */}
         <FloatingMenu
           editor={editor}
-          options={{
-            placement: "top",
-            strategy: "fixed",
-          }}
-          className="flex gap-1 bg-popover border p-1 z-10"
+          options={FLOATING_MENU_OPTIONS}
+          appendTo={appendMenuToBody}
+          data-testid="tiptap-floating-menu"
+          className="fixed flex gap-1 bg-popover border shadow-md p-1 z-50"
         >
           <button
             type="button"
             aria-label="Heading 2"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() =>
               editor.chain().focus().toggleHeading({ level: 2 }).run()
             }
@@ -315,6 +418,7 @@ export default function RichTextEditor({
           <button
             type="button"
             aria-label="Bullet list"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => editor.chain().focus().toggleBulletList().run()}
             className="p-2 hover:bg-accent"
           >
@@ -323,6 +427,7 @@ export default function RichTextEditor({
           <button
             type="button"
             aria-label="Code block"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() =>
               (editor.chain().focus() as any).toggleCodeBlock().run()
             }
@@ -335,22 +440,12 @@ export default function RichTextEditor({
         <EditorContent editor={editor} />
       </div>
 
-      <div className="flex shrink-0 flex-wrap justify-between items-center gap-2 px-4 py-2 border-t text-xs text-muted-foreground bg-card/50">
-        <div className="flex items-center gap-3">
-          <span>{words.toLocaleString()} words</span>
-          {uploadingCount > 0 && (
-            <span className="inline-flex items-center gap-1 font-bold text-primary" role="status">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              Uploading {uploadingCount} picture{uploadingCount === 1 ? "" : "s"}...
-            </span>
-          )}
-        </div>
-        {showCharacterCount && (
-          <div className={cn(nearLimit && "font-bold text-destructive")}>
-            {characters.toLocaleString()} / {maxCharacters.toLocaleString()} characters
-          </div>
-        )}
-      </div>
+      <EditorStatusFooter
+        editor={editor}
+        maxCharacters={maxCharacters}
+        showCharacterCount={showCharacterCount}
+        uploadingCount={uploadingCount}
+      />
     </div>
   );
 }

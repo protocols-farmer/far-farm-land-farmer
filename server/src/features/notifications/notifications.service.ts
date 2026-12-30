@@ -12,11 +12,12 @@ import { inspect } from "node:util";
 import { pool } from "../../db/psql.ts";
 import { publishToUser } from "../chat/chat.events.ts";
 import {
-  ACTIVITY_NOTIFICATION_TYPES,
+  LEARN_NOTIFICATION_TYPES,
   NOTICE_BODY_MAX_LENGTH,
   NOTICE_TITLE_MAX_LENGTH,
   NOTIFICATION_ACTORS_SHOWN,
   NOTIFICATION_RETENTION_DAYS,
+  PREFERENCE_NOTIFICATION_TYPES,
 } from "./notifications.types.ts";
 import type {
   ActivityNotificationType,
@@ -24,6 +25,7 @@ import type {
   NotificationPreferences,
   NotificationType,
   NotificationView,
+  PreferenceNotificationType,
 } from "./notifications.types.ts";
 
 // ===========================================================================
@@ -214,7 +216,7 @@ export const withdrawActivity = async (input: {
 // ===========================================================================
 // notifyNotice
 // ===========================================================================
-/** A moderation or staff decision. Never grouped, can't be turned off. */
+/** A moderation/staff decision (always on) or Learn notice (respects user toggle, on by default). */
 export const notifyNotice = async (input: {
   recipientId: string;
   type: NoticeNotificationType;
@@ -223,7 +225,24 @@ export const notifyNotice = async (input: {
   link: string | null;
   postId: string | null;
   opportunityId: string | null;
-}): Promise<{ outcome: "notified"; notificationId: string }> => {
+}): Promise<{ outcome: "notified"; notificationId: string } | { outcome: "skipped"; reason: "turned_off" }> => {
+  if ((LEARN_NOTIFICATION_TYPES as readonly string[]).includes(input.type)) {
+    let prefResult;
+    try {
+      prefResult = await pool.query<{ enabled: boolean }>(
+        `SELECT enabled FROM notification_preferences WHERE user_id = $1 AND type = $2`,
+        [input.recipientId, input.type],
+      );
+    } catch (err) {
+      process.stderr.write(
+        `[NOTIFY_NOTICE] Checking preference for ${input.recipientId} (${input.type}) failed: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
+    if (prefResult.rows[0]?.enabled === false) {
+      return { outcome: "skipped", reason: "turned_off" };
+    }
+  }
   let title = input.title;
   if (title.length > NOTICE_TITLE_MAX_LENGTH) {
     title = `${title.slice(0, NOTICE_TITLE_MAX_LENGTH - 1)}…`;
@@ -455,7 +474,7 @@ export const deleteNotification = async (userId: string, notificationId: string)
 export const readNotificationPreferences = async (userId: string): Promise<NotificationPreferences> => {
   let result;
   try {
-    result = await pool.query<{ type: ActivityNotificationType; enabled: boolean }>(
+    result = await pool.query<{ type: PreferenceNotificationType; enabled: boolean }>(
       `SELECT type, enabled FROM notification_preferences WHERE user_id = $1`,
       [userId],
     );
@@ -466,7 +485,7 @@ export const readNotificationPreferences = async (userId: string): Promise<Notif
     throw err;
   }
   const preferences = {} as NotificationPreferences;
-  for (const type of ACTIVITY_NOTIFICATION_TYPES) {
+  for (const type of PREFERENCE_NOTIFICATION_TYPES) {
     preferences[type] = true;
   }
   for (const row of result.rows) {
@@ -477,11 +496,11 @@ export const readNotificationPreferences = async (userId: string): Promise<Notif
 
 export const saveNotificationPreferences = async (
   userId: string,
-  changes: { [K in ActivityNotificationType]?: boolean | undefined },
+  changes: { [K in PreferenceNotificationType]?: boolean | undefined },
 ): Promise<NotificationPreferences> => {
   const types: string[] = [];
   const values: boolean[] = [];
-  for (const type of ACTIVITY_NOTIFICATION_TYPES) {
+  for (const type of PREFERENCE_NOTIFICATION_TYPES) {
     const value = changes[type];
     if (value !== undefined) {
       types.push(type);

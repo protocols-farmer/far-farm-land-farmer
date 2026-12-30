@@ -26,7 +26,7 @@ export default function PrivacyPage() {
             "your password, only as a secure one-way hash: nobody can read it, us included;",
             "if you sign in with Google or GitHub: the account id and the email address that provider shares with us;",
             "your username, display name and anything you add to your profile (picture, banner, bio, title, location and links);",
-            "whether you want occasional news emails (off unless you turn it on; you can change it in your settings).",
+            "whether you want occasional news emails (on by default; you can turn them off any time in your settings).",
           ],
         },
         {

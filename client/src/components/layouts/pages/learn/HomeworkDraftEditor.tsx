@@ -30,7 +30,9 @@ import {
 } from "@/lib/features/learn/learnHomeworkQueries";
 import {
   formatBytes,
-  LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH,
+  LEARN_HOMEWORK_ANSWER_FILES_MAX,
+  LEARN_HOMEWORK_DOC_ACCEPT,
+  LEARN_HOMEWORK_INSTRUCTIONS_TEXT_MAX,
   LEARN_HOMEWORK_KIND_LABELS,
   LEARN_HOMEWORK_OPTION_MAX_LENGTH,
   LEARN_HOMEWORK_PROMPT_MAX_LENGTH,
@@ -41,26 +43,29 @@ import {
 } from "@/lib/features/learn/learnTypes";
 import { DateTimePicker } from "@/components/shared/DatePicker";
 import FieldCounter from "@/components/shared/FieldCounter";
+import RichTextEditor from "@/components/layouts/pages/posts/RichTextEditor";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "./LearnDialogs";
 import HomeworkAnswerSheetPanel from "./HomeworkAnswerSheetPanel";
 import { LearnInlineError } from "./LearnInlineError";
+import { HomeworkMarkdownTextarea } from "./HomeworkMarkdown";
 
 type DraftQuestion = {
   localId: string;
   kind: LearnHomeworkQuestionKind;
   prompt: string;
-  points: number;
+  points: string;
   options: string[];
   allowMultiple: boolean;
+  allowMultipleFiles: boolean;
+  maxFiles: string;
   correctOptionIndices: number[];
 };
 
@@ -84,9 +89,11 @@ const makeInitialQuestions = (homework: LearnHomeworkDetail): DraftQuestion[] =>
     localId: q.id,
     kind: q.kind,
     prompt: q.prompt,
-    points: q.points,
+    points: String(q.points),
     options: q.options ?? ["", ""],
     allowMultiple: q.allowMultiple,
+    allowMultipleFiles: q.kind === "file" && (q.maxFiles ?? 1) > 1,
+    maxFiles: q.kind === "file" && (q.maxFiles ?? 1) > 1 ? String(q.maxFiles) : "2",
     correctOptionIndices: q.correctOptionIndices ?? [0],
   }));
 
@@ -141,16 +148,26 @@ export default function HomeworkDraftEditor({
         out.push({
           kind: "mcq",
           prompt,
-          points: Math.max(1, Math.min(1000, Math.round(q.points) || 1)),
+          points: Math.max(1, Math.min(1000, Math.round(Number(q.points)) || 1)),
           options: cleanedOptions,
           allowMultiple: q.allowMultiple,
           correctOptionIndices: q.allowMultiple ? validCorrect : [validCorrect[0]!],
+        });
+      } else if (q.kind === "file") {
+        const clampedMaxFiles = q.allowMultipleFiles
+          ? Math.max(2, Math.min(LEARN_HOMEWORK_ANSWER_FILES_MAX, Math.round(Number(q.maxFiles)) || 2))
+          : 1;
+        out.push({
+          kind: "file",
+          prompt,
+          points: Math.max(1, Math.min(1000, Math.round(Number(q.points)) || 1)),
+          maxFiles: clampedMaxFiles,
         });
       } else {
         out.push({
           kind: q.kind,
           prompt,
-          points: Math.max(1, Math.min(1000, Math.round(q.points) || 1)),
+          points: Math.max(1, Math.min(1000, Math.round(Number(q.points)) || 1)),
         });
       }
     }
@@ -263,9 +280,11 @@ export default function HomeworkDraftEditor({
         localId: `new-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         kind,
         prompt: "",
-        points: kind === "long" ? 5 : 1,
+        points: kind === "long" ? "5" : "1",
         options: ["", ""],
         allowMultiple: false,
+        allowMultipleFiles: false,
+        maxFiles: "2",
         correctOptionIndices: [0],
       },
     ]);
@@ -291,7 +310,10 @@ export default function HomeworkDraftEditor({
     setQuestions((prev) => prev.filter((q) => q.localId !== localId));
   };
 
-  const totalPoints = questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0);
+  const totalPoints = questions.reduce(
+    (sum, q) => sum + Math.max(0, Math.min(1000, Math.round(Number(q.points)) || 0)),
+    0,
+  );
   const busy = updateHomework.isPending || publishHomework.isPending;
 
   return (
@@ -334,41 +356,39 @@ export default function HomeworkDraftEditor({
 
       <LearnInlineError message={editorError} onDismiss={() => setEditorError(null)} />
 
-      {/* Draft sub-tabs (once questions are saved, owner can also prepare the answer sheet) */}
-      {homework.questions.length > 0 && (
-        <div className="flex items-center gap-1 border-b" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={draftTab === "builder"}
-            onClick={() => setDraftTab("builder")}
-            className={cn(
-              "border-b-2 px-4 py-2 text-sm font-bold transition-colors",
-              draftTab === "builder"
-                ? "border-primary text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground",
-            )}
-          >
-            Questions &amp; settings
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={draftTab === "answer-sheet"}
-            onClick={() => setDraftTab("answer-sheet")}
-            className={cn(
-              "border-b-2 px-4 py-2 text-sm font-bold transition-colors",
-              draftTab === "answer-sheet"
-                ? "border-primary text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground",
-            )}
-          >
-            Answer sheet
-          </button>
-        </div>
-      )}
+      {/* Draft sub-tabs: always visible so the owner can upload a marking scheme right away */}
+      <div className="flex items-center gap-1 border-b" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={draftTab === "builder"}
+          onClick={() => setDraftTab("builder")}
+          className={cn(
+            "border-b-2 px-4 py-2 text-sm font-bold transition-colors",
+            draftTab === "builder"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
+        >
+          Questions &amp; settings
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={draftTab === "answer-sheet"}
+          onClick={() => setDraftTab("answer-sheet")}
+          className={cn(
+            "border-b-2 px-4 py-2 text-sm font-bold transition-colors",
+            draftTab === "answer-sheet"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
+        >
+          Marking scheme
+        </button>
+      </div>
 
-      {draftTab === "answer-sheet" && homework.questions.length > 0 ? (
+      {draftTab === "answer-sheet" ? (
         <HomeworkAnswerSheetPanel key={homework.id} classId={classId} homework={homework} />
       ) : (
         <>
@@ -387,18 +407,18 @@ export default function HomeworkDraftEditor({
           />
         </div>
         <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="hw-instructions">Instructions (optional)</Label>
-            <FieldCounter count={instructions.length} max={LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH} />
+          <Label>Instructions (optional)</Label>
+          <div className="min-h-48">
+            <RichTextEditor
+              initialContent={instructions}
+              onChange={setInstructions}
+              maxCharacters={LEARN_HOMEWORK_INSTRUCTIONS_TEXT_MAX}
+              allowPictures={false}
+              allowImageUpload={false}
+              minHeightClassName="min-h-[180px]"
+              placeholder="Write exam rules, numbered instructions, code format notes, or math guidelines..."
+            />
           </div>
-          <Textarea
-            id="hw-instructions"
-            rows={3}
-            value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
-            placeholder="Guidelines, reading references, or notes for participants..."
-            maxLength={LEARN_HOMEWORK_INSTRUCTIONS_MAX_LENGTH}
-          />
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div className="space-y-1.5">
@@ -449,8 +469,9 @@ export default function HomeworkDraftEditor({
             <div className="space-y-0.5">
               <Label htmlFor="hw-question-sheet">Question sheet file (optional)</Label>
               <p className="text-xs text-muted-foreground">
-                Attach a PDF, Word (.docx), text, or Markdown file containing questions or readings. Students can open it
-                while taking this homework, and AI grading reads it alongside your answer sheet.
+                Attach a PDF, Word (.docx), text, Markdown, or source code file containing questions, readings, or
+                starter code. Students can open it while taking this homework, and AI grading reads it alongside your
+                answer sheet.
               </p>
             </div>
           </div>
@@ -496,7 +517,7 @@ export default function HomeworkDraftEditor({
             <Input
               id="hw-question-sheet"
               type="file"
-              accept=".pdf,.docx,.txt,.md,.markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown"
+              accept={LEARN_HOMEWORK_DOC_ACCEPT}
               disabled={uploadQuestionFile.isPending}
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -523,28 +544,19 @@ export default function HomeworkDraftEditor({
       {/* Questions */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-muted-foreground">
-            Questions ({questions.length})
-          </h2>
-          <div className="flex flex-wrap gap-1.5">
-            {(["mcq", "short", "long", "file"] as LearnHomeworkQuestionKind[]).map((kind) => (
-              <Button
-                key={kind}
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => addQuestion(kind)}
-                className="h-8 text-xs font-bold"
-              >
-                + {LEARN_HOMEWORK_KIND_LABELS[kind]}
-              </Button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-bold text-muted-foreground">
+              Questions ({questions.length})
+            </h2>
+            <span className="border bg-muted/40 px-2 py-0.5 text-xs font-bold tabular-nums text-foreground">
+              Total: {totalPoints} {totalPoints === 1 ? "pt" : "pts"}
+            </span>
           </div>
         </div>
 
         {questions.length === 0 ? (
           <div className="border border-dashed bg-muted/15 p-8 text-left text-sm text-muted-foreground">
-            Add at least one question above before publishing.
+            Add at least one question below before publishing.
           </div>
         ) : (
           <div className="space-y-4">
@@ -590,9 +602,15 @@ export default function HomeworkDraftEditor({
                       max={1000}
                       value={q.points}
                       onChange={(e) =>
-                        updateQuestion(q.localId, (cur) => ({ ...cur, points: Number(e.target.value) || 1 }))
+                        updateQuestion(q.localId, (cur) => ({ ...cur, points: e.target.value }))
                       }
-                      className="h-8 w-20 text-xs"
+                      onBlur={() =>
+                        updateQuestion(q.localId, (cur) => ({
+                          ...cur,
+                          points: String(Math.max(1, Math.min(1000, Math.round(Number(cur.points)) || 1))),
+                        }))
+                      }
+                      className="h-8 w-20 text-xs tabular-nums"
                     />
                     <Button
                       type="button"
@@ -634,13 +652,13 @@ export default function HomeworkDraftEditor({
                     <Label htmlFor={`prompt-${q.localId}`}>Question</Label>
                     <FieldCounter count={q.prompt.length} max={LEARN_HOMEWORK_PROMPT_MAX_LENGTH} />
                   </div>
-                  <Textarea
+                  <HomeworkMarkdownTextarea
                     id={`prompt-${q.localId}`}
-                    rows={2}
+                    rows={3}
                     value={q.prompt}
                     maxLength={LEARN_HOMEWORK_PROMPT_MAX_LENGTH}
-                    onChange={(e) => updateQuestion(q.localId, (cur) => ({ ...cur, prompt: e.target.value }))}
-                    placeholder="Write the question..."
+                    onChange={(next) => updateQuestion(q.localId, (cur) => ({ ...cur, prompt: next }))}
+                    placeholder="Write the question... (supports Markdown, `code`, ```code blocks```, lists, and $LaTeX$)"
                   />
                 </div>
 
@@ -751,14 +769,107 @@ export default function HomeworkDraftEditor({
                 )}
 
                 {q.kind === "file" && (
-                  <p className="text-xs text-muted-foreground">
-                    Participants upload a file (PDF, Word, text, Markdown, or image up to 25 MB).
-                  </p>
+                  <div className="space-y-3 border-t pt-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <Label htmlFor={`multi-files-${q.localId}`} className="text-xs font-semibold">
+                        Allow multiple files
+                      </Label>
+                      <Switch
+                        id={`multi-files-${q.localId}`}
+                        checked={q.allowMultipleFiles}
+                        onCheckedChange={(checked) =>
+                          updateQuestion(q.localId, (cur) => ({
+                            ...cur,
+                            allowMultipleFiles: checked,
+                            maxFiles: checked
+                              ? Number(cur.maxFiles) >= 2 && Number(cur.maxFiles) <= LEARN_HOMEWORK_ANSWER_FILES_MAX
+                                ? cur.maxFiles
+                                : "2"
+                              : cur.maxFiles,
+                          }))
+                        }
+                      />
+                    </div>
+                    {q.allowMultipleFiles && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Label htmlFor={`max-files-${q.localId}`} className="text-xs text-muted-foreground">
+                          Max files allowed
+                        </Label>
+                        <Input
+                          id={`max-files-${q.localId}`}
+                          type="number"
+                          min={2}
+                          max={LEARN_HOMEWORK_ANSWER_FILES_MAX}
+                          value={q.maxFiles}
+                          onChange={(e) =>
+                            updateQuestion(q.localId, (cur) => ({ ...cur, maxFiles: e.target.value }))
+                          }
+                          onBlur={() =>
+                            updateQuestion(q.localId, (cur) => ({
+                              ...cur,
+                              maxFiles: String(
+                                Math.max(2, Math.min(LEARN_HOMEWORK_ANSWER_FILES_MAX, Math.round(Number(cur.maxFiles)) || 2)),
+                              ),
+                            }))
+                          }
+                          className="h-8 w-20 text-xs tabular-nums"
+                        />
+                        <span className="text-xs text-muted-foreground">
+                          (2 to {LEARN_HOMEWORK_ANSWER_FILES_MAX})
+                        </span>
+                      </div>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      {q.allowMultipleFiles
+                        ? `Participants can upload up to ${Math.max(2, Math.min(LEARN_HOMEWORK_ANSWER_FILES_MAX, Math.round(Number(q.maxFiles)) || 2))} files: PDF, Word (.docx), images (up to 25 MB), or text/Markdown/code files (.ts, .py, .c, etc., up to 2 MB).`
+                        : "Participants can upload 1 file: PDF, Word (.docx), image (up to 25 MB), or text/Markdown/code file (.ts, .py, .c, etc., up to 2 MB)."}
+                    </p>
+                  </div>
                 )}
               </Card>
             ))}
           </div>
         )}
+
+        {/* Bottom add-question & save bar: sits directly below the last question */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border bg-card/80 p-3">
+          <div className="flex flex-wrap gap-1.5">
+            {(["mcq", "short", "long", "file"] as LearnHomeworkQuestionKind[]).map((kind) => (
+              <Button
+                key={kind}
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => addQuestion(kind)}
+                className="h-8 text-xs font-bold"
+              >
+                + {LEARN_HOMEWORK_KIND_LABELS[kind]}
+              </Button>
+            ))}
+          </div>
+          {questions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="border bg-muted/40 px-2 py-0.5 text-xs font-bold tabular-nums text-foreground">
+                Total: {totalPoints} {totalPoints === 1 ? "pt" : "pts"}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void saveDraft(false)}
+                className="h-8 text-xs font-bold"
+              >
+                {updateHomework.isPending ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="mr-1.5 h-3.5 w-3.5" />
+                )}
+                Save draft
+              </Button>
+            </div>
+          )}
+        </div>
       </div>
         </>
       )}

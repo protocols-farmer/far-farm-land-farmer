@@ -12,8 +12,8 @@ const argon2 = (await import(`${ROOT}/node_modules/argon2/argon2.cjs`)).default;
 const { pool } = await import(`${ROOT}/src/db/psql.ts`);
 const { ARGON2_OPTIONS } = await import(`${ROOT}/src/features/auth/auth.types.ts`);
 
-const WEB = "http://localhost:3055";
-const API = "http://localhost:5055/api/v1";
+const WEB = process.env["TEST_WEB"] || "http://localhost:3055";
+const API = process.env["TEST_API"] || "http://localhost:5055/api/v1";
 const PASSWORD = "Fe-admin-test-2026!x";
 const OWNER = "feadmclsba";
 const BOB = "feadmclsbb";
@@ -137,7 +137,7 @@ try {
   const copyDialog = o.getByRole("dialog", { name: "Add from my library" });
   check("Copy from library dialog lists personal note", await shows(copyDialog.getByText("Vermicompost Checklist")));
   await copyDialog.getByRole("button", { name: "Add", exact: true }).click();
-  check("Copy button changes to Added", await shows(copyDialog.getByRole("button", { name: "Added" })));
+  check("Copy button changes to Added", await shows(copyDialog.getByRole("button", { name: "Added", exact: true })));
   await copyDialog.getByRole("button", { name: "Done" }).click();
   check("Copied note appears on class shelf", await shows(o.getByRole("link", { name: "Vermicompost Checklist" })));
 
@@ -200,47 +200,93 @@ try {
   await c.getByRole("button", { name: "Request to join" }).click();
   check("Carol sees pending confirmation", await shows(c.getByText(/Waiting for the owner to approve/)));
 
-  // Owner approves Carol on Members tab
-  await o.getByRole("tab", { name: /Members/ }).click();
-  await o.reload({ waitUntil: "load" });
-  await o.getByRole("tab", { name: /Members/ }).click();
-  check("Owner sees Carol in Join requests", await shows(o.getByText(`@${CAROL}`)));
+  // Owner approves Carol on Members -> Pending sub-tab
+  await o.getByRole("tab", { name: /^Members \(/ }).click();
+  check("Owner sees Pending, Banned, and History sub-tabs",
+    (await shows(o.getByRole("tab", { name: /^Pending/ }))) &&
+    (await shows(o.getByRole("tab", { name: /^Banned/ }))) &&
+    (await shows(o.getByRole("tab", { name: /^History/ }))));
+  await o.getByRole("tab", { name: /^Pending/ }).click();
+  check("Owner sees Carol in Join requests (live without reload!)", await shows(o.getByText(`@${CAROL}`)));
   await o.getByRole("button", { name: "Approve" }).click();
   check("Approve toast shown & Carol joins members", await shows(o.getByText(/joined the class/)));
 
-  // Owner invites Dave by username
+  // Student (Carol) sees ONLY the roster, NOT Pending / Banned / History
+  await c.goto(`${WEB}/learn/classes/${classId}?tab=members`, { waitUntil: "load" });
+  check("Student sees Members roster without owner-only Pending/Banned/History sub-tabs",
+    (await shows(c.getByText(`@${OWNER}`))) &&
+    (await c.getByRole("tab", { name: /^Pending/ }).count()) === 0 &&
+    (await c.getByRole("tab", { name: /^Banned/ }).count()) === 0 &&
+    (await c.getByRole("tab", { name: /^History/ }).count()) === 0);
+
+  // Owner invites Dave by username, then watches Pending sub-tab clear LIVE when Dave accepts!
+  await o.getByRole("tab", { name: /^Members / }).nth(1).click();
   await o.getByLabel("Username to invite").fill(DAVE);
   await o.getByRole("button", { name: "Invite", exact: true }).click();
-  check("Owner sees Dave in Pending invites", await shows(o.getByText(`@${DAVE}`)));
+  await o.getByRole("tab", { name: /^Pending/ }).click();
+  check("Owner sees Dave in Sent invites", await shows(o.getByText(`@${DAVE}`)));
 
-  // Dave accepts invite on /learn/classes
+  // Dave accepts invite on /learn/classes -> Invites tab
   await d.goto(`${WEB}/learn/classes`, { waitUntil: "load", timeout: 900000 });
   check("Dave sees incoming invite card", await shows(d.getByRole("button", { name: "Accept" }), 120000));
   await d.getByRole("button", { name: "Accept" }).click();
   check("Dave lands on Compost Lab after accepting", await shows(d.getByRole("heading", { level: 1, name: "Compost Lab" }), 60000));
 
+  // Owner's Pending sub-tab updates LIVE without reloading!
+  check("Owner Pending tab clears Dave LIVE without reloading", await shows(o.getByText("Nothing pending"), 15000));
+
   // -------------------------------------------------------------------------
-  // 5. Leave, remove member, phone layout & delete class
+  // 5. Leave, Kick, Ban -> Banned tab -> Unban, History tab, Settings switches, phone layout & delete
   // -------------------------------------------------------------------------
-  console.log("\n5. Leave, remove member, phone layout & delete class");
+  console.log("\n5. Leave, Kick, Ban/Unban, 90-day History, Notification Settings, phone layout & delete");
   await d.getByRole("button", { name: "Leave class" }).click();
   const leaveDialog = d.getByRole("alertdialog");
   check("Leave confirmation opens", await shows(leaveDialog));
   await leaveDialog.getByRole("button", { name: "Leave class" }).click();
   check("Dave returns to /learn/classes with empty state", await shows(d.getByRole("heading", { name: "No classes yet" })));
 
-  // Owner removes Bob
-  await o.reload({ waitUntil: "load" });
-  await o.getByRole("tab", { name: /Members/ }).click();
+  // Owner kicks Bob & bans Carol with a reason
+  await o.getByRole("tab", { name: /^Members / }).nth(1).click();
   await o.getByRole("button", { name: `Remove ${BOB}` }).click();
   const removeDialog = o.getByRole("alertdialog");
   await removeDialog.getByRole("button", { name: "Remove" }).click();
   check("Bob removed from member roster", await gone(o.getByRole("button", { name: `Remove ${BOB}` })));
 
-  // Phone layout check (390x844)
+  await o.getByRole("button", { name: `Ban ${CAROL}` }).click();
+  const banDialog = o.getByRole("dialog", { name: /Ban @/ });
+  await banDialog.getByLabel(/Reason/).fill("Off-topic spam");
+  await banDialog.getByRole("button", { name: "Ban member" }).click();
+  check("Carol banned from roster", await gone(o.getByRole("button", { name: `Ban ${CAROL}` })));
+
+  // Check Banned sub-tab & Unban Carol
+  await o.getByRole("tab", { name: /^Banned/ }).click();
+  check("Banned tab shows Carol with reason", (await shows(o.getByText(`@${CAROL}`))) && (await shows(o.getByText(/Off-topic spam/))));
+  await o.getByRole("button", { name: "Unban" }).click();
+  check("Unbanning clears Banned tab", await shows(o.getByText("No banned members")));
+
+  // Check 90-day History sub-tab
+  await o.getByRole("tab", { name: /^History/ }).click();
+  check("History tab shows 90-day note and recorded actions",
+    (await shows(o.getByText(/kept for 90 days/))) &&
+    (await shows(o.getByText(new RegExp(`\\bunbanned @${CAROL}`)))) &&
+    (await shows(o.getByText(new RegExp(`\\bbanned @${CAROL}`)))) &&
+    (await shows(o.getByText(new RegExp(`\\bkicked @${BOB}`)))) &&
+    (await shows(o.getByText(new RegExp(`@${DAVE} left the class`)))));
+
+  // Check User Settings -> Classes & homework notification switches (all ON by default, toggleable)
+  await o.goto(`${WEB}/settings`, { waitUntil: "load", timeout: 900000 });
+  check("Settings shows Classes & homework notification switches", await shows(o.getByText("Classes & homework"), 120000));
+  const kickSwitch = o.getByRole("switch", { name: "Removed from a class" });
+  check("Removed from a class switch defaults to ON", (await kickSwitch.getAttribute("aria-checked")) === "true");
+  await kickSwitch.click();
+  await shows(o.getByText("Notification settings saved."));
+  check("Removed from a class switch toggles OFF", (await kickSwitch.getAttribute("aria-checked")) === "false");
+  await kickSwitch.click();
+
+  // Phone layout check (390x844) on Members 4 sub-tabs
   await o.setViewportSize({ width: 390, height: 844 });
-  await o.goto(`${WEB}/learn/classes/${classId}`, { waitUntil: "load" });
-  check("Phone class page renders cleanly", await shows(o.getByRole("heading", { level: 1, name: "Compost Lab" })));
+  await o.goto(`${WEB}/learn/classes/${classId}?tab=members&membersTab=history`, { waitUntil: "load" });
+  check("Phone class Members/History page renders cleanly", await shows(o.getByText(/kept for 90 days/)));
   const overflow = await o.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
   check("No horizontal overflow on phone (390px)", !overflow);
   const topBarHeight = await o.locator("header").first().evaluate((el: HTMLElement) => el.getBoundingClientRect().height);

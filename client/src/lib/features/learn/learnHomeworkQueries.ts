@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { API_URL, apiRequest } from "@/lib/api/client";
 import type {
   LearnAiProvider,
+  LearnClassHomeworkWorkspace,
   LearnHomeworkAiBatchResult,
   LearnHomeworkAiSuggestion,
   LearnHomeworkAnswer,
@@ -22,6 +23,7 @@ const id = (value: string) => encodeURIComponent(value);
 
 export const learnHomeworkKeys = {
   list: (classId: string) => ["learn", "classes", "homeworks", classId] as const,
+  workspace: (classId: string) => ["learn", "classes", "homeworks", classId, "workspace"] as const,
   detail: (classId: string, homeworkId: string) =>
     ["learn", "classes", "homeworks", classId, homeworkId] as const,
   submission: (classId: string, homeworkId: string, submissionId: string) =>
@@ -33,8 +35,9 @@ export const homeworkAnswerFileUrl = (
   homeworkId: string,
   submissionId: string,
   questionId: string,
+  fileId: string,
 ) =>
-  `${API_URL}/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/submissions/${id(submissionId)}/answers/${id(questionId)}/file`;
+  `${API_URL}/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/submissions/${id(submissionId)}/answers/${id(questionId)}/files/${id(fileId)}`;
 
 export const homeworkQuestionFileUrl = (classId: string, homeworkId: string) =>
   `${API_URL}/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/question-file/file`;
@@ -48,6 +51,16 @@ export const useClassHomeworks = (classId: string) =>
     queryFn: ({ signal }) =>
       apiRequest<{ data: { homeworks: LearnHomeworkSummary[] } }>(
         `/learn/classes/${id(classId)}/homeworks`,
+        { signal },
+      ),
+  });
+
+export const useHomeworkWorkspace = (classId: string) =>
+  useQuery({
+    queryKey: learnHomeworkKeys.workspace(classId),
+    queryFn: ({ signal }) =>
+      apiRequest<{ data: { workspace: LearnClassHomeworkWorkspace } }>(
+        `/learn/classes/${id(classId)}/homeworks/workspace`,
         { signal },
       ),
   });
@@ -245,6 +258,30 @@ export const useUploadHomeworkAnswerFile = () => {
   });
 };
 
+export const useDeleteHomeworkAnswerFile = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      classId,
+      homeworkId,
+      questionId,
+      fileId,
+    }: {
+      classId: string;
+      homeworkId: string;
+      questionId: string;
+      fileId: string;
+    }) =>
+      apiRequest<{ data: { answer: LearnHomeworkAnswer } }>(
+        `/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/answers/${id(questionId)}/files/${id(fileId)}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
+    },
+  });
+};
+
 export const useSubmitHomework = () => {
   const queryClient = useQueryClient();
   return useMutation({
@@ -305,6 +342,121 @@ export const useGradeHomework = () => {
   });
 };
 
+export const useReleaseHomeworkSubmission = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      classId,
+      homeworkId,
+      submissionId,
+      canAppeal,
+    }: {
+      classId: string;
+      homeworkId: string;
+      submissionId: string;
+      canAppeal: boolean;
+    }) =>
+      apiRequest<{ data: { submission: LearnHomeworkSubmissionDetail } }>(
+        `/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/submissions/${id(submissionId)}/release`,
+        { method: "POST", json: { canAppeal } },
+      ),
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(args.classId) });
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
+      queryClient.invalidateQueries({
+        queryKey: learnHomeworkKeys.submission(args.classId, args.homeworkId, args.submissionId),
+      });
+    },
+  });
+};
+
+export const useReleaseAllHomeworkGrades = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      classId,
+      homeworkId,
+      canAppeal,
+    }: {
+      classId: string;
+      homeworkId?: string;
+      canAppeal: boolean;
+    }) =>
+      apiRequest<{ data: { releasedCount: number } }>(
+        homeworkId
+          ? `/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/release-all`
+          : `/learn/classes/${id(classId)}/homeworks/release-all`,
+        { method: "POST", json: { canAppeal } },
+      ),
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(args.classId) });
+      if (args.homeworkId) {
+        queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
+      }
+    },
+  });
+};
+
+export const useSetHomeworkAppealAccess = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      classId,
+      homeworkId,
+      submissionId,
+      canAppeal,
+    }: {
+      classId: string;
+      homeworkId: string;
+      submissionId: string;
+      canAppeal: boolean;
+    }) =>
+      apiRequest<{ data: { submission: LearnHomeworkSubmissionDetail } }>(
+        `/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/submissions/${id(submissionId)}/appeal-access`,
+        { method: "PATCH", json: { canAppeal } },
+      ),
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(args.classId) });
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
+      queryClient.invalidateQueries({
+        queryKey: learnHomeworkKeys.submission(args.classId, args.homeworkId, args.submissionId),
+      });
+    },
+  });
+};
+
+export const useDecideHomeworkAppeal = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      classId,
+      homeworkId,
+      submissionId,
+      decision,
+      teacherComment,
+      allowReappeal,
+    }: {
+      classId: string;
+      homeworkId: string;
+      submissionId: string;
+      decision: "approved" | "rejected";
+      teacherComment?: string;
+      allowReappeal?: boolean;
+    }) =>
+      apiRequest<{ data: { submission: LearnHomeworkSubmissionDetail } }>(
+        `/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/submissions/${id(submissionId)}/appeal-decision`,
+        { method: "POST", json: { decision, teacherComment: teacherComment ?? "", allowReappeal: allowReappeal ?? false } },
+      ),
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(args.classId) });
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
+      queryClient.invalidateQueries({
+        queryKey: learnHomeworkKeys.submission(args.classId, args.homeworkId, args.submissionId),
+      });
+    },
+  });
+};
+
 export const useAppealHomework = () => {
   const queryClient = useQueryClient();
   return useMutation({
@@ -328,38 +480,6 @@ export const useAppealHomework = () => {
   });
 };
 
-export const useResolveHomeworkAppeal = () => {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      classId,
-      homeworkId,
-      submissionId,
-      resolutionNote,
-      grades,
-      overallFeedback,
-    }: {
-      classId: string;
-      homeworkId: string;
-      submissionId: string;
-      resolutionNote: string;
-      grades?: { questionId: string; pointsAwarded: number; feedback: string }[];
-      overallFeedback?: string;
-    }) =>
-      apiRequest<{ data: { submission: LearnHomeworkSubmissionDetail } }>(
-        `/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/submissions/${id(submissionId)}/resolve-appeal`,
-        { method: "POST", json: { resolutionNote, grades, overallFeedback } },
-      ),
-    onSuccess: (_data, args) => {
-      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(args.classId) });
-      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
-      queryClient.invalidateQueries({
-        queryKey: learnHomeworkKeys.submission(args.classId, args.homeworkId, args.submissionId),
-      });
-    },
-  });
-};
-
 // ================================================================ AI grading (phase 5)
 
 export const useSaveHomeworkAnswerSheet = () => {
@@ -370,24 +490,23 @@ export const useSaveHomeworkAnswerSheet = () => {
       homeworkId,
       showModelAnswersAfterGrading,
       gradingNotes,
-      contextDocumentIds,
       rubrics,
     }: {
       classId: string;
       homeworkId: string;
       showModelAnswersAfterGrading?: boolean;
       gradingNotes?: string;
-      contextDocumentIds?: string[];
       rubrics?: { questionId: string; modelAnswer: string; gradingCriteria: string }[];
     }) =>
       apiRequest<{ data: { homework: LearnHomeworkDetail } }>(
         `/learn/classes/${id(classId)}/homeworks/${id(homeworkId)}/answer-sheet`,
         {
           method: "PUT",
-          json: { showModelAnswersAfterGrading, gradingNotes, contextDocumentIds, rubrics },
+          json: { showModelAnswersAfterGrading, gradingNotes, rubrics },
         },
       ),
     onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(args.classId) });
       queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
     },
   });
@@ -405,6 +524,7 @@ export const useUploadHomeworkReferenceFile = () => {
       );
     },
     onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(args.classId) });
       queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
     },
   });
@@ -419,6 +539,7 @@ export const useDeleteHomeworkReferenceFile = () => {
         { method: "DELETE" },
       ),
     onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.list(args.classId) });
       queryClient.invalidateQueries({ queryKey: learnHomeworkKeys.detail(args.classId, args.homeworkId) });
     },
   });

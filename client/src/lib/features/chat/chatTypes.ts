@@ -137,6 +137,8 @@ export enum WsServerAction {
   // The bell (not chat): a notification was added, changed or read.
   NOTIFICATION = "NOTIFICATION",
   NOTIFICATIONS_READ = "NOTIFICATIONS_READ",
+  /** Learn hybrid sync nudge: something changed in a class/homework, refetch mounted HTTP queries. */
+  LEARN_SYNC = "LEARN_SYNC",
   CALL_RINGING = "CALL_RINGING",
   CALL_INCOMING = "CALL_INCOMING",
   CALL_ACCEPTED = "CALL_ACCEPTED",

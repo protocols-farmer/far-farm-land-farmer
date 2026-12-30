@@ -370,7 +370,9 @@ export type WsServerAction =
   | "ROOM_DELETED"
   // The bell (not chat): a notification was added or changed / they read some.
   | "NOTIFICATION"
-  | "NOTIFICATIONS_READ";
+  | "NOTIFICATIONS_READ"
+  // Learn hybrid sync nudge: refetch mounted class/homework HTTP queries.
+  | "LEARN_SYNC";
 
 // --- Unread counts and mute -----------------------------------------------------------
 /** Counts stop here: the website shows "99+". */

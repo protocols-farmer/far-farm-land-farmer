@@ -1,7 +1,7 @@
 // src/lib/features/learn/learnClassesQueries.ts
 //
 // TanStack Query hooks for Learn Classes (/learn/classes) and class shelves.
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/api/client";
 import { learnKeys } from "./learnQueries";
 import type {
@@ -10,6 +10,7 @@ import type {
   LearnClass,
   LearnClassBan,
   LearnClassDetail,
+  LearnClassHistoryItem,
   LearnClassInvite,
   LearnClassJoinPreview,
   LearnClassMember,
@@ -27,6 +28,7 @@ export const learnClassKeys = {
   list: ["learn", "classes", "list"] as const,
   invites: ["learn", "classes", "invites"] as const,
   detail: (classId: string) => ["learn", "classes", "one", classId] as const,
+  history: (classId: string) => ["learn", "classes", "one", classId, "history"] as const,
   joinPreview: (token: string) => ["learn", "classes", "join", token] as const,
   documentsAll: (classId: string) => ["learn", "classes", "docs", classId] as const,
   documents: (classId: string, q: string) => ["learn", "classes", "docs", classId, q] as const,
@@ -46,6 +48,21 @@ export const useClassDetail = (classId: string) =>
     queryFn: ({ signal }) =>
       apiRequest<{ data: { class: LearnClassDetail } }>(`/learn/classes/${id(classId)}`, { signal }),
     retry: false,
+  });
+
+export const useClassHistory = (classId: string, enabled: boolean) =>
+  useInfiniteQuery({
+    queryKey: learnClassKeys.history(classId),
+    queryFn: ({ pageParam, signal }) => {
+      const qs = pageParam ? `?cursor=${encodeURIComponent(pageParam)}` : "";
+      return apiRequest<{ data: { items: LearnClassHistoryItem[]; nextCursor: string | null } }>(
+        `/learn/classes/${id(classId)}/history${qs}`,
+        { signal },
+      );
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.data.nextCursor,
+    enabled,
   });
 
 export const useCreateClass = () => {
@@ -85,6 +102,7 @@ export const useUpdateClass = () => {
     onSuccess: (_data, args) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
       queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(args.classId) });
+      queryClient.invalidateQueries({ queryKey: ["learn", "documents", "one"] });
       queryClient.invalidateQueries({ queryKey: ["chat", "rooms"] });
     },
   });
@@ -98,9 +116,13 @@ export const useDeleteClass = () => {
     onSuccess: (_data, classId) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
       queryClient.removeQueries({ queryKey: learnClassKeys.detail(classId) });
+      queryClient.removeQueries({ queryKey: learnClassKeys.documentsAll(classId) });
+      queryClient.removeQueries({ queryKey: ["learn", "classes", "homeworks", classId] });
       queryClient.invalidateQueries({ queryKey: learnKeys.shelves });
+      queryClient.invalidateQueries({ queryKey: ["learn", "documents", "one"] });
       queryClient.invalidateQueries({ queryKey: ["learn", "ai"] });
       queryClient.invalidateQueries({ queryKey: ["chat", "rooms"] });
+      queryClient.invalidateQueries({ queryKey: ["chat", "unread"] });
     },
   });
 };
@@ -147,11 +169,14 @@ export const useJoinClassByToken = () => {
   return useMutation({
     mutationFn: (token: string) =>
       apiRequest<{ data: JoinClassResponse }>(`/learn/classes/join/${id(token)}`, { method: "POST" }),
-    onSuccess: (_data, token) => {
+    onSuccess: (res, token) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
       queryClient.invalidateQueries({ queryKey: learnClassKeys.invites });
       queryClient.invalidateQueries({ queryKey: learnClassKeys.joinPreview(token) });
+      const joinedClassId = "class" in res.data ? res.data.class.id : res.data.classId;
+      queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(joinedClassId) });
       queryClient.invalidateQueries({ queryKey: ["chat", "rooms"] });
+      queryClient.invalidateQueries({ queryKey: ["chat", "unread"] });
     },
   });
 };
@@ -176,9 +201,12 @@ export const useInviteToClass = () => {
           | { status: "invited"; invite: LearnClassInvite }
           | { status: "joined"; member: LearnClassMember };
       }>(`/learn/classes/${id(classId)}/invites`, { method: "POST", json: { username } }),
-    onSuccess: (_data, args) => {
+    onSuccess: (res, args) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
       queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(args.classId) });
+      if (res.data.status === "joined") {
+        queryClient.invalidateQueries({ queryKey: ["learn", "classes", "homeworks", args.classId] });
+      }
     },
   });
 };
@@ -204,10 +232,12 @@ export const useAcceptClassInvite = () => {
       apiRequest<{ data: { class: LearnClass } }>(`/learn/classes/invites/${id(inviteId)}/accept`, {
         method: "POST",
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
       queryClient.invalidateQueries({ queryKey: learnClassKeys.invites });
+      queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(res.data.class.id) });
       queryClient.invalidateQueries({ queryKey: ["chat", "rooms"] });
+      queryClient.invalidateQueries({ queryKey: ["chat", "unread"] });
     },
   });
 };
@@ -236,6 +266,7 @@ export const useApproveClassRequest = () => {
     onSuccess: (_data, args) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
       queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(args.classId) });
+      queryClient.invalidateQueries({ queryKey: ["learn", "classes", "homeworks", args.classId] });
     },
   });
 };
@@ -263,8 +294,12 @@ export const useLeaveClass = () => {
     onSuccess: (_data, classId) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
       queryClient.removeQueries({ queryKey: learnClassKeys.detail(classId) });
+      queryClient.removeQueries({ queryKey: learnClassKeys.documentsAll(classId) });
+      queryClient.removeQueries({ queryKey: ["learn", "classes", "homeworks", classId] });
+      queryClient.invalidateQueries({ queryKey: ["learn", "documents", "one"] });
       queryClient.invalidateQueries({ queryKey: ["learn", "ai"] });
       queryClient.invalidateQueries({ queryKey: ["chat", "rooms"] });
+      queryClient.invalidateQueries({ queryKey: ["chat", "unread"] });
     },
   });
 };
@@ -280,6 +315,7 @@ export const useRemoveClassMember = () => {
     onSuccess: (_data, args) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
       queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(args.classId) });
+      queryClient.invalidateQueries({ queryKey: ["learn", "classes", "homeworks", args.classId] });
     },
   });
 };
@@ -295,6 +331,7 @@ export const useBanClassMember = () => {
     onSuccess: (_data, args) => {
       queryClient.invalidateQueries({ queryKey: learnClassKeys.list });
       queryClient.invalidateQueries({ queryKey: learnClassKeys.detail(args.classId) });
+      queryClient.invalidateQueries({ queryKey: ["learn", "classes", "homeworks", args.classId] });
     },
   });
 };

@@ -125,14 +125,30 @@ try {
 
   const emptyDraft = await call(owner, "POST", `/learn/classes/${classId}/homeworks`, {
     title: "Week 1 Quiz",
-    instructions: "Answer carefully.",
+    instructions: "<p>Answer <strong>carefully</strong>.</p><script>alert(1)</script>",
     timeLimitMinutes: 30,
     dueAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
     closesAt: new Date(Date.now() + 48 * 3600_000).toISOString(),
     questions: [],
   });
-  check("owner creates empty draft -> 201", emptyDraft.status === 201 && emptyDraft.json.data.homework.status === "draft", emptyDraft.json);
+  check(
+    "owner creates empty draft -> 201 with sanitized TipTap instructions",
+    emptyDraft.status === 201 &&
+      emptyDraft.json.data.homework.status === "draft" &&
+      emptyDraft.json.data.homework.instructions.includes("<strong>carefully</strong>") &&
+      !emptyDraft.json.data.homework.instructions.includes("<script>"),
+    emptyDraft.json,
+  );
   const hwId = emptyDraft.json.data.homework.id as string;
+
+  // Empty TipTap HTML normalizes to ""
+  const clearInst = await call(owner, "PATCH", `/learn/classes/${classId}/homeworks/${hwId}`, {
+    instructions: "<p></p>",
+  });
+  check("empty TipTap <p></p> normalizes to empty string", clearInst.status === 200 && clearInst.json.data.homework.instructions === "");
+  await call(owner, "PATCH", `/learn/classes/${classId}/homeworks/${hwId}`, {
+    instructions: "<p>Answer <strong>carefully</strong>.</p>",
+  });
 
   // Draft hidden from participants, cannot be published with 0 questions
   const bobListDraft = await call(bob, "GET", `/learn/classes/${classId}/homeworks`);
@@ -141,7 +157,25 @@ try {
   const pubEmpty = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${hwId}/publish`);
   check("publishing 0-question draft refused -> 400 NO_QUESTIONS", pubEmpty.status === 400 && pubEmpty.json?.error?.code === "NO_QUESTIONS");
 
-  // Edit draft to add all 4 question types (including BOTH single-choice and multi-select MCQ!)
+  // Validate per-question maxFiles schema rules & default=1
+  const badNonFileMax = await call(owner, "PATCH", `/learn/classes/${classId}/homeworks/${hwId}`, {
+    questions: [{ kind: "short", prompt: "Bad maxFiles", points: 1, maxFiles: 2 }],
+  });
+  check("maxFiles > 1 on non-file question rejected -> 400", badNonFileMax.status === 400);
+  const badOver5Max = await call(owner, "PATCH", `/learn/classes/${classId}/homeworks/${hwId}`, {
+    questions: [{ kind: "file", prompt: "Too many maxFiles", points: 1, maxFiles: 6 }],
+  });
+  check("maxFiles > 5 on file question rejected -> 400", badOver5Max.status === 400);
+  const defaultSingleFile = await call(owner, "PATCH", `/learn/classes/${classId}/homeworks/${hwId}`, {
+    questions: [{ kind: "file", prompt: "Default single file", points: 1 }],
+  });
+  check(
+    "omitting maxFiles on file question defaults to maxFiles === 1",
+    defaultSingleFile.status === 200 && defaultSingleFile.json.data.homework.questions[0]?.maxFiles === 1,
+    defaultSingleFile.json,
+  );
+
+  // Edit draft to add all 4 question types (including BOTH single-choice and multi-select MCQ, plus maxFiles=5 file!)
   const editedDraft = await call(owner, "PATCH", `/learn/classes/${classId}/homeworks/${hwId}`, {
     questions: [
       {
@@ -174,13 +208,15 @@ try {
         kind: "file",
         prompt: "Upload your soil diagram PDF.",
         points: 5,
+        maxFiles: 5,
       },
     ],
   });
   check(
-    "owner edits draft to add all 4 question kinds (single & multi MCQ, short, long, file) -> maxScore 30",
+    "owner edits draft to add all 4 question kinds (single & multi MCQ, short, long, file maxFiles=5) -> maxScore 30",
     editedDraft.status === 200 &&
       editedDraft.json.data.homework.questions.length === 5 &&
+      editedDraft.json.data.homework.questions[4]?.maxFiles === 5 &&
       editedDraft.json.data.homework.maxScore === 30,
     editedDraft.json,
   );
@@ -266,20 +302,85 @@ try {
     (await call(bob, "PUT", `/learn/classes/${classId}/homeworks/${hwId}/answers/${qLong}`, { answerText: "Prevents pest cycles and restores nitrogen." })).status === 200,
   );
 
-  // Upload PDF file answer to Cloudinary private raw storage & stream back!
+  // Upload multiple files (up to 5: PDF + code/markdown files) to Cloudinary private raw storage,
+  // enforce 5-file cap, stream each by fileId, delete 1 (verifying trash trigger), & verify post-submit lock!
   const pdfBytes = readFileSync(`${FIXTURES}/soil-and-light.pdf`);
-  const fileForm = new FormData();
-  fileForm.append("file", new Blob([pdfBytes], { type: "application/pdf" }), "my-diagram.pdf");
-  const uploadAns = await call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/answers/${qFile}/file`, fileForm);
-  check("upload PDF file answer -> 200", uploadAns.status === 200 && uploadAns.json.data.answer.hasFile === true, uploadAns.json);
+  const tsBytes = Buffer.from("export const calcPh = (h: number): number => -Math.log10(h);\n", "utf8");
+  const pyBytes = Buffer.from("def nitrogen_fix(n2: float) -> float:\n    return n2 * 2.0\n", "utf8");
+  const mdBytes = Buffer.from("# Lab Notes\n- Measured soil pH at 6.5\n", "utf8");
+  const jsonBytes = Buffer.from('{"sample":"plot-a","ph":6.5}\n', "utf8");
 
-  // Stream file back as owner and bob, refuse eve (non-member) and carol (another participant!)
-  const filePath = `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/answers/${qFile}/file`;
-  const ownerFetchFile = await fetch(API + filePath, { headers: { cookie: owner.cookie } });
-  const ownerFileBuf = Buffer.from(await ownerFetchFile.arrayBuffer());
-  check("owner streams Bob's answer PDF byte-for-byte", ownerFetchFile.status === 200 && ownerFileBuf.equals(pdfBytes));
-  const carolFetchFile = await fetch(API + filePath, { headers: { cookie: carol.cookie } });
+  const uploadOne = async (bytes: Buffer, mime: string, name: string) => {
+    const fd = new FormData();
+    fd.append("file", new Blob([bytes], { type: mime }), name);
+    return call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/answers/${qFile}/file`, fd);
+  };
+
+  const up1 = await uploadOne(pdfBytes, "application/pdf", "my-diagram.pdf");
+  check(
+    "upload 1st file (PDF) -> 200 with files.length === 1",
+    up1.status === 200 && up1.json.data.answer.files?.length === 1 && up1.json.data.answer.files[0].fileName === "my-diagram.pdf",
+    up1.json,
+  );
+  const up2 = await uploadOne(tsBytes, "text/plain", "solution.ts");
+  const up3 = await uploadOne(pyBytes, "text/plain", "helper.py");
+  const up4 = await uploadOne(mdBytes, "text/markdown", "notes.md");
+  const up5 = await uploadOne(jsonBytes, "application/json", "config.json");
+  check(
+    "upload up to 5 files (PDF + .ts + .py + .md + .json) -> 200 with files.length === 5",
+    up2.status === 200 && up3.status === 200 && up4.status === 200 && up5.status === 200 && up5.json.data.answer.files?.length === 5,
+    up5.json,
+  );
+  const up6 = await uploadOne(Buffer.from("console.log('too many');\n", "utf8"), "text/plain", "sixth.js");
+  check(
+    "uploading 6th file on same question -> 409 ANSWER_FILE_LIMIT",
+    up6.status === 409 && up6.json?.error?.code === "ANSWER_FILE_LIMIT",
+    up6.json,
+  );
+
+  const file1Id = up5.json.data.answer.files[0].id as string;
+  const file2Id = up5.json.data.answer.files[1].id as string;
+  const file5Id = up5.json.data.answer.files[4].id as string;
+
+  // Stream PDF and .ts code file back by fileId as owner; refuse carol (another participant!)
+  const pdfFilePath = `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/answers/${qFile}/files/${file1Id}`;
+  const tsFilePath = `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/answers/${qFile}/files/${file2Id}`;
+  const ownerFetchPdf = await fetch(API + pdfFilePath, { headers: { cookie: owner.cookie } });
+  const ownerPdfBuf = Buffer.from(await ownerFetchPdf.arrayBuffer());
+  check("owner streams Bob's 1st file (PDF) by fileId byte-for-byte", ownerFetchPdf.status === 200 && ownerPdfBuf.equals(pdfBytes));
+
+  const ownerFetchTs = await fetch(API + tsFilePath, { headers: { cookie: owner.cookie } });
+  const ownerTsBuf = Buffer.from(await ownerFetchTs.arrayBuffer());
+  check(
+    "owner streams Bob's 2nd file (.ts) with attachment + nosniff",
+    ownerFetchTs.status === 200 &&
+      ownerTsBuf.equals(tsBytes) &&
+      (ownerFetchTs.headers.get("content-disposition") ?? "").includes("attachment") &&
+      ownerFetchTs.headers.get("x-content-type-options") === "nosniff",
+  );
+
+  const carolFetchFile = await fetch(API + pdfFilePath, { headers: { cookie: carol.cookie } });
   check("another participant cannot fetch Bob's answer file -> 404", carolFetchFile.status === 404);
+
+  // Delete 5th file (config.json) -> 4 files left, Cloudinary trash trigger enqueues its public_id
+  const pubIdBeforeDel = await pool.query<{ file_public_id: string }>(
+    `SELECT file_public_id FROM learn_homework_answer_files WHERE id = $1`,
+    [file5Id],
+  );
+  const deletedPublicId = pubIdBeforeDel.rows[0]?.file_public_id ?? "";
+  const delFileRes = await call(bob, "DELETE", `/learn/classes/${classId}/homeworks/${hwId}/answers/${qFile}/files/${file5Id}`);
+  const trashRes = await pool.query<{ cnt: string }>(
+    `SELECT count(*)::text AS cnt FROM learn_file_trash WHERE public_id = $1`,
+    [deletedPublicId],
+  );
+  check(
+    "delete 1 attached file -> 200 (4 files left) & Cloudinary trash queued",
+    delFileRes.status === 200 &&
+      delFileRes.json.data.answer.files?.length === 4 &&
+      deletedPublicId !== "" &&
+      Number(trashRes.rows[0]?.cnt ?? "0") >= 1,
+    { del: delFileRes.json, trashCnt: trashRes.rows[0]?.cnt },
+  );
 
   // Submit homework
   const submitBob = await call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/submit`);
@@ -291,24 +392,26 @@ try {
       submitBob.json.data.submission.autoSubmitted === false,
   );
   check(
-    "Bob cannot edit answers after submit -> 409",
-    (await call(bob, "PUT", `/learn/classes/${classId}/homeworks/${hwId}/answers/${qShort}`, { answerText: "changed" })).status === 409,
+    "Bob cannot edit answers or delete files after submit -> 409",
+    (await call(bob, "PUT", `/learn/classes/${classId}/homeworks/${hwId}/answers/${qShort}`, { answerText: "changed" })).status === 409 &&
+      (await call(bob, "DELETE", `/learn/classes/${classId}/homeworks/${hwId}/answers/${qFile}/files/${file1Id}`)).status === 409,
   );
 
-  // Owner sees pre-calculated MCQ scores (5 + 6) immediately on submitted work
+  // Owner sees pre-calculated MCQ scores (5 + 6) AND all 4 uploaded files on submitted work
   const ownerViewSub = await call(owner, "GET", `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}`);
   const singleAns = ownerViewSub.json?.data?.submission?.answers?.find((a: any) => a.questionId === qSingle);
   const multiAns = ownerViewSub.json?.data?.submission?.answers?.find((a: any) => a.questionId === qMulti);
+  const fileAns = ownerViewSub.json?.data?.submission?.answers?.find((a: any) => a.questionId === qFile);
   check(
-    "owner sees auto-scored single & multi MCQ points (5 and 6)",
-    ownerViewSub.status === 200 && singleAns?.pointsAwarded === 5 && multiAns?.pointsAwarded === 6,
-    { singleAns, multiAns },
+    "owner sees auto-scored single & multi MCQ points (5 and 6) plus 4 attached files",
+    ownerViewSub.status === 200 && singleAns?.pointsAwarded === 5 && multiAns?.pointsAwarded === 6 && fileAns?.files?.length === 4,
+    { singleAns, multiAns, fileAns },
   );
 
   // -------------------------------------------------------------------------
-  // 3. Manual grading, grade reveal & one-per-submission appeal + resolve
+  // 3. Manual grading (private staged `graded`), explicit release, 6/5-tab workspace & multi-round appeals
   // -------------------------------------------------------------------------
-  console.log("\n3. Manual grading & grade appeals");
+  console.log("\n3. Manual grading (private), release, workspace tabs & multi-round appeals");
   const overMax = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/grade`, {
     grades: [{ questionId: qShort, pointsAwarded: 99, feedback: "" }],
     overallFeedback: "",
@@ -326,29 +429,73 @@ try {
     overallFeedback: "Great work overall!",
   });
   check(
-    "owner grades submission -> corrected, totalScore 27/30",
+    "owner grades submission -> private status=graded, totalScore 27/30",
     gradedRes.status === 200 &&
-      gradedRes.json.data.submission.status === "corrected" &&
+      gradedRes.json.data.submission.status === "graded" &&
       gradedRes.json.data.submission.totalScore === 27 &&
       gradedRes.json.data.submission.maxScore === 30,
     gradedRes.json,
   );
-  const bobNotifsGraded = await call(bob, "GET", "/notifications");
-  check("Bob received LEARN_HOMEWORK_GRADED notice", bobNotifsGraded.json.data.some((n: any) => n.type === "LEARN_HOMEWORK_GRADED"));
 
-  const bobAfterGrade = await call(bob, "GET", `/learn/classes/${classId}/homeworks/${hwId}`);
+  // Strict privacy BEFORE release: Bob sees submitted, null score, hidden answers, zero LEARN_HOMEWORK_GRADED notice
+  const bobNotifsBeforeRelease = await call(bob, "GET", "/notifications");
   check(
-    "after grading, Bob sees correctOptionIndices & totalScore 27",
-    bobAfterGrade.status === 200 &&
-      bobAfterGrade.json.data.homework.questions[0].correctOptionIndices?.[0] === 0 &&
-      bobAfterGrade.json.data.homework.mySubmissionDetail.totalScore === 27,
+    "Bob gets NO LEARN_HOMEWORK_GRADED notice before release",
+    !bobNotifsBeforeRelease.json.data.some((n: any) => n.type === "LEARN_HOMEWORK_GRADED"),
+  );
+  const bobBeforeRelease = await call(bob, "GET", `/learn/classes/${classId}/homeworks/${hwId}`);
+  check(
+    "before release, Bob sees masked status=submitted, null totalScore, hidden correctOptionIndices",
+    bobBeforeRelease.status === 200 &&
+      bobBeforeRelease.json.data.homework.mySubmissionDetail.status === "submitted" &&
+      bobBeforeRelease.json.data.homework.mySubmissionDetail.totalScore === null &&
+      bobBeforeRelease.json.data.homework.questions[0].correctOptionIndices === null,
+    bobBeforeRelease.json?.data?.homework?.mySubmissionDetail,
   );
 
-  // Appeal once -> owner resolves with score bump -> cannot appeal again
+  // Workspace tabs check BEFORE release
+  const ownerWsPre = await call(owner, "GET", `/learn/classes/${classId}/homeworks/workspace`);
+  const bobWsPre = await call(bob, "GET", `/learn/classes/${classId}/homeworks/workspace`);
+  check(
+    "Teacher workspace puts Bob in graded; Student workspace masks Bob in submitted",
+    ownerWsPre.status === 200 &&
+      ownerWsPre.json.data.workspace.role === "owner" &&
+      ownerWsPre.json.data.workspace.graded.some((s: any) => s.id === bobSubId) &&
+      bobWsPre.status === 200 &&
+      bobWsPre.json.data.workspace.role === "participant" &&
+      bobWsPre.json.data.workspace.submitted.some((s: any) => s.id === bobSubId) &&
+      bobWsPre.json.data.workspace.graded.length === 0,
+  );
+
+  // Teacher releases Bob's grade (with appeals enabled)
+  const releaseRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/release`, {
+    canAppeal: true,
+  });
+  check(
+    "owner releases grade -> status=released, canAppeal=true",
+    releaseRes.status === 200 &&
+      releaseRes.json.data.submission.status === "released" &&
+      releaseRes.json.data.submission.canAppeal === true,
+    releaseRes.json,
+  );
+  const bobNotifsGraded = await call(bob, "GET", "/notifications");
+  check("Bob received LEARN_HOMEWORK_GRADED notice on release", bobNotifsGraded.json.data.some((n: any) => n.type === "LEARN_HOMEWORK_GRADED"));
+
+  const bobAfterRelease = await call(bob, "GET", `/learn/classes/${classId}/homeworks/${hwId}`);
+  check(
+    "after release, Bob sees correctOptionIndices & totalScore 27",
+    bobAfterRelease.status === 200 &&
+      bobAfterRelease.json.data.homework.questions[0].correctOptionIndices?.[0] === 0 &&
+      bobAfterRelease.json.data.homework.mySubmissionDetail.totalScore === 27,
+  );
+
+  // Appeal Round 1 -> approve -> returns to Ungraded (teacher) & Submitted (student, removed from Graded & Appeals!)
   const appealRes = await call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/appeal`, {
     message: "Please review Q4 — I mentioned nitrogen restoration which covers legumes.",
   });
-  check("Bob appeals corrected grade -> status appealed", appealRes.status === 200 && appealRes.json.data.submission.status === "appealed");
+  check("Bob appeals released grade -> status appealed", appealRes.status === 200 && appealRes.json.data.submission.status === "appealed");
+  const bobWsPending = await call(bob, "GET", `/learn/classes/${classId}/homeworks/workspace`);
+  check("pending appeal appears in Student Appeals tab", bobWsPending.json.data.workspace.appeals.length === 1);
   check(
     "second appeal while open -> 409 ALREADY_APPEALED",
     (await call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/appeal`, { message: "Another appeal" })).json?.error?.code === "ALREADY_APPEALED",
@@ -356,23 +503,107 @@ try {
   const ownerNotifsAppeal = await call(owner, "GET", "/notifications");
   check("owner received LEARN_HOMEWORK_APPEALED notice", ownerNotifsAppeal.json.data.some((n: any) => n.type === "LEARN_HOMEWORK_APPEALED"));
 
-  const resolveRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/resolve-appeal`, {
-    resolutionNote: "Fair point, added +1 on Q4.",
-    grades: [{ questionId: qLong, pointsAwarded: 9, feedback: "Good point on nitrogen." }],
+  const approveAppealRes = await call(
+    owner,
+    "POST",
+    `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/appeal-decision`,
+    {
+      decision: "approved",
+      teacherComment: "Fair point, sending back to re-grade Q4.",
+    },
+  );
+  check(
+    "owner approves appeal -> moves to submitted with appealRegradePending=true",
+    approveAppealRes.status === 200 &&
+      approveAppealRes.json.data.submission.status === "submitted" &&
+      approveAppealRes.json.data.submission.appealRegradePending === true,
+    approveAppealRes.json,
+  );
+
+  const bobWsApproved = await call(bob, "GET", `/learn/classes/${classId}/homeworks/workspace`);
+  const ownerWsApproved = await call(owner, "GET", `/learn/classes/${classId}/homeworks/workspace`);
+  check(
+    "approved appeal appears in Teacher Ungraded & Student Submitted with appealRegradePending (empty Appeals & Graded)",
+    ownerWsApproved.json.data.workspace.ungraded.some((s: any) => s.id === bobSubId && s.appealRegradePending === true) &&
+      bobWsApproved.json.data.workspace.submitted.some((s: any) => s.id === bobSubId && s.appealRegradePending === true) &&
+      bobWsApproved.json.data.workspace.appeals.length === 0 &&
+      bobWsApproved.json.data.workspace.graded.length === 0,
+  );
+
+  // Re-grade (+1 on Q4 -> 28/30) and re-release with canAppeal=true so Round 2 re-appeal can be tested
+  await call(owner, "POST", `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/grade`, {
+    grades: [
+      { questionId: qSingle, pointsAwarded: 5, feedback: "Spot on." },
+      { questionId: qMulti, pointsAwarded: 6, feedback: "Both right." },
+      { questionId: qShort, pointsAwarded: 4, feedback: "Correct." },
+      { questionId: qLong, pointsAwarded: 9, feedback: "Good point on nitrogen." },
+      { questionId: qFile, pointsAwarded: 4, feedback: "Clear diagram." },
+    ],
+    overallFeedback: "Updated after appeal.",
+  });
+  const reReleaseRes = await call(owner, "POST", `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/release`, {
+    canAppeal: true,
   });
   check(
-    "owner resolves appeal -> status resolved, totalScore updated to 28",
-    resolveRes.status === 200 &&
-      resolveRes.json.data.submission.status === "resolved" &&
-      resolveRes.json.data.submission.totalScore === 28 &&
-      resolveRes.json.data.submission.resolutionNote === "Fair point, added +1 on Q4.",
-    resolveRes.json,
+    "re-release after appeal -> status=released, totalScore=28, appeal history records 27 -> 28",
+    reReleaseRes.status === 200 &&
+      reReleaseRes.json.data.submission.status === "released" &&
+      reReleaseRes.json.data.submission.totalScore === 28 &&
+      reReleaseRes.json.data.submission.appeals[0]?.previousScore === 27 &&
+      reReleaseRes.json.data.submission.appeals[0]?.newScore === 28,
+    reReleaseRes.json,
+  );
+
+  // Appeal Round 2 -> reject & permanently close appeals
+  const reAppealRes = await call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/appeal`, {
+    message: "Can I get 10/10 on Q4 too?",
+  });
+  check("Bob submits Round 2 re-appeal -> 200 appealed", reAppealRes.status === 200 && reAppealRes.json.data.submission.status === "appealed");
+
+  const rejectAppealRes = await call(
+    owner,
+    "POST",
+    `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/appeal-decision`,
+    {
+      decision: "rejected",
+      teacherComment: "9/10 is final; legumes still needed explicit mention.",
+      allowReappeal: false,
+    },
+  );
+  check(
+    "owner rejects Round 2 with allowReappeal=false -> released, canAppeal=false",
+    rejectAppealRes.status === 200 &&
+      rejectAppealRes.json.data.submission.status === "released" &&
+      rejectAppealRes.json.data.submission.canAppeal === false &&
+      rejectAppealRes.json.data.submission.appeals.length === 2,
+    rejectAppealRes.json,
   );
   const bobNotifsResolved = await call(bob, "GET", "/notifications");
   check("Bob received LEARN_HOMEWORK_APPEAL_RESOLVED notice", bobNotifsResolved.json.data.some((n: any) => n.type === "LEARN_HOMEWORK_APPEAL_RESOLVED"));
   check(
-    "cannot appeal again after resolution -> 409 ALREADY_APPEALED",
-    (await call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/appeal`, { message: "Try again" })).json?.error?.code === "ALREADY_APPEALED",
+    "cannot appeal again once closed -> 409 APPEALS_CLOSED",
+    (await call(bob, "POST", `/learn/classes/${classId}/homeworks/${hwId}/appeal`, { message: "Try again" })).json?.error?.code === "APPEALS_CLOSED",
+  );
+
+  // Live appeal-access toggle on Released tab
+  const reopenAccess = await call(
+    owner,
+    "PATCH",
+    `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/appeal-access`,
+    { canAppeal: true },
+  );
+  const closeAccess = await call(
+    owner,
+    "PATCH",
+    `/learn/classes/${classId}/homeworks/${hwId}/submissions/${bobSubId}/appeal-access`,
+    { canAppeal: false },
+  );
+  check(
+    "owner can live-toggle appeal access on released submission",
+    reopenAccess.status === 200 &&
+      reopenAccess.json.data.submission.canAppeal === true &&
+      closeAccess.status === 200 &&
+      closeAccess.json.data.submission.canAppeal === false,
   );
 
   // -------------------------------------------------------------------------

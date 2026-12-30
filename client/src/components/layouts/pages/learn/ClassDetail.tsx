@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 
-import { getErrorMessage } from "@/lib/api/client";
+import { getErrorMessage, isApiError } from "@/lib/api/client";
 import { useDebounce } from "@/hooks/useDebounce";
 import { useUnread } from "@/lib/features/chat/chatQueries";
 import { isMuted } from "@/lib/features/chat/chatUnread";
@@ -31,6 +31,7 @@ import {
   useCancelClassInvite,
   useClassDetail,
   useClassDocuments,
+  useClassHistory,
   useDeclineClassRequest,
   useDeleteClass,
   useDeleteClassDocument,
@@ -48,6 +49,7 @@ import {
   LEARN_KIND_LABELS,
   type LearnBookCoverColor,
   type LearnBookCoverStyle,
+  type LearnClassHistoryItem,
   type LearnClassMember,
   type LearnSearchHit,
 } from "@/lib/features/learn/learnTypes";
@@ -99,6 +101,50 @@ import {
 } from "./bookshelf";
 
 type ClassTab = "materials" | "homework" | "members";
+type MembersSubTab = "members" | "pending" | "banned" | "history";
+
+const describeHistoryItem = (item: LearnClassHistoryItem): string => {
+  const actor = item.actor ? `@${item.actor.username}` : "A member";
+  const target = item.target ? `@${item.target.username}` : "a member";
+  switch (item.action) {
+    case "class_created":
+      return `${actor} created this class`;
+    case "class_updated":
+      return `${actor} updated class details`;
+    case "join_link_enabled":
+      return `${actor} turned on the join link`;
+    case "join_link_disabled":
+      return `${actor} turned off the join link`;
+    case "join_link_replaced":
+      return `${actor} replaced the join link`;
+    case "join_link_approval_changed":
+      return `${actor} updated join link approval`;
+    case "member_joined_link":
+      return `${target} joined via the join link`;
+    case "member_joined_invite":
+      return `${target} accepted an invite and joined`;
+    case "member_left":
+      return `${target} left the class`;
+    case "invite_sent":
+      return `${actor} invited ${target}`;
+    case "invite_cancelled":
+      return `${actor} cancelled the invite for ${target}`;
+    case "invite_declined":
+      return `${target} declined the class invite`;
+    case "join_request_submitted":
+      return `${target} requested to join via link`;
+    case "join_request_approved":
+      return `${actor} approved ${target}'s join request`;
+    case "join_request_declined":
+      return `${actor} declined ${target}'s join request`;
+    case "member_kicked":
+      return `${actor} kicked ${target}`;
+    case "member_banned":
+      return `${actor} banned ${target}`;
+    case "member_unbanned":
+      return `${actor} unbanned ${target}`;
+  }
+};
 
 function ClassDocumentCard({
   document,
@@ -178,10 +224,28 @@ export default function ClassDetail({ classId }: { classId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const tabParam = searchParams.get("tab");
-  const initialTab: ClassTab =
+  const tab: ClassTab =
     tabParam === "members" ? "members" : tabParam === "homework" ? "homework" : "materials";
+  const membersTabParam = searchParams.get("membersTab");
+  const membersSubTab: MembersSubTab =
+    membersTabParam === "pending" || membersTabParam === "banned" || membersTabParam === "history"
+      ? membersTabParam
+      : "members";
 
-  const [tab, setTab] = useState<ClassTab>(initialTab);
+  const setTab = (next: ClassTab) => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("tab", next);
+    if (next !== "members") params.delete("membersTab");
+    if (next !== "homework") params.delete("hwTab");
+    router.replace(`/learn/classes/${classId}?${params.toString()}`, { scroll: false });
+  };
+
+  const setMembersSubTab = (next: MembersSubTab) => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("tab", "members");
+    params.set("membersTab", next);
+    router.replace(`/learn/classes/${classId}?${params.toString()}`, { scroll: false });
+  };
   const [searchTerm, setSearchTerm] = useState("");
   const q = useDebounce(searchTerm, 350).trim();
   const [inviteUsername, setInviteUsername] = useState("");
@@ -228,10 +292,23 @@ export default function ClassDetail({ classId }: { classId: string }) {
     );
   };
 
-  const { data: classData, isLoading: classLoading, isError, error } = useClassDetail(classId);
+  const { data: classData, isLoading: classLoading, isError, error, refetch: refetchClass } = useClassDetail(classId);
   const learnClass = classData?.data.class;
   const { data: docsData, isLoading: docsLoading, isFetching: docsFetching } = useClassDocuments(classId, q);
   const documents = docsData?.data.documents ?? [];
+  const historyEnabled = Boolean(
+    learnClass && learnClass.role === "owner" && tab === "members" && membersSubTab === "history",
+  );
+  const {
+    data: historyData,
+    isLoading: historyLoading,
+    isError: historyError,
+    hasNextPage: historyHasMore,
+    isFetchingNextPage: historyFetchingMore,
+    fetchNextPage: fetchMoreHistory,
+    refetch: refetchHistory,
+  } = useClassHistory(classId, historyEnabled);
+  const historyItems = historyData?.pages.flatMap((p) => p.data.items) ?? [];
 
   const { data: unread } = useUnread(Boolean(learnClass));
   const unreadRow = learnClass ? unread?.data?.find((r) => r.roomId === learnClass.chatRoomId) : undefined;
@@ -283,12 +360,17 @@ export default function ClassDetail({ classId }: { classId: string }) {
     );
   }
   if (isError || !learnClass) {
+    const isUnavailable = !error || (isApiError(error) && error.status === 404);
     return (
       <div className="flex flex-1 items-center justify-center p-8">
         <div className="flex w-full max-w-md flex-col items-start gap-3 border bg-card p-6 text-left">
-          <h1 className="text-xl font-bold">We couldn&apos;t open this class</h1>
+          <h1 className="text-xl font-bold">
+            {isUnavailable ? "This class is no longer available" : "We couldn\u2019t open this class"}
+          </h1>
           <p className="text-sm text-muted-foreground">
-            {getErrorMessage(error, "It may have been deleted, or you may no longer be a member.")}
+            {isUnavailable
+              ? "It may have been deleted by its owner, or you may no longer be a member."
+              : getErrorMessage(error, "Please try again in a moment.")}
           </p>
           <Button asChild variant="outline" className="font-bold">
             <Link href="/learn/classes">Back to classes</Link>
@@ -515,7 +597,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
           <Card className="space-y-3 border border-primary/40 bg-primary/5 p-4" data-testid="class-created-join-link">
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-0.5">
-                <p className="text-sm font-bold">Class created — share your join link</p>
+                <p className="text-sm font-bold">Class created. Share your join link:</p>
                 <p className="text-xs text-muted-foreground">
                   {learnClass.joinLinkRequiresApproval
                     ? "Anyone with this link can request to join. You'll approve requests under Members."
@@ -747,283 +829,443 @@ export default function ClassDetail({ classId }: { classId: string }) {
 
         {/* MEMBERS TAB */}
         {tab === "members" && (
-          <section className="space-y-6" aria-label="Class members">
+          <section className="space-y-5" aria-label="Class members">
             {isOwner && (
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                {/* Invite by username */}
-                <Card className="space-y-3 border bg-card p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <h2 className="text-sm font-bold">Invite a member</h2>
-                      <p className="text-xs text-muted-foreground">
-                        Send an in-app invite by username. They&apos;ll get a bell notification.
-                      </p>
-                    </div>
-                    <FieldCounter
-                      count={inviteUsername.length}
-                      max={LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH}
-                      className="shrink-0"
-                    />
-                  </div>
-                  <form onSubmit={(e) => void handleInviteSubmit(e)} className="flex gap-2">
-                    <Input
-                      value={inviteUsername}
-                      onChange={(e) => setInviteUsername(e.target.value)}
-                      placeholder="username"
-                      maxLength={LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH}
-                      aria-label="Username to invite"
-                      disabled={inviteMember.isPending}
-                    />
-                    <Button type="submit" disabled={inviteMember.isPending || !inviteUsername.trim()} className="shrink-0 font-bold">
-                      {inviteMember.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-                      Invite
-                    </Button>
-                  </form>
-                  <LearnInlineError message={inviteError} onDismiss={() => setInviteError(null)} />
-                </Card>
-
-                {/* Quick join link status */}
-                <Card className="flex flex-col justify-between gap-3 border bg-card p-4">
-                  <div className="space-y-0.5">
-                    <h2 className="text-sm font-bold">Join link</h2>
-                    <p className="text-xs text-muted-foreground">
-                      {learnClass.joinToken === null
-                        ? "Link is currently turned off."
-                        : learnClass.joinLinkRequiresApproval
-                          ? "Link is on · You approve each request."
-                          : "Link is on · Anyone with the link joins immediately."}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {learnClass.joinToken && (
-                      <Button size="sm" variant="outline" onClick={() => void handleQuickCopyLink()} className="font-bold">
-                        {copiedQuickLink ? "Copied" : "Copy link"}
-                      </Button>
-                    )}
-                    <Button size="sm" variant="secondary" onClick={() => setJoinLinkOpen(true)} className="font-bold">
-                      Manage link
-                    </Button>
-                  </div>
-                </Card>
-              </div>
-            )}
-
-            {/* Pending join requests (owner only) */}
-            {isOwner && learnClass.pendingRequests.length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-sm font-bold text-muted-foreground">
-                  Join requests ({learnClass.pendingRequests.length})
-                </h3>
-                <div className="space-y-2">
-                  {learnClass.pendingRequests.map((reqItem) => (
-                    <Card key={reqItem.id} className="flex flex-wrap items-center justify-between gap-3 border border-primary/30 bg-primary/5 p-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <Avatar className="h-9 w-9 border">
-                          <AvatarImage src={reqItem.user.profileImage || undefined} />
-                          <AvatarFallback className="bg-muted text-xs font-bold">
-                            {reqItem.user.username.slice(0, 2).toUpperCase()}
-                          </AvatarFallback>
-                        </Avatar>
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold">{reqItem.user.displayName}</p>
-                          <p className="truncate text-xs text-muted-foreground">@{reqItem.user.username}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={declineRequest.isPending || approveRequest.isPending}
-                          onClick={async () => {
-                            setPageError(null);
-                            try {
-                              await declineRequest.mutateAsync({ classId, requestId: reqItem.id });
-                              toast.success("Request declined.");
-                            } catch (err) {
-                              setPageError(getErrorMessage(err, "We couldn't decline that request."));
-                            }
-                          }}
-                          className="font-bold"
+              <div
+                className="flex max-w-full items-center gap-1 overflow-x-auto border-b pb-1"
+                role="tablist"
+                aria-label="Member management sections"
+              >
+                {(
+                  [
+                    { id: "members", label: "Members", count: learnClass.members.length, urgent: false },
+                    {
+                      id: "pending",
+                      label: "Pending",
+                      count: learnClass.pendingRequests.length + learnClass.pendingInvites.length,
+                      urgent: learnClass.pendingRequests.length > 0,
+                    },
+                    { id: "banned", label: "Banned", count: learnClass.bannedMembers.length, urgent: false },
+                    { id: "history", label: "History", count: null, urgent: false },
+                  ] as const
+                ).map((sub) => {
+                  const active = membersSubTab === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        setMembersSubTab(sub.id);
+                        void refetchClass();
+                        if (sub.id === "history") void refetchHistory();
+                      }}
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold whitespace-nowrap transition-colors",
+                        active
+                          ? "border-primary text-foreground"
+                          : "border-transparent text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <span>{sub.label}</span>
+                      {sub.count !== null && (
+                        <span
+                          className={cn(
+                            "px-1.5 py-px text-[10px] font-bold tabular-nums",
+                            sub.urgent
+                              ? "bg-primary text-primary-foreground"
+                              : active
+                                ? "bg-primary/15 text-primary"
+                                : "bg-muted text-muted-foreground",
+                          )}
                         >
-                          Decline
-                        </Button>
-                        <Button
-                          size="sm"
-                          disabled={approveRequest.isPending || declineRequest.isPending}
-                          onClick={async () => {
-                            setPageError(null);
-                            try {
-                              await approveRequest.mutateAsync({ classId, requestId: reqItem.id });
-                              toast.success(`${reqItem.user.displayName} joined the class.`);
-                            } catch (err) {
-                              setPageError(getErrorMessage(err, "We couldn't approve that request."));
-                            }
-                          }}
-                          className="font-bold"
-                        >
-                          Approve
-                        </Button>
-                      </div>
-                    </Card>
-                  ))}
-                </div>
+                          {sub.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
 
-            {/* Pending outgoing invites (owner only) */}
-            {isOwner && learnClass.pendingInvites.length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-sm font-bold text-muted-foreground">
-                  Pending invites ({learnClass.pendingInvites.length})
-                </h3>
-                <div className="space-y-2">
-                  {learnClass.pendingInvites.map((inv) => (
-                    <Card key={inv.id} className="flex items-center justify-between gap-3 border bg-card p-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <Avatar className="h-9 w-9 border">
-                          <AvatarImage src={inv.user.profileImage || undefined} />
-                          <AvatarFallback className="bg-muted text-xs font-bold">
-                            {inv.user.username.slice(0, 2).toUpperCase()}
-                          </AvatarFallback>
-                        </Avatar>
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold">{inv.user.displayName}</p>
-                          <p className="truncate text-xs text-muted-foreground">@{inv.user.username}</p>
+            {/* Sub-tab 1: Members (everyone sees roster; owner also sees Invite & Join link cards) */}
+            {(!isOwner || membersSubTab === "members") && (
+              <div className="space-y-6">
+                {isOwner && (
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    {/* Invite by username */}
+                    <Card className="space-y-3 border bg-card p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <h2 className="text-sm font-bold">Invite a member</h2>
+                          <p className="text-xs text-muted-foreground">
+                            Send an in-app invite by username. They&apos;ll get a bell notification.
+                          </p>
                         </div>
+                        <FieldCounter
+                          count={inviteUsername.length}
+                          max={LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH}
+                          className="shrink-0"
+                        />
                       </div>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={cancelInvite.isPending}
-                        onClick={async () => {
-                          setPageError(null);
-                          try {
-                            await cancelInvite.mutateAsync({ classId, inviteId: inv.id });
-                            toast.success("Invite cancelled.");
-                          } catch (err) {
-                            setPageError(getErrorMessage(err, "We couldn't cancel that invite."));
-                          }
-                        }}
-                        className="text-xs font-bold text-muted-foreground hover:text-destructive"
-                      >
-                        Cancel
-                      </Button>
+                      <form onSubmit={(e) => void handleInviteSubmit(e)} className="flex gap-2">
+                        <Input
+                          value={inviteUsername}
+                          onChange={(e) => setInviteUsername(e.target.value)}
+                          placeholder="username"
+                          maxLength={LEARN_CLASS_INVITE_USERNAME_MAX_LENGTH}
+                          aria-label="Username to invite"
+                          disabled={inviteMember.isPending}
+                        />
+                        <Button type="submit" disabled={inviteMember.isPending || !inviteUsername.trim()} className="shrink-0 font-bold">
+                          {inviteMember.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                          Invite
+                        </Button>
+                      </form>
+                      <LearnInlineError message={inviteError} onDismiss={() => setInviteError(null)} />
                     </Card>
-                  ))}
-                </div>
-              </div>
-            )}
 
-            {/* Members roster */}
-            <div className="space-y-2">
-              <h3 className="text-sm font-bold text-muted-foreground">
-                Members ({learnClass.members.length})
-              </h3>
-              <div className="divide-y border bg-card">
-                {learnClass.members.map((member) => (
-                  <div key={member.userId} className="flex items-center justify-between gap-3 p-3.5">
-                    <Link href={`/profile/${member.user.username}`} className="flex min-w-0 flex-1 items-center gap-3">
-                      <Avatar className="h-9 w-9 border">
-                        <AvatarImage src={member.user.profileImage || undefined} />
-                        <AvatarFallback className="bg-muted text-xs font-bold">
-                          {member.user.username.slice(0, 2).toUpperCase()}
-                        </AvatarFallback>
-                      </Avatar>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold hover:underline">{member.user.displayName}</p>
-                        <p className="truncate text-xs text-muted-foreground">
-                          @{member.user.username} · Joined{" "}
-                          {formatDistanceToNowStrict(new Date(member.joinedAt), { addSuffix: true })}
+                    {/* Quick join link status */}
+                    <Card className="flex flex-col justify-between gap-3 border bg-card p-4">
+                      <div className="space-y-0.5">
+                        <h2 className="text-sm font-bold">Join link</h2>
+                        <p className="text-xs text-muted-foreground">
+                          {learnClass.joinToken === null
+                            ? "Link is currently turned off."
+                            : learnClass.joinLinkRequiresApproval
+                              ? "Link is on · You approve each request."
+                              : "Link is on · Anyone with the link joins immediately."}
                         </p>
                       </div>
-                    </Link>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span
-                        className={
-                          member.role === "owner"
-                            ? "bg-primary/15 px-2 py-0.5 text-xs font-bold text-primary"
-                            : "bg-muted px-2 py-0.5 text-xs font-bold text-muted-foreground"
-                        }
-                      >
-                        {member.role === "owner" ? "Owner" : "Member"}
-                      </span>
-                      {isOwner && member.role !== "owner" && (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setRemoveMemberTarget(member)}
-                            className="h-8 px-2.5 text-xs font-bold text-muted-foreground hover:text-foreground"
-                            aria-label={`Remove ${member.user.username}`}
-                          >
-                            Kick
+                      <div className="flex flex-wrap items-center gap-2">
+                        {learnClass.joinToken && (
+                          <Button size="sm" variant="outline" onClick={() => void handleQuickCopyLink()} className="font-bold">
+                            {copiedQuickLink ? "Copied" : "Copy link"}
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setBanMemberTarget(member);
-                              setBanReason("");
-                              setBanError(null);
-                            }}
-                            className="h-8 px-2.5 text-xs font-bold text-destructive hover:text-destructive"
-                            aria-label={`Ban ${member.user.username}`}
-                          >
-                            Ban
-                          </Button>
-                        </>
-                      )}
-                    </div>
+                        )}
+                        <Button size="sm" variant="secondary" onClick={() => setJoinLinkOpen(true)} className="font-bold">
+                          Manage link
+                        </Button>
+                      </div>
+                    </Card>
                   </div>
-                ))}
-              </div>
-            </div>
+                )}
 
-            {/* Banned members (owner only) */}
-            {isOwner && learnClass.bannedMembers.length > 0 && (
-              <div className="space-y-2" data-testid="class-banned-members">
-                <h3 className="text-sm font-bold text-muted-foreground">
-                  Banned members ({learnClass.bannedMembers.length})
-                </h3>
-                <div className="divide-y border bg-card">
-                  {learnClass.bannedMembers.map((ban) => {
-                    const busy = unbanningUserId === ban.userId;
-                    return (
-                      <div key={ban.userId} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                {/* Members roster */}
+                <div className="space-y-2">
+                  <h3 className="text-sm font-bold text-muted-foreground">
+                    Members ({learnClass.members.length})
+                  </h3>
+                  <div className="divide-y border bg-card">
+                    {learnClass.members.map((member) => (
+                      <div key={member.userId} className="flex items-center justify-between gap-3 p-3.5">
+                        <Link href={`/profile/${member.user.username}`} className="flex min-w-0 flex-1 items-center gap-3">
                           <Avatar className="h-9 w-9 border">
-                            <AvatarImage src={ban.user.profileImage || undefined} />
+                            <AvatarImage src={member.user.profileImage || undefined} />
                             <AvatarFallback className="bg-muted text-xs font-bold">
-                              {ban.user.username.slice(0, 2).toUpperCase()}
+                              {member.user.username.slice(0, 2).toUpperCase()}
                             </AvatarFallback>
                           </Avatar>
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold">{ban.user.displayName}</p>
+                            <p className="truncate text-sm font-semibold hover:underline">{member.user.displayName}</p>
                             <p className="truncate text-xs text-muted-foreground">
-                              @{ban.user.username} · Banned{" "}
-                              {formatDistanceToNowStrict(new Date(ban.createdAt), { addSuffix: true })}
+                              @{member.user.username} · Joined{" "}
+                              {formatDistanceToNowStrict(new Date(member.joinedAt), { addSuffix: true })}
                             </p>
-                            {ban.reason && (
-                              <p className="mt-0.5 break-words text-xs text-muted-foreground">
-                                Reason: {ban.reason}
-                              </p>
-                            )}
                           </div>
+                        </Link>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span
+                            className={
+                              member.role === "owner"
+                                ? "bg-primary/15 px-2 py-0.5 text-xs font-bold text-primary"
+                                : "bg-muted px-2 py-0.5 text-xs font-bold text-muted-foreground"
+                            }
+                          >
+                            {member.role === "owner" ? "Owner" : "Member"}
+                          </span>
+                          {isOwner && member.role !== "owner" && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setRemoveMemberTarget(member)}
+                                className="h-8 px-2.5 text-xs font-bold text-muted-foreground hover:text-foreground"
+                                aria-label={`Remove ${member.user.username}`}
+                              >
+                                Kick
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setBanMemberTarget(member);
+                                  setBanReason("");
+                                  setBanError(null);
+                                }}
+                                className="h-8 px-2.5 text-xs font-bold text-destructive hover:text-destructive"
+                                aria-label={`Ban ${member.user.username}`}
+                              >
+                                Ban
+                              </Button>
+                            </>
+                          )}
                         </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Sub-tab 2: Pending (owner only — join requests + outgoing invites) */}
+            {isOwner && membersSubTab === "pending" && (
+              <div className="space-y-6">
+                {learnClass.pendingRequests.length === 0 && learnClass.pendingInvites.length === 0 ? (
+                  <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/15 p-8 text-left">
+                    <h3 className="text-base font-bold">Nothing pending</h3>
+                    <p className="text-sm text-muted-foreground">
+                      Join link requests waiting for approval and invites you&apos;ve sent appear here.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {learnClass.pendingRequests.length > 0 && (
+                      <div className="space-y-2">
+                        <h3 className="text-sm font-bold text-muted-foreground">
+                          Join requests ({learnClass.pendingRequests.length})
+                        </h3>
+                        <div className="space-y-2">
+                          {learnClass.pendingRequests.map((reqItem) => (
+                            <Card key={reqItem.id} className="flex flex-row flex-wrap items-center justify-between gap-3 border border-primary/30 bg-primary/5 p-3">
+                              <div className="flex min-w-0 items-center gap-3">
+                                <Avatar className="h-9 w-9 border">
+                                  <AvatarImage src={reqItem.user.profileImage || undefined} />
+                                  <AvatarFallback className="bg-muted text-xs font-bold">
+                                    {reqItem.user.username.slice(0, 2).toUpperCase()}
+                                  </AvatarFallback>
+                                </Avatar>
+                                <div className="min-w-0">
+                                  <p className="truncate text-sm font-semibold">{reqItem.user.displayName}</p>
+                                  <p className="truncate text-xs text-muted-foreground">@{reqItem.user.username}</p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={declineRequest.isPending || approveRequest.isPending}
+                                  onClick={async () => {
+                                    setPageError(null);
+                                    try {
+                                      await declineRequest.mutateAsync({ classId, requestId: reqItem.id });
+                                      toast.success("Request declined.");
+                                    } catch (err) {
+                                      setPageError(getErrorMessage(err, "We couldn't decline that request."));
+                                    }
+                                  }}
+                                  className="font-bold"
+                                >
+                                  Decline
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  disabled={approveRequest.isPending || declineRequest.isPending}
+                                  onClick={async () => {
+                                    setPageError(null);
+                                    try {
+                                      await approveRequest.mutateAsync({ classId, requestId: reqItem.id });
+                                      toast.success(`${reqItem.user.displayName} joined the class.`);
+                                    } catch (err) {
+                                      setPageError(getErrorMessage(err, "We couldn't approve that request."));
+                                    }
+                                  }}
+                                  className="font-bold"
+                                >
+                                  Approve
+                                </Button>
+                              </div>
+                            </Card>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {learnClass.pendingInvites.length > 0 && (
+                      <div className="space-y-2">
+                        <h3 className="text-sm font-bold text-muted-foreground">
+                          Sent invites ({learnClass.pendingInvites.length})
+                        </h3>
+                        <div className="space-y-2">
+                          {learnClass.pendingInvites.map((inv) => (
+                            <Card key={inv.id} className="flex flex-row items-center justify-between gap-3 border bg-card p-3">
+                              <div className="flex min-w-0 items-center gap-3">
+                                <Avatar className="h-9 w-9 border">
+                                  <AvatarImage src={inv.user.profileImage || undefined} />
+                                  <AvatarFallback className="bg-muted text-xs font-bold">
+                                    {inv.user.username.slice(0, 2).toUpperCase()}
+                                  </AvatarFallback>
+                                </Avatar>
+                                <div className="min-w-0">
+                                  <p className="truncate text-sm font-semibold">{inv.user.displayName}</p>
+                                  <p className="truncate text-xs text-muted-foreground">@{inv.user.username}</p>
+                                </div>
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={cancelInvite.isPending}
+                                onClick={async () => {
+                                  setPageError(null);
+                                  try {
+                                    await cancelInvite.mutateAsync({ classId, inviteId: inv.id });
+                                    toast.success("Invite cancelled.");
+                                  } catch (err) {
+                                    setPageError(getErrorMessage(err, "We couldn't cancel that invite."));
+                                  }
+                                }}
+                                className="text-xs font-bold text-muted-foreground hover:text-destructive"
+                              >
+                                Cancel
+                              </Button>
+                            </Card>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Sub-tab 3: Banned (owner only) */}
+            {isOwner && membersSubTab === "banned" && (
+              <div className="space-y-2" data-testid="class-banned-members">
+                {learnClass.bannedMembers.length === 0 ? (
+                  <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/15 p-8 text-left">
+                    <h3 className="text-base font-bold">No banned members</h3>
+                    <p className="text-sm text-muted-foreground">
+                      Anyone you ban from this class appears here and can be unbanned at any time.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y border bg-card">
+                    {learnClass.bannedMembers.map((ban) => {
+                      const busy = unbanningUserId === ban.userId;
+                      return (
+                        <div key={ban.userId} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
+                            <Avatar className="h-9 w-9 border">
+                              <AvatarImage src={ban.user.profileImage || undefined} />
+                              <AvatarFallback className="bg-muted text-xs font-bold">
+                                {ban.user.username.slice(0, 2).toUpperCase()}
+                              </AvatarFallback>
+                            </Avatar>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold">{ban.user.displayName}</p>
+                              <p className="truncate text-xs text-muted-foreground">
+                                @{ban.user.username} · Banned{" "}
+                                {formatDistanceToNowStrict(new Date(ban.createdAt), { addSuffix: true })}
+                              </p>
+                              {ban.reason && (
+                                <p className="mt-0.5 break-words text-xs text-muted-foreground">
+                                  Reason: {ban.reason}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => void handleUnbanMember(ban.userId, ban.user.username)}
+                            className="h-8 shrink-0 text-xs font-bold"
+                          >
+                            {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                            Unban
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Sub-tab 4: History (owner only, kept for 90 days) */}
+            {isOwner && membersSubTab === "history" && (
+              <div className="space-y-3" data-testid="class-member-history">
+                <p className="text-xs text-muted-foreground">
+                  Membership, invite, kick, ban, and join-link activity. Entries are kept for 90 days.
+                </p>
+                {historyLoading ? (
+                  <div className="space-y-2">
+                    {[1, 2, 3].map((i) => (
+                      <Skeleton key={i} className="h-14 w-full" />
+                    ))}
+                  </div>
+                ) : historyError ? (
+                  <div className="flex flex-col items-start gap-2 border border-dashed p-6 text-left">
+                    <p className="text-sm font-semibold">We couldn&apos;t load class history.</p>
+                    <Button size="sm" variant="outline" onClick={() => void refetchHistory()}>
+                      Try again
+                    </Button>
+                  </div>
+                ) : historyItems.length === 0 ? (
+                  <div className="flex flex-col items-start gap-2 border border-dashed bg-muted/15 p-8 text-left">
+                    <h3 className="text-base font-bold">No activity recorded yet</h3>
+                    <p className="text-sm text-muted-foreground">
+                      Member joins, invites, kicks, bans, and join-link changes will appear here.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="divide-y border bg-card">
+                      {historyItems.map((item) => {
+                        const avatarUser = item.actor ?? item.target;
+                        return (
+                          <div key={item.id} className="flex items-start justify-between gap-3 p-3.5">
+                            <div className="flex min-w-0 flex-1 items-start gap-3">
+                              <Avatar className="mt-0.5 h-8 w-8 shrink-0 border">
+                                <AvatarImage src={avatarUser?.profileImage || undefined} />
+                                <AvatarFallback className="bg-muted text-[11px] font-bold">
+                                  {(avatarUser?.username ?? "?").slice(0, 2).toUpperCase()}
+                                </AvatarFallback>
+                              </Avatar>
+                              <div className="min-w-0">
+                                <p className="break-words text-sm font-medium">{describeHistoryItem(item)}</p>
+                                {item.details && (
+                                  <p className="mt-0.5 break-words text-xs text-muted-foreground">{item.details}</p>
+                                )}
+                              </div>
+                            </div>
+                            <span
+                              className="shrink-0 text-xs text-muted-foreground tabular-nums"
+                              title={new Date(item.createdAt).toLocaleString()}
+                            >
+                              {formatDistanceToNowStrict(new Date(item.createdAt), { addSuffix: true })}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {historyHasMore && (
+                      <div className="flex justify-center">
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={busy}
-                          onClick={() => void handleUnbanMember(ban.userId, ban.user.username)}
-                          className="h-8 shrink-0 text-xs font-bold"
+                          disabled={historyFetchingMore}
+                          onClick={() => void fetchMoreHistory()}
+                          className="font-bold"
                         >
-                          {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                          Unban
+                          {historyFetchingMore && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                          Load more
                         </Button>
                       </div>
-                    );
-                  })}
-                </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -1041,13 +1283,15 @@ export default function ClassDetail({ classId }: { classId: string }) {
             classId={classId}
             woodTone={learnClass.shelfWoodTone}
           />
-          <ClassNewNoteDialog
-            open={noteOpen}
-            onOpenChange={setNoteOpen}
-            classId={classId}
-            woodTone={learnClass.shelfWoodTone}
-          />
-          <CopyFromLibraryDialog open={copyOpen} onOpenChange={setCopyOpen} classId={classId} />
+          {noteOpen && (
+            <ClassNewNoteDialog
+              open
+              onOpenChange={setNoteOpen}
+              classId={classId}
+              woodTone={learnClass.shelfWoodTone}
+            />
+          )}
+          {copyOpen && <CopyFromLibraryDialog open onOpenChange={setCopyOpen} classId={classId} />}
           {renameDocTarget && (
             <ClassRenameDocumentDialog
               open
@@ -1131,6 +1375,7 @@ export default function ClassDetail({ classId }: { classId: string }) {
                     value={banReason}
                     onChange={(e) => setBanReason(e.target.value)}
                     maxLength={LEARN_CLASS_BAN_REASON_MAX_LENGTH}
+                    className="max-h-40 overflow-y-auto"
                     placeholder="Why are you banning this member?"
                   />
                 </div>
