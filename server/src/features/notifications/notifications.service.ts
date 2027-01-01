@@ -101,7 +101,15 @@ export const notifyActivity = async (input: {
   }
   const groupKey = groupKeyFor(input.type, { postId: input.postId, commentId: groupTargetComment });
 
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(
+      `[NOTIFY] Getting a database connection for ${input.type} from ${input.actorId} to ${input.recipientId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   let notificationId: string;
   try {
     await client.query("BEGIN");
@@ -158,7 +166,15 @@ export const withdrawActivity = async (input: {
     return { outcome: "nothing_to_withdraw" };
   }
   const groupKey = groupKeyFor(input.type, { postId: input.postId, commentId: input.commentId });
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(
+      `[NOTIFY_WITHDRAW] Getting a database connection for ${input.type} from ${input.actorId} to ${input.recipientId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   let notificationId: string | null = null;
   let deletedGroup = false;
   try {

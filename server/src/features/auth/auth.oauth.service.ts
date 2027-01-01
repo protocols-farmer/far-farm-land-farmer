@@ -695,7 +695,14 @@ export const loginWithOAuthIdentity = async (
               newUsername = username;
               break;
             } catch (err) {
-              await client.query("ROLLBACK TO SAVEPOINT create_oauth_user");
+              try {
+                await client.query("ROLLBACK TO SAVEPOINT create_oauth_user");
+              } catch (rollbackErr) {
+                process.stderr.write(
+                  `[AUTH_OAUTH_LOGIN] ROLLBACK TO SAVEPOINT create_oauth_user failed: ${inspect(rollbackErr, { depth: null })}\n`,
+                );
+                throw rollbackErr;
+              }
               if (
                 err instanceof pg.DatabaseError &&
                 err.code === PG_UNIQUE_VIOLATION &&

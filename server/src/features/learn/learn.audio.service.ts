@@ -106,7 +106,13 @@ export const generateLearnTts = async (
   userId: string,
   input: { text: string; engine?: AudioAiProvider | undefined; model?: string | undefined; voice?: string | undefined },
 ): Promise<GenerateLearnTtsResult> => {
-  const settings = await getAiSettings(userId);
+  let settings;
+  try {
+    settings = await getAiSettings(userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AUDIO_TTS] Reading AI settings for ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
 
   let engine: AudioAiProvider;
   if (input.engine !== undefined) {
@@ -139,7 +145,13 @@ export const generateLearnTts = async (
     return { outcome: "unknown_voice", provider: engine };
   }
 
-  const credential = await resolveMemberAiCredential(userId, engine, undefined, { requireChatModel: false });
+  let credential;
+  try {
+    credential = await resolveMemberAiCredential(userId, engine, undefined, { requireChatModel: false });
+  } catch (err) {
+    process.stderr.write(`[LEARN_AUDIO_TTS] Resolving ${engine} key for ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (credential.outcome === "no_key") {
     return { outcome: "no_key", provider: engine };
   }
@@ -161,6 +173,8 @@ export const generateLearnTts = async (
       signal: AbortSignal.timeout(AUDIO_TTS_TIMEOUT_MS),
     });
   } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(credential.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_AUDIO_TTS] Synthesizing speech with ${engine}/${model} for ${userId} failed: ${detail}\n`);
     const problem = explainAiError(engine, err, AUDIO_TTS_TIMEOUT_MS);
     return { outcome: "ai_problem", problem: problem };
   }
@@ -197,7 +211,13 @@ export const transcribeLearnAudio = async (
     return { outcome: "empty_audio" };
   }
 
-  const settings = await getAiSettings(userId);
+  let settings;
+  try {
+    settings = await getAiSettings(userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AUDIO_STT] Reading AI settings for ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
 
   let engine: AudioAiProvider;
   if (input.engine !== undefined) {
@@ -267,19 +287,26 @@ export const transcribeLearnAudio = async (
     baseMime === "audio/flac" ||
     baseMime === "audio/aac"
   ) {
-    detectedMime =
-      baseMime === "audio/mpeg"
-        ? "audio/mp3"
-        : baseMime === "audio/x-m4a" || baseMime === "audio/m4a"
-          ? "audio/mp4"
-          : baseMime;
+  if (baseMime === "audio/mpeg") {
+      detectedMime = "audio/mp3";
+    } else if (baseMime === "audio/x-m4a" || baseMime === "audio/m4a") {
+      detectedMime = "audio/mp4";
+    } else {
+      detectedMime = baseMime;
+    }
   }
 
   if (detectedMime === null) {
     return { outcome: "unsupported_audio" };
   }
 
-  const credential = await resolveMemberAiCredential(userId, engine, undefined, { requireChatModel: false });
+  let credential;
+  try {
+    credential = await resolveMemberAiCredential(userId, engine, undefined, { requireChatModel: false });
+  } catch (err) {
+    process.stderr.write(`[LEARN_AUDIO_STT] Resolving ${engine} key for ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (credential.outcome === "no_key") {
     return { outcome: "no_key", provider: engine };
   }
@@ -302,6 +329,8 @@ export const transcribeLearnAudio = async (
       signal: AbortSignal.timeout(AUDIO_STT_TIMEOUT_MS),
     });
   } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(credential.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_AUDIO_STT] Transcribing audio with ${engine}/${model} for ${userId} failed: ${detail}\n`);
     const problem = explainAiError(engine, err, AUDIO_STT_TIMEOUT_MS);
     return { outcome: "ai_problem", problem: problem };
   }

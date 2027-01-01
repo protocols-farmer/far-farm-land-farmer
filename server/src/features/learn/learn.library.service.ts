@@ -313,7 +313,14 @@ export const setShelfSharing = async (
 ): Promise<{ outcome: "updated"; shelf: LearnShelfView } | { outcome: "not_found" }> => {
   let newToken: string | null = null;
   if (enabled) {
-    newToken = randomBytes(LEARN_SHARE_TOKEN_BYTES).toString("base64url");
+    try {
+      newToken = randomBytes(LEARN_SHARE_TOKEN_BYTES).toString("base64url");
+    } catch (err) {
+      process.stderr.write(
+        `[LEARN_SHELF_SHARE] Creating share token for shelf ${shelfId} of user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
   }
 
   let updated;
@@ -1314,7 +1321,14 @@ export const setDocumentSharing = async (
 ): Promise<{ outcome: "updated"; document: LearnDocumentSummary } | { outcome: "not_found" }> => {
   let newToken: string | null = null;
   if (enabled) {
-    newToken = randomBytes(LEARN_SHARE_TOKEN_BYTES).toString("base64url");
+    try {
+      newToken = randomBytes(LEARN_SHARE_TOKEN_BYTES).toString("base64url");
+    } catch (err) {
+      process.stderr.write(
+        `[LEARN_DOCUMENT_SHARE] Creating share token for document ${documentId} of user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
   }
   let updated;
   try {

@@ -4,6 +4,8 @@ import { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: "Edit update",
+  description: "Edit an official release note or announcement on Far Farm Land.",
+  robots: { index: false, follow: false },
 };
 
 export default async function EditUpdate({

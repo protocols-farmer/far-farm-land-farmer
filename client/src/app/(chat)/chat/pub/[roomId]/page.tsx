@@ -1,5 +1,12 @@
 // src/app/(chat)/chat/pub/[roomId]/page.tsx
+import type { Metadata } from "next";
 import ChatRoom from "@/components/layouts/pages/chat/ChatRoom";
+
+export const metadata: Metadata = {
+  title: "Chat room",
+  description: "Live community or class chat room on Far Farm Land.",
+  robots: { index: false, follow: false },
+};
 
 export default async function ChatRoomPage({
   params,

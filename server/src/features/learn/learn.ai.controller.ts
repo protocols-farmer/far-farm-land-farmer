@@ -236,7 +236,8 @@ export const saveAiKeyController = async (req: Request, res: Response): Promise<
   try {
     check = await checkAiKey(provider.data, parsed.data.key);
   } catch (err) {
-    process.stderr.write(`[LEARN_AI_KEYS] Checking a ${provider.data} key of ${authUser.userId} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
+    const detail = inspect(err, { depth: null }).replaceAll(parsed.data.key, "[REDACTED]");
+    process.stderr.write(`[LEARN_AI_KEYS] Checking a ${provider.data} key of ${authUser.userId} failed (requestId=${req.requestId}): ${detail}\n`);
     internalError(res, "We couldn't check your key. Please try again.");
     return;
   }
@@ -250,7 +251,8 @@ export const saveAiKeyController = async (req: Request, res: Response): Promise<
   try {
     settings = await saveAiKey(authUser.userId, provider.data, parsed.data.key, check.syncedModels);
   } catch (err) {
-    process.stderr.write(`[LEARN_AI_KEYS] Saving a ${provider.data} key of ${authUser.userId} failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
+    const detail = inspect(err, { depth: null }).replaceAll(parsed.data.key, "[REDACTED]");
+    process.stderr.write(`[LEARN_AI_KEYS] Saving a ${provider.data} key of ${authUser.userId} failed (requestId=${req.requestId}): ${detail}\n`);
     internalError(res, "We couldn't save your key. Please try again.");
     return;
   }
@@ -558,6 +560,7 @@ export const askAiController = async (req: Request, res: Response): Promise<void
       });
     });
   } catch (err) {
+    process.stderr.write(`[LEARN_AI_ASK] Reading the question form failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
     if (err instanceof multer.MulterError) {
       if (err.code === "LIMIT_FILE_SIZE") {
         res.status(413).json({
@@ -568,7 +571,6 @@ export const askAiController = async (req: Request, res: Response): Promise<void
       res.status(400).json({ error: { code: "BAD_FORM", message: "Please send one question, with at most one picture." } });
       return;
     }
-    process.stderr.write(`[LEARN_AI_ASK] Reading the question form failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`);
     res.status(400).json({ error: { code: "BAD_FORM", message: "We couldn't read the question. Please try again." } });
     return;
   }
@@ -708,6 +710,8 @@ export const askAiController = async (req: Request, res: Response): Promise<void
       },
     });
   } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(prepared.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_AI_ASK] Streaming AI answer in chat ${chatId.data} failed (requestId=${req.requestId}): ${detail}\n`);
     failure = err;
   }
 

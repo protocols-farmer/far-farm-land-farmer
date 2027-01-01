@@ -515,7 +515,13 @@ export const createHomework = async (
     return { outcome: "too_many" };
   }
 
-  const detail = await getHomeworkDetail(userId, classId, homeworkId);
+  let detail;
+  try {
+    detail = await getHomeworkDetail(userId, classId, homeworkId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_CREATE] Reading back homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (detail.outcome !== "found") {
     throw new Error(`New homework ${homeworkId} could not be read back`);
   }
@@ -1011,6 +1017,14 @@ export const getHomeworkDetail = async (
 
   const questions: LearnHomeworkQuestionView[] = [];
   for (const q of questionsResult.rows) {
+    let gradingCriteria: string | null = null;
+    if (isOwner) {
+      if (q.kind === "mcq") {
+        gradingCriteria = "";
+      } else {
+        gradingCriteria = q.grading_criteria ?? "";
+      }
+    }
     questions.push({
       id: q.id,
       position: q.position,
@@ -1022,7 +1036,7 @@ export const getHomeworkDetail = async (
       maxFiles: q.max_files,
       correctOptionIndices: canSeeCorrectAnswers ? q.correct_option_indices : null,
       modelAnswer: canSeeModelAnswers ? (q.model_answer ?? "") : null,
-      gradingCriteria: isOwner ? (q.kind === "mcq" ? "" : (q.grading_criteria ?? "")) : null,
+      gradingCriteria: gradingCriteria,
     });
   }
 
@@ -1159,10 +1173,22 @@ export const updateHomework = async (
         nextInstructions =
           rawSanitized.replace(/<[^>]*>/g, "").replace(/&nbsp;/gi, " ").trim() === "" ? "" : rawSanitized;
       }
-      const nextDueAt =
-        input.dueAt !== undefined ? (input.dueAt === null ? null : new Date(input.dueAt)) : existing.due_at;
-      const nextClosesAt =
-        input.closesAt !== undefined ? (input.closesAt === null ? null : new Date(input.closesAt)) : existing.closes_at;
+      let nextDueAt: Date | null = existing.due_at;
+      if (input.dueAt !== undefined) {
+        if (input.dueAt === null) {
+          nextDueAt = null;
+        } else {
+          nextDueAt = new Date(input.dueAt);
+        }
+      }
+      let nextClosesAt: Date | null = existing.closes_at;
+      if (input.closesAt !== undefined) {
+        if (input.closesAt === null) {
+          nextClosesAt = null;
+        } else {
+          nextClosesAt = new Date(input.closesAt);
+        }
+      }
       const nextTimeLimit =
         input.timeLimitMinutes !== undefined ? input.timeLimitMinutes : existing.time_limit_minutes;
 
@@ -1324,7 +1350,13 @@ export const updateHomework = async (
   if (abortOutcome !== null) {
     return { outcome: abortOutcome };
   }
-  const detail = await getHomeworkDetail(userId, classId, homeworkId);
+  let detail;
+  try {
+    detail = await getHomeworkDetail(userId, classId, homeworkId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_UPDATE] Reading back homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (detail.outcome !== "found") {
     return { outcome: "homework_not_found" };
   }
@@ -1430,7 +1462,13 @@ export const publishHomework = async (
   if (abortOutcome !== null) {
     return { outcome: abortOutcome };
   }
-  const detail = await getHomeworkDetail(userId, classId, homeworkId);
+  let detail;
+  try {
+    detail = await getHomeworkDetail(userId, classId, homeworkId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_PUBLISH] Reading back homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (detail.outcome !== "found") {
     throw new Error(`Published homework ${homeworkId} could not be read back`);
   }
@@ -1556,10 +1594,18 @@ export const uploadHomeworkQuestionFile = async (
   }
   displayName = displayName.slice(0, LEARN_FILE_NAME_MAX_LENGTH);
 
-  const inspected = await inspectHomeworkUpload(file.buffer, displayName, {
-    allowImages: false,
-    logTag: "LEARN_HW_QFILE_UPLOAD",
-  });
+  let inspected;
+  try {
+    inspected = await inspectHomeworkUpload(file.buffer, displayName, {
+      allowImages: false,
+      logTag: "LEARN_HW_QFILE_UPLOAD",
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_QFILE_UPLOAD] Inspecting question file ${JSON.stringify(displayName)} for homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (inspected.outcome !== "ok") {
     return { outcome: inspected.outcome };
   }
@@ -1804,7 +1850,15 @@ export const getClassHomeworkWorkspace = async (
   }
   const isOwner = memberRow.role === "owner";
 
-  const listed = await listClassHomeworks(userId, classId);
+  let listed;
+  try {
+    listed = await listClassHomeworks(userId, classId);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_WORKSPACE] Listing homeworks in class ${classId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (listed.outcome !== "listed") {
     return { outcome: "not_found" };
   }

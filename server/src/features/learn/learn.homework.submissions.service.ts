@@ -162,7 +162,13 @@ export const startHomework = async (
   if (abortOutcome !== null) {
     return { outcome: abortOutcome };
   }
-  const loaded = await getHomeworkSubmission(userId, classId, homeworkId, submissionId);
+  let loaded;
+  try {
+    loaded = await getHomeworkSubmission(userId, classId, homeworkId, submissionId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_START] Reading back submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (loaded.outcome !== "found") {
     throw new Error(`Submission ${submissionId} could not be read back`);
   }
@@ -458,10 +464,18 @@ export const uploadHomeworkAnswerFile = async (
   }
   displayName = displayName.slice(0, LEARN_FILE_NAME_MAX_LENGTH);
 
-  const inspected = await inspectHomeworkUpload(file.buffer, displayName, {
-    allowImages: true,
-    logTag: "LEARN_HW_FILE",
-  });
+  let inspected;
+  try {
+    inspected = await inspectHomeworkUpload(file.buffer, displayName, {
+      allowImages: true,
+      logTag: "LEARN_HW_FILE",
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_FILE] Inspecting answer file ${JSON.stringify(displayName)} for question ${questionId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (inspected.outcome !== "ok") {
     return { outcome: inspected.outcome };
   }
@@ -919,7 +933,13 @@ export const submitHomework = async (
   if (abortOutcome !== null) {
     return { outcome: abortOutcome };
   }
-  const loaded = await getHomeworkSubmission(userId, classId, homeworkId, submissionId);
+  let loaded;
+  try {
+    loaded = await getHomeworkSubmission(userId, classId, homeworkId, submissionId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_SUBMIT] Reading back submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (loaded.outcome !== "found") {
     throw new Error(`Submission ${submissionId} could not be read back`);
   }
@@ -1127,6 +1147,14 @@ export const getHomeworkSubmission = async (
 
   const questions: LearnHomeworkQuestionView[] = [];
   for (const q of questionsRes.rows) {
+    let gradingCriteria: string | null = null;
+    if (isOwner) {
+      if (q.kind === "mcq") {
+        gradingCriteria = "";
+      } else {
+        gradingCriteria = q.grading_criteria ?? "";
+      }
+    }
     questions.push({
       id: q.id,
       position: q.position,
@@ -1138,7 +1166,7 @@ export const getHomeworkSubmission = async (
       maxFiles: q.max_files,
       correctOptionIndices: showGrade ? q.correct_option_indices : null,
       modelAnswer: showModelAnswers ? (q.model_answer ?? "") : null,
-      gradingCriteria: isOwner ? (q.kind === "mcq" ? "" : (q.grading_criteria ?? "")) : null,
+      gradingCriteria: gradingCriteria,
     });
   }
 
@@ -1493,7 +1521,13 @@ export const gradeHomeworkSubmission = async (
   if (abortOutcome !== null) {
     return abortOutcome;
   }
-  const loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  let loaded;
+  try {
+    loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_GRADE] Reading back graded submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (loaded.outcome !== "found") {
     throw new Error(`Graded submission ${submissionId} could not be read back`);
   }
@@ -1617,7 +1651,13 @@ export const releaseHomeworkSubmission = async (
   if (abortOutcome !== null) {
     return { outcome: abortOutcome };
   }
-  const loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  let loaded;
+  try {
+    loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_RELEASE] Reading back released submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (loaded.outcome !== "found") {
     throw new Error(`Released submission ${submissionId} could not be read back`);
   }
@@ -1830,7 +1870,13 @@ export const setHomeworkSubmissionAppealAccess = async (
     return { outcome: "not_released" };
   }
 
-  const loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  let loaded;
+  try {
+    loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_APPEAL_ACCESS] Reading back submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (loaded.outcome !== "found") {
     throw new Error(`Submission ${submissionId} could not be read back`);
   }
@@ -2028,7 +2074,13 @@ export const appealHomeworkSubmission = async (
   if (abortOutcome !== null) {
     return { outcome: abortOutcome };
   }
-  const loaded = await getHomeworkSubmission(userId, classId, homeworkId, submissionId);
+  let loaded;
+  try {
+    loaded = await getHomeworkSubmission(userId, classId, homeworkId, submissionId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_APPEAL] Reading back appealed submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (loaded.outcome !== "found") {
     throw new Error(`Appealed submission ${submissionId} could not be read back`);
   }
@@ -2206,7 +2258,13 @@ export const decideHomeworkAppeal = async (
   if (abortOutcome !== null) {
     return { outcome: abortOutcome };
   }
-  const loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  let loaded;
+  try {
+    loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_HW_APPEAL_DECIDE] Reading back submission ${submissionId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (loaded.outcome !== "found") {
     throw new Error(`Submission ${submissionId} could not be read back`);
   }

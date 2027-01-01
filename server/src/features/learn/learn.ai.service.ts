@@ -306,7 +306,13 @@ const settingsView = (row: SettingsRow): LearnAiSettingsView => {
 };
 
 export const getAiSettings = async (userId: string): Promise<LearnAiSettingsView> => {
-  const row = await readSettingsRow(userId);
+  let row;
+  try {
+    row = await readSettingsRow(userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AI_SETTINGS] Reading AI settings for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   return settingsView(row);
 };
 
@@ -322,7 +328,13 @@ export const resolveMemberAiCredential = async (
   requestedModel?: string | undefined,
   options?: { requireChatModel?: boolean },
 ): Promise<ResolveMemberAiCredentialResult> => {
-  const settingsRow = await readSettingsRow(userId);
+  let settingsRow;
+  try {
+    settingsRow = await readSettingsRow(userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AI_CREDENTIAL] Reading AI settings for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   const view = settingsView(settingsRow);
   const requireChatModel = options?.requireChatModel !== false;
 
@@ -402,7 +414,13 @@ export const updateAiSettings = async (
     libraryViewMode?: LearnViewMode | undefined;
   },
 ): Promise<UpdateAiSettingsResult> => {
-  const beforeRow = await readSettingsRow(userId);
+  let beforeRow;
+  try {
+    beforeRow = await readSettingsRow(userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AI_SETTINGS] Reading existing AI settings for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   const before = settingsView(beforeRow);
 
   if (input.provider !== undefined && !before.providers[input.provider].hasKey) {
@@ -493,7 +511,13 @@ export const updateAiSettings = async (
     process.stderr.write(`[LEARN_AI_SETTINGS] Saving the AI settings of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
     throw err;
   }
-  const settings = await getAiSettings(userId);
+  let settings;
+  try {
+    settings = await getAiSettings(userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AI_SETTINGS] Reading back AI settings of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   return { outcome: "updated", settings: settings };
 };
 
@@ -521,7 +545,12 @@ export const saveAiKey = async (
     process.stderr.write(`[LEARN_AI_KEYS] Saving the ${provider} key of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
     throw err;
   }
-  return getAiSettings(userId);
+  try {
+    return await getAiSettings(userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AI_KEYS] Reading back AI settings after saving ${provider} key of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
 };
 
 export type RefreshAiKeyModelsResult =
@@ -584,7 +613,15 @@ export const refreshAiKeyModels = async (
     );
     throw err;
   }
-  const settings = await getAiSettings(userId);
+  let settings;
+  try {
+    settings = await getAiSettings(userId);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_AI_KEYS] Reading back AI settings after refreshing ${provider} models of user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   return { outcome: "refreshed", settings: settings };
 };
 
@@ -602,7 +639,15 @@ export const removeAiKey = async (
   if ((deleted.rowCount ?? 0) === 0) {
     return { outcome: "not_found" };
   }
-  const settings = await getAiSettings(userId);
+  let settings;
+  try {
+    settings = await getAiSettings(userId);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_AI_KEYS] Reading AI settings after removing ${provider} key of user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   // Reset any stored default pointing to the removed provider so re-adding it later never silently hijacks defaults.
   const nextProvider: LearnAiProvider = settings.provider ?? "gemini";
   try {
@@ -708,7 +753,13 @@ export const getAiChat = async (
   userId: string,
   chatId: string,
 ): Promise<{ outcome: "found"; chat: LearnAiChatView } | { outcome: "not_found" }> => {
-  const chat = await readChat(userId, chatId);
+  let chat;
+  try {
+    chat = await readChat(userId, chatId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AI_CHAT] Reading AI chat ${chatId} of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (chat === null) {
     return { outcome: "not_found" };
   }
@@ -762,7 +813,13 @@ export const createAiChat = async (
   }
   let model: string | null = null;
   if (input.provider !== undefined) {
-    const resolvedSettings = await getAiSettings(userId);
+    let resolvedSettings;
+    try {
+      resolvedSettings = await getAiSettings(userId);
+    } catch (err) {
+      process.stderr.write(`[LEARN_AI_CHAT_CREATE] Reading AI settings for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+      throw err;
+    }
     if (
       input.model !== undefined &&
       !resolvedSettings.providers[input.provider].models.some((option) => option.id === input.model)
@@ -792,7 +849,13 @@ export const createAiChat = async (
   if (chatId === undefined) {
     throw new Error("Creating the AI chat returned no row.");
   }
-  const chat = await readChat(userId, chatId);
+  let chat;
+  try {
+    chat = await readChat(userId, chatId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AI_CHAT_CREATE] Reading back AI chat ${chatId} of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (chat === null) {
     throw new Error(`The new AI chat ${chatId} couldn't be read back.`);
   }
@@ -848,7 +911,13 @@ export const updateAiChat = async (
     return { outcome: "no_key", provider: input.provider };
   }
   if (input.provider !== undefined && input.model !== undefined) {
-    const currentSettings = await getAiSettings(userId);
+    let currentSettings;
+    try {
+      currentSettings = await getAiSettings(userId);
+    } catch (err) {
+      process.stderr.write(`[LEARN_AI_CHAT_UPDATE] Reading AI settings for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+      throw err;
+    }
     if (!currentSettings.providers[input.provider].models.some((option) => option.id === input.model)) {
       return { outcome: "unknown_model", provider: input.provider };
     }
@@ -931,7 +1000,13 @@ export const updateAiChat = async (
   } finally {
     client.release();
   }
-  const chat = await readChat(userId, chatId);
+  let chat;
+  try {
+    chat = await readChat(userId, chatId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AI_CHAT_UPDATE] Reading back AI chat ${chatId} of user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   if (chat === null) {
     return { outcome: "not_found" };
   }
@@ -1034,7 +1109,13 @@ export const prepareAiQuestion = async (
     return { outcome: "not_found" };
   }
   // The chat's AI (else the member's default) and its model (else their default for it).
-  const settingsRow = await readSettingsRow(userId);
+  let settingsRow;
+  try {
+    settingsRow = await readSettingsRow(userId);
+  } catch (err) {
+    process.stderr.write(`[LEARN_AI_ASK] Reading AI settings for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   const settings = settingsView(settingsRow);
   const provider = chat.provider ?? settings.provider;
   if (provider === null) {
@@ -1215,7 +1296,13 @@ export const prepareAiQuestion = async (
 
   let appDocBlocks: string[] = [];
   if (chat.app_context && chat.document_id === null) {
-    const appCtx = await buildWholeAppContext(userId, input.text);
+    let appCtx;
+    try {
+      appCtx = await buildWholeAppContext(userId, input.text);
+    } catch (err) {
+      process.stderr.write(`[LEARN_AI_ASK] Building whole-app context for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+      throw err;
+    }
     parts.push(appCtx.block);
     appDocBlocks = appCtx.docBlocks;
     for (const src of appCtx.sources) {

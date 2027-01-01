@@ -33,12 +33,15 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { cn } from "@/lib/utils";
 import PasswordStrengthMeter from "@/components/shared/PasswordStrengthMeter";
+import TurnstileWidget, { isTurnstileEnabled } from "@/components/shared/TurnstileWidget";
 import SocialLogin from "./SocialLogin";
 
 const RegisterForm = () => {
   const router = useRouter();
   const [showPassword, setShowPassword] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
   const registerAccount = useRegister();
   // Admins can close sign-ups (Admin > Settings). The API refuses them too.
   const { data: site } = useSiteSettings();
@@ -65,11 +68,16 @@ const RegisterForm = () => {
 
   const onSubmit: SubmitHandler<RegisterFormValues> = async (data) => {
     setFormError(null);
+    if (isTurnstileEnabled && !turnstileToken) {
+      setFormError("Please complete the verification check before creating your account.");
+      return;
+    }
     try {
       const response = await registerAccount.mutateAsync({
         email: data.email,
         password: data.password,
         confirmPassword: data.confirmPassword,
+        ...(turnstileToken ? { turnstileToken } : {}),
       });
       if (response.verificationEmailSent) {
         toast.success("Welcome! We've emailed you a 6-digit code to verify your address.", {
@@ -83,6 +91,11 @@ const RegisterForm = () => {
       }
       router.replace("/verify-email");
     } catch (error) {
+      // Turnstile tokens are single-use; refresh the widget so a retry gets a new token.
+      if (isTurnstileEnabled) {
+        setTurnstileToken(null);
+        setTurnstileReset((n) => n + 1);
+      }
       const onFields = applyApiFieldErrors(error, setError, [
         "email",
         "password",
@@ -228,17 +241,24 @@ const RegisterForm = () => {
                       errors.acceptTerms && "border-destructive",
                     )}
                   />
-                  <div className="grid gap-1.5 leading-none">
+                  <div className="grid gap-1.5">
                     <Label
                       htmlFor="acceptTerms"
-                      className="cursor-pointer"
+                      className="block cursor-pointer font-normal leading-relaxed"
                     >
-                      I accept the{" "}
+                      I agree to the{" "}
                       <Link
                         href="/terms"
-                        className="text-primary hover:underline font-medium ml-0.5 underline"
+                        className="text-primary hover:underline font-medium underline underline-offset-2"
                       >
-                        Terms and conditions
+                        Terms
+                      </Link>{" "}
+                      and{" "}
+                      <Link
+                        href="/privacy"
+                        className="text-primary hover:underline font-medium underline underline-offset-2"
+                      >
+                        Privacy Policy
                       </Link>
                     </Label>
                     {errors.acceptTerms && (
@@ -251,8 +271,15 @@ const RegisterForm = () => {
               )}
             />
 
+            <TurnstileWidget
+              action="register"
+              resetSignal={turnstileReset}
+              onToken={setTurnstileToken}
+              className="pt-1"
+            />
+
             <div className="pt-2">
-              <SocialLogin label="Or register with" />
+              <SocialLogin label="Or register with" showLegalNotice />
             </div>
           </CardContent>
 

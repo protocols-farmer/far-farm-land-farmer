@@ -40,7 +40,7 @@ export const registerSchema = z
       .overwrite((value) => value.normalize("NFKC")),
     // Browser only: the terms checkbox. Not part of the API body.
     acceptTerms: z.boolean().refine((value) => value === true, {
-      error: "You must accept the terms and conditions.",
+      error: "You must accept the Terms and Privacy Policy.",
     }),
   })
   .refine((body) => body.password === body.confirmPassword, {

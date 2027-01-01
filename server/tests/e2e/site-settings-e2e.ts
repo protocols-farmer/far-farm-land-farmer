@@ -159,7 +159,7 @@ try {
   const ml = await login("feadmmember");
   check("members can still log in", ml.status === 200);
   check("…and log out", ml.session !== null && (await call(ml.session, "POST", "/auth/logout")).status !== 503);
-  check("forgot password still works", (await call(null, "POST", "/auth/password/forgot", { email: "feadmmember@example.com" })).status !== 503);
+  check("forgot password still works", (await call(null, "POST", "/auth/password/forgot", { email: "feadmmember@example.com", turnstileToken: "XXXX.DUMMY.TOKEN.XXXX" })).status !== 503);
   check("ending a session still works", (await call(S.feadmmember!, "DELETE", "/auth/sessions/00000000-0000-7000-8000-000000000000")).status !== 503);
   const ac = await call(S.feadmadmin!, "POST", `/posts/${postId}/comments`, { text: "Admin comment during maintenance" });
   check("admins can still change things", ac.status === 201, ac);
@@ -196,7 +196,7 @@ try {
   const oOld = await loginWithOAuthIdentity({ provider: "github", providerUserId: "feadm-gh-2", email: "feadmmember@example.com", emailVerified: true, usernameHint: null });
   check("…but an existing member logs in with it", oOld.outcome === "logged_in", oOld);
   await call(S.feadmsuper!, "PATCH", "/admin/settings", { registrationsOpen: true });
-  check("reopened: sign-up works", (await call(null, "POST", "/auth/register", { email: "feadmnew@example.com", password: PASSWORD, confirmPassword: PASSWORD })).status === 201);
+  check("reopened: sign-up works", (await call(null, "POST", "/auth/register", { email: "feadmnew@example.com", password: PASSWORD, confirmPassword: PASSWORD, turnstileToken: "XXXX.DUMMY.TOKEN.XXXX" })).status === 201);
   await call(S.feadmsuper!, "PATCH", "/admin/settings", { maintenanceEnabled: true });
   check("maintenance also stops Google/GitHub sign-ups", (await loginWithOAuthIdentity({ provider: "github", providerUserId: "feadm-gh-3", email: "feadmgh3@example.com", emailVerified: true, usernameHint: "feadmgh" })).outcome === "registrations_closed");
   await call(S.feadmsuper!, "PATCH", "/admin/settings", { maintenanceEnabled: false });

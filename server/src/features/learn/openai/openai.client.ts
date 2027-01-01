@@ -209,9 +209,9 @@ export const explainOpenAiError = (err: unknown, timeoutMs?: number): OpenAiProb
 export const checkOpenAiKey = async (
   apiKey: string,
 ): Promise<{ ok: true; syncedModels: OpenAiSyncedModels } | { ok: false; problem: OpenAiProblem }> => {
-  const client = new OpenAI({ apiKey: apiKey, maxRetries: 0, timeout: OPENAI_KEY_CHECK_TIMEOUT_MS });
   const rawModels: { id: string; created: number }[] = [];
   try {
+    const client = new OpenAI({ apiKey: apiKey, maxRetries: 0, timeout: OPENAI_KEY_CHECK_TIMEOUT_MS });
     const page = await client.models.list({ signal: AbortSignal.timeout(OPENAI_KEY_CHECK_TIMEOUT_MS) });
     for (const model of page.data) {
       if (typeof model.id === "string" && model.id.trim() !== "") {
@@ -291,8 +291,6 @@ export const checkOpenAiKey = async (
 };
 
 export const streamOpenAiAnswer = async (input: OpenAiAnswerInput): Promise<OpenAiAnswerResult> => {
-  const client = new OpenAI({ apiKey: input.apiKey });
-
   // Collapse consecutive same-role turns and drop any trailing unanswered user turn.
   const sanitizedHistory: { role: "user" | "assistant"; content: string }[] = [];
   for (const message of input.history) {
@@ -330,6 +328,7 @@ export const streamOpenAiAnswer = async (input: OpenAiAnswerInput): Promise<Open
   let gotText = false;
   let finalResponse;
   try {
+    const client = new OpenAI({ apiKey: input.apiKey });
     const stream = client.responses.stream(
       {
         model: input.model,
@@ -347,10 +346,8 @@ export const streamOpenAiAnswer = async (input: OpenAiAnswerInput): Promise<Open
     }
     finalResponse = await stream.finalResponse();
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_OPENAI] Asking OpenAI (${input.model}) failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_OPENAI] Asking OpenAI (${input.model}) failed: ${detail}\n`);
     throw err;
   }
 
@@ -386,7 +383,6 @@ export const streamOpenAiAnswer = async (input: OpenAiAnswerInput): Promise<Open
 };
 
 export const generateOpenAiJson = async (input: OpenAiJsonInput): Promise<OpenAiJsonResult> => {
-  const client = new OpenAI({ apiKey: input.apiKey });
   const content: ResponseInputContent[] = [];
   for (const image of input.images) {
     content.push({
@@ -399,6 +395,7 @@ export const generateOpenAiJson = async (input: OpenAiJsonInput): Promise<OpenAi
 
   let response;
   try {
+    const client = new OpenAI({ apiKey: input.apiKey });
     response = await client.responses.create(
       {
         model: input.model,
@@ -410,10 +407,8 @@ export const generateOpenAiJson = async (input: OpenAiJsonInput): Promise<OpenAi
       { signal: input.signal },
     );
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_OPENAI] Generating JSON with OpenAI (${input.model}) failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_OPENAI] Generating JSON with OpenAI (${input.model}) failed: ${detail}\n`);
     throw err;
   }
 
@@ -451,9 +446,9 @@ export const generateOpenAiJson = async (input: OpenAiJsonInput): Promise<OpenAi
 };
 
 export const synthesizeOpenAiSpeech = async (input: OpenAiTtsInput): Promise<OpenAiTtsResult> => {
-  const client = new OpenAI({ apiKey: input.apiKey });
   let response;
   try {
+    const client = new OpenAI({ apiKey: input.apiKey });
     response = await client.audio.speech.create(
       {
         model: input.model,
@@ -485,7 +480,6 @@ export const synthesizeOpenAiSpeech = async (input: OpenAiTtsInput): Promise<Ope
 };
 
 export const transcribeOpenAiAudio = async (input: OpenAiSttInput): Promise<OpenAiSttResult> => {
-  const client = new OpenAI({ apiKey: input.apiKey });
   let ext = "webm";
   let normalizedMime = input.mimeType;
   if (input.mimeType === "audio/wav" || input.mimeType === "audio/wave" || input.mimeType === "audio/x-wav") {
@@ -520,6 +514,7 @@ export const transcribeOpenAiAudio = async (input: OpenAiSttInput): Promise<Open
 
   let response;
   try {
+    const client = new OpenAI({ apiKey: input.apiKey });
     response = await client.audio.transcriptions.create(
       {
         file: file,

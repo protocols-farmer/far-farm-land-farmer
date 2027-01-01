@@ -51,11 +51,11 @@ server/
       <feature>/            *.routes.ts, *.controller.ts, *.service.ts, *.schema.ts, *.types.ts
 ```
 
-Features live in `src/features/`: `auth`, `profile`, `follows`, `posts`, `comments`, `opportunities`, `updates`, `chat`, `friends`, `notifications`, `email`, `reports`, `appeals`, `issues`, `site`, `admin`, `github`, `health`, and `learn` (with separate `gemini/` and `claude/` folders for BYOK AI).
+Features live in `src/features/`: `auth`, `profile`, `follows`, `posts`, `comments`, `opportunities`, `updates`, `chat`, `friends`, `notifications`, `email`, `reports`, `appeals`, `issues`, `site`, `admin`, `github`, `health`, and `learn` (with separate `gemini/`, `claude/`, and `openai/` folders for BYOK AI).
 
 ## How it is structured
 
-- Auth uses `httpOnly` cookies (`__Host-ffl_at` access JWT and `__Secure-ffl_rt` rotating refresh token with reuse detection).
+- Auth uses `httpOnly` cookies (`__Host-ffl_at` access JWT and `__Secure-ffl_rt` rotating refresh token with reuse detection), plus Cloudflare Turnstile verification (`auth.turnstile.service.ts`) on `/auth/register` and `/auth/password/forgot` (optional in dev, required in production).
 - Rate limits use Redis fixed windows, and Redis pub/sub fans out live chat and notification events across server instances.
 - Background jobs in `src/server.ts` run with overlap guards: hourly cleanup (expired auth rows, finished account deletions, moderation cleanup, old email queue rows, deleted Cloudinary files, 90-day notifications), email outbox and daily digests, and a 60-second sweep that auto-submits expired Learn homework timers.
 - Backend style: no shared logic helpers (verbose step-by-step functions instead; shared types and constants are fine), explicit `try/catch` in the same function logging the full error with `inspect(err, { depth: null })`, services return `{ outcome }` unions, and errors use `{ error: { code, message, fields? } }`.

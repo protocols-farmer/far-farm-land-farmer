@@ -17,7 +17,7 @@ try {
   }
   await pool.query("INSERT INTO email_subscriptions (user_id, topic, subscribed, changed_via) VALUES ($1,'platform_updates',true,'settings')", [ids.feadmmpreader]);
   // 1. Auth email (forgot password) through Mailpit.
-  const fp = await fetch(`${API}/auth/password/forgot`, { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3055" }, body: JSON.stringify({ email: "feadmmpreader@example.com" }) });
+  const fp = await fetch(`${API}/auth/password/forgot`, { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3055" }, body: JSON.stringify({ email: "feadmmpreader@example.com", turnstileToken: "XXXX.DUMMY.TOKEN.XXXX" }) });
   const auth = await waitFor("feadmmpreader@example.com", 1);
   check(`auth email (password reset) in Mailpit [${fp.status}]`, auth.some((m: any) => /password/i.test(m.Subject)), auth.map((m: any) => m.Subject));
   // 2. Log in writer, test email, then campaign.

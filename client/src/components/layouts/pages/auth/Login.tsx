@@ -327,7 +327,7 @@ const LoginFormContent = () => {
             </div>
 
             <div>
-              <SocialLogin />
+              <SocialLogin showLegalNotice />
             </div>
           </CardContent>
 

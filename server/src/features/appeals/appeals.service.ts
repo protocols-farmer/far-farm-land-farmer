@@ -14,8 +14,17 @@ import type { AppealStatusResult, AppealStatusView, SubmitAppealResult } from ".
 
 // Called by the login paths when they refuse a suspended or banned account.
 export const issueAppealToken = async (userId: string): Promise<string> => {
-  const appealToken = randomBytes(32).toString("base64url");
-  const appealTokenHash = createHash("sha256").update(appealToken).digest("hex");
+  let appealToken = "";
+  let appealTokenHash = "";
+  try {
+    appealToken = randomBytes(32).toString("base64url");
+    appealTokenHash = createHash("sha256").update(appealToken).digest("hex");
+  } catch (err) {
+    process.stderr.write(
+      `[APPEALS_TOKEN] Generating an appeal code for user ${userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   try {
     await redis.setWithExpiry(`${REDIS_KEY_PREFIX}appeal-token:${appealTokenHash}`, userId, APPEAL_TOKEN_TTL_SECONDS);
   } catch (err) {
@@ -44,7 +53,15 @@ type StatusRow = {
 // POST /appeals/status   { token }
 // ===========================================================================
 export const getAppealStatus = async (appealToken: string): Promise<AppealStatusResult> => {
-  const appealTokenHash = createHash("sha256").update(appealToken).digest("hex");
+  let appealTokenHash = "";
+  try {
+    appealTokenHash = createHash("sha256").update(appealToken).digest("hex");
+  } catch (err) {
+    process.stderr.write(
+      `[APPEALS_STATUS] Hashing an appeal code failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   let userId;
   try {
     userId = await redis.get(`${REDIS_KEY_PREFIX}appeal-token:${appealTokenHash}`);
@@ -169,7 +186,15 @@ export const getAppealStatus = async (appealToken: string): Promise<AppealStatus
 // The code is used up only when the appeal is saved, so a refused attempt (e.g. a typo
 // caught by validation) can be fixed and sent again.
 export const submitAppeal = async (appealToken: string, message: string): Promise<SubmitAppealResult> => {
-  const appealTokenHash = createHash("sha256").update(appealToken).digest("hex");
+  let appealTokenHash = "";
+  try {
+    appealTokenHash = createHash("sha256").update(appealToken).digest("hex");
+  } catch (err) {
+    process.stderr.write(
+      `[APPEALS_SUBMIT] Hashing an appeal code failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   const tokenKey = `${REDIS_KEY_PREFIX}appeal-token:${appealTokenHash}`;
   let userId;
   try {

@@ -287,7 +287,15 @@ export const saveHomeworkAnswerSheet = async (
   if (abortOutcome !== null) {
     return { outcome: abortOutcome };
   }
-  const detail = await getHomeworkDetail(ownerId, classId, homeworkId);
+  let detail;
+  try {
+    detail = await getHomeworkDetail(ownerId, classId, homeworkId);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_SHEET] Reading back homework ${homeworkId} after saving answer sheet failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (detail.outcome !== "found") {
     throw new Error(`Homework ${homeworkId} could not be read back after saving answer sheet`);
   }
@@ -363,10 +371,18 @@ export const uploadHomeworkReferenceFile = async (
   }
   displayName = displayName.slice(0, LEARN_FILE_NAME_MAX_LENGTH);
 
-  const inspected = await inspectHomeworkUpload(file.buffer, displayName, {
-    allowImages: false,
-    logTag: "LEARN_HW_REF_UPLOAD",
-  });
+  let inspected;
+  try {
+    inspected = await inspectHomeworkUpload(file.buffer, displayName, {
+      allowImages: false,
+      logTag: "LEARN_HW_REF_UPLOAD",
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_REF_UPLOAD] Inspecting reference file ${JSON.stringify(displayName)} for homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (inspected.outcome !== "ok") {
     return { outcome: inspected.outcome };
   }
@@ -701,7 +717,15 @@ export const suggestHomeworkAnswerSheet = async (
     return { outcome: "no_questions" };
   }
 
-  const credential = await resolveMemberAiCredential(ownerId, input.provider, input.model);
+  let credential;
+  try {
+    credential = await resolveMemberAiCredential(ownerId, input.provider, input.model);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_AI_SUGGEST] Resolving AI key for user ${ownerId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (credential.outcome !== "ready") {
     return credential;
   }
@@ -769,6 +793,10 @@ export const suggestHomeworkAnswerSheet = async (
       signal: AbortSignal.timeout(AI_GRADING_TIMEOUT_MS),
     });
   } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(credential.apiKey, "[REDACTED]");
+    process.stderr.write(
+      `[LEARN_HW_AI_SUGGEST] AI call (${credential.provider}/${credential.model}) for homework ${homeworkId} failed: ${detail}\n`,
+    );
     const problem = explainAiError(credential.provider, err, AI_GRADING_TIMEOUT_MS);
     return { outcome: "ai_problem", problem: problem };
   }
@@ -909,7 +937,15 @@ export const aiGradeHomeworkSubmission = async (
     process.stderr.write(`[LEARN_HW_AI_GRADE] Lazy auto-submit sweep failed: ${inspect(sweepErr, { depth: null })}\n`);
   }
 
-  const credential = await resolveMemberAiCredential(ownerId, input.provider, input.model);
+  let credential;
+  try {
+    credential = await resolveMemberAiCredential(ownerId, input.provider, input.model);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_AI_GRADE] Resolving AI key for user ${ownerId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (credential.outcome !== "ready") {
     return credential;
   }
@@ -1226,13 +1262,14 @@ export const aiGradeHomeworkSubmission = async (
           }
         }
 
-        const statusTag = hasUnreadable
-          ? "unreadable"
-          : hasImage && hasText
-            ? "mixed_files"
-            : hasImage
-              ? "image_attached"
-              : "text_extracted";
+        let statusTag = "text_extracted";
+        if (hasUnreadable) {
+          statusTag = "unreadable";
+        } else if (hasImage && hasText) {
+          statusTag = "mixed_files";
+        } else if (hasImage) {
+          statusTag = "image_attached";
+        }
         const safeFileNames = uploadedFiles.map((f) => f.file_name.replaceAll('"', "'")).join(", ");
         lines.push(`<uploaded_files count="${uploadedFiles.length}" names="${safeFileNames}" />`);
         lines.push(`<file_status>${statusTag}</file_status>`);
@@ -1257,6 +1294,10 @@ export const aiGradeHomeworkSubmission = async (
       signal: AbortSignal.timeout(AI_GRADING_TIMEOUT_MS),
     });
   } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(credential.apiKey, "[REDACTED]");
+    process.stderr.write(
+      `[LEARN_HW_AI_GRADE] AI call (${credential.provider}/${credential.model}) for submission ${submissionId} failed: ${detail}\n`,
+    );
     const problem = explainAiError(credential.provider, err, AI_GRADING_TIMEOUT_MS);
     return { outcome: "ai_problem", problem: problem };
   }
@@ -1420,7 +1461,15 @@ export const aiGradeHomeworkSubmission = async (
     return { outcome: abortOutcome };
   }
 
-  const loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  let loaded;
+  try {
+    loaded = await getHomeworkSubmission(ownerId, classId, homeworkId, submissionId);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_AI_GRADE] Reading back submission ${submissionId} after AI draft grading failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (loaded.outcome !== "found") {
     throw new Error(`AI-graded submission ${submissionId} could not be read back`);
   }
@@ -1503,7 +1552,15 @@ export const aiGradeAllHomeworkSubmissions = async (
     return { outcome: "no_marking_scheme" };
   }
 
-  const credential = await resolveMemberAiCredential(ownerId, input.provider, input.model);
+  let credential;
+  try {
+    credential = await resolveMemberAiCredential(ownerId, input.provider, input.model);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_AI_BATCH] Resolving AI key for user ${ownerId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (credential.outcome !== "ready") {
     return credential;
   }
@@ -1541,10 +1598,19 @@ export const aiGradeAllHomeworkSubmissions = async (
       continue;
     }
 
-    const graded = await aiGradeHomeworkSubmission(ownerId, classId, homeworkId, row.id, {
-      provider: credential.provider,
-      model: credential.model,
-    });
+    let graded;
+    try {
+      graded = await aiGradeHomeworkSubmission(ownerId, classId, homeworkId, row.id, {
+        provider: credential.provider,
+        model: credential.model,
+      });
+    } catch (err) {
+      const detail = inspect(err, { depth: null }).replaceAll(credential.apiKey, "[REDACTED]");
+      process.stderr.write(
+        `[LEARN_HW_AI_BATCH] AI grading submission ${row.id} failed: ${detail}\n`,
+      );
+      throw err;
+    }
 
     if (graded.outcome === "graded_draft") {
       gradedCount = gradedCount + 1;
@@ -1820,10 +1886,18 @@ export const extractHomeworkQuestionsFromFile = async (
   }
   displayName = displayName.slice(0, LEARN_FILE_NAME_MAX_LENGTH);
 
-  const inspected = await inspectHomeworkUpload(file.buffer, displayName, {
-    allowImages: false,
-    logTag: "LEARN_HW_AI_EXTRACT",
-  });
+  let inspected;
+  try {
+    inspected = await inspectHomeworkUpload(file.buffer, displayName, {
+      allowImages: false,
+      logTag: "LEARN_HW_AI_EXTRACT",
+    });
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_AI_EXTRACT] Inspecting uploaded file ${JSON.stringify(displayName)} for homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (inspected.outcome !== "ok") {
     return { outcome: inspected.outcome };
   }
@@ -1832,7 +1906,15 @@ export const extractHomeworkQuestionsFromFile = async (
     return { outcome: "unreadable_file" };
   }
 
-  const credential = await resolveMemberAiCredential(ownerId, input.provider, input.model);
+  let credential;
+  try {
+    credential = await resolveMemberAiCredential(ownerId, input.provider, input.model);
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_HW_AI_EXTRACT] Resolving AI key for user ${ownerId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (credential.outcome !== "ready") {
     if (credential.outcome === "no_key") {
       return { outcome: "no_key", provider: credential.provider };
@@ -1862,8 +1944,9 @@ export const extractHomeworkQuestionsFromFile = async (
       signal: AbortSignal.timeout(AI_EXTRACT_TIMEOUT_MS),
     });
   } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(credential.apiKey, "[REDACTED]");
     process.stderr.write(
-      `[LEARN_HW_AI_EXTRACT] AI call (${credential.provider}/${credential.model}) for homework ${homeworkId} failed: ${inspect(err, { depth: null })}\n`,
+      `[LEARN_HW_AI_EXTRACT] AI call (${credential.provider}/${credential.model}) for homework ${homeworkId} failed: ${detail}\n`,
     );
     return { outcome: "ai_failed", problem: explainAiError(credential.provider, err, AI_EXTRACT_TIMEOUT_MS) };
   }
@@ -1948,11 +2031,14 @@ export const extractHomeworkQuestionsFromFile = async (
       rawPointsField !== null &&
       rawPointsField !== undefined &&
       !(typeof rawPointsField === "string" && rawPointsField.trim() === "");
-    const rawPts = hasPoints
-      ? typeof rawPointsField === "number"
-        ? rawPointsField
-        : Number(rawPointsField)
-      : Number.NaN;
+    let rawPts = Number.NaN;
+    if (hasPoints) {
+      if (typeof rawPointsField === "number") {
+        rawPts = rawPointsField;
+      } else {
+        rawPts = Number(rawPointsField);
+      }
+    }
     const defaultPts = kind === "long" ? 5 : 1;
     const points =
       Number.isFinite(rawPts) && rawPts > 0
@@ -2005,8 +2091,14 @@ export const extractHomeworkQuestionsFromFile = async (
         }
       }
       validCorrect.sort((a, b) => a - b);
-      const finalCorrect =
-        validCorrect.length === 0 ? [0] : allowMultiple ? validCorrect : [validCorrect[0]!];
+      let finalCorrect: number[];
+      if (validCorrect.length === 0) {
+        finalCorrect = [0];
+      } else if (allowMultiple) {
+        finalCorrect = validCorrect;
+      } else {
+        finalCorrect = [validCorrect[0]!];
+      }
 
       normalizedQuestions.push({
         kind: "mcq",

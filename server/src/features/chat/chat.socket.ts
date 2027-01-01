@@ -375,8 +375,18 @@ const openConnection = (
   ws: WebSocket,
   verdict: { userId: string; username: string; sessionId: string; expiresAtMs: number; issuedAtMs: number },
 ): void => {
+  let connectionId = "";
+  try {
+    connectionId = randomUUID();
+  } catch (err) {
+    process.stderr.write(
+      `[CHAT_SOCKET] Generating connection id for user ${verdict.userId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    ws.close(1011, "Internal error");
+    return;
+  }
   const connection: ChatConnection = {
-    id: randomUUID(),
+    id: connectionId,
     userId: verdict.userId,
     username: verdict.username,
     sessionId: verdict.sessionId,
@@ -416,7 +426,11 @@ const openConnection = (
     });
   });
   ws.on("close", () => {
-    void closeConnection(connection);
+    void closeConnection(connection).catch((err: unknown) => {
+      process.stderr.write(
+        `[CHAT_SOCKET] Closing connection ${connection.id} of user ${connection.userId} failed: ${inspect(err, { depth: null })}\n`,
+      );
+    });
   });
   ws.on("error", (err: unknown) => {
     process.stderr.write(
@@ -1244,7 +1258,12 @@ export const attachChatSocket = (server: http.Server): void => {
     socket.on("error", (err: unknown) => {
       process.stderr.write(`[CHAT_SOCKET] Upgrade socket errored: ${inspect(err, { depth: null })}\n`);
     });
-    void handleUpgrade(req, socket, head);
+    void handleUpgrade(req, socket, head).catch((err: unknown) => {
+      process.stderr.write(`[CHAT_SOCKET] Upgrade failed: ${inspect(err, { depth: null })}\n`);
+      if (!socket.destroyed) {
+        socket.destroy();
+      }
+    });
   });
 
   heartbeatTimer = setInterval(() => {

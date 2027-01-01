@@ -454,14 +454,14 @@ export const suggestHomeworkAnswerSheetController = async (req: Request, res: Re
     return;
   }
   if (result.outcome === "no_key") {
-    const label =
-      result.provider === "gemini"
-        ? "Gemini"
-        : result.provider === "claude"
-          ? "Claude"
-          : result.provider === "openai"
-            ? "OpenAI"
-            : "Gemini, Claude, or OpenAI";
+    let label = "Gemini, Claude, or OpenAI";
+    if (result.provider === "gemini") {
+      label = "Gemini";
+    } else if (result.provider === "claude") {
+      label = "Claude";
+    } else if (result.provider === "openai") {
+      label = "OpenAI";
+    }
     res.status(409).json({
       error: { code: "AI_NO_KEY", message: `Add your ${label} API key in Learn settings to use AI grading.` },
     });
@@ -561,14 +561,14 @@ export const aiGradeSubmissionController = async (req: Request, res: Response): 
     return;
   }
   if (result.outcome === "no_key") {
-    const label =
-      result.provider === "gemini"
-        ? "Gemini"
-        : result.provider === "claude"
-          ? "Claude"
-          : result.provider === "openai"
-            ? "OpenAI"
-            : "Gemini, Claude, or OpenAI";
+    let label = "Gemini, Claude, or OpenAI";
+    if (result.provider === "gemini") {
+      label = "Gemini";
+    } else if (result.provider === "claude") {
+      label = "Claude";
+    } else if (result.provider === "openai") {
+      label = "OpenAI";
+    }
     res.status(409).json({
       error: { code: "AI_NO_KEY", message: `Add your ${label} API key in Learn settings to use AI grading.` },
     });
@@ -652,14 +652,14 @@ export const aiGradeAllController = async (req: Request, res: Response): Promise
     return;
   }
   if (result.outcome === "no_key") {
-    const label =
-      result.provider === "gemini"
-        ? "Gemini"
-        : result.provider === "claude"
-          ? "Claude"
-          : result.provider === "openai"
-            ? "OpenAI"
-            : "Gemini, Claude, or OpenAI";
+    let label = "Gemini, Claude, or OpenAI";
+    if (result.provider === "gemini") {
+      label = "Gemini";
+    } else if (result.provider === "claude") {
+      label = "Claude";
+    } else if (result.provider === "openai") {
+      label = "OpenAI";
+    }
     res.status(409).json({
       error: { code: "AI_NO_KEY", message: `Add your ${label} API key in Learn settings to use AI grading.` },
     });
@@ -861,14 +861,14 @@ export const extractHomeworkQuestionsController = async (req: Request, res: Resp
     return;
   }
   if (result.outcome === "no_key") {
-    const label =
-      result.provider === "gemini"
-        ? "Gemini"
-        : result.provider === "claude"
-          ? "Claude"
-          : result.provider === "openai"
-            ? "OpenAI"
-            : "Gemini, Claude, or OpenAI";
+    let label = "Gemini, Claude, or OpenAI";
+    if (result.provider === "gemini") {
+      label = "Gemini";
+    } else if (result.provider === "claude") {
+      label = "Claude";
+    } else if (result.provider === "openai") {
+      label = "OpenAI";
+    }
     res.status(409).json({
       error: { code: "AI_NO_KEY", message: `Add your ${label} API key in Learn settings to import questions with AI.` },
     });

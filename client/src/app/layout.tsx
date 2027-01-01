@@ -35,9 +35,9 @@ const mobalys = localFont({
 const siteConfig = {
   name: "Far Farm Land",
   description:
-    "Far Farm Land is a platform to share your ideas, project journeys, blogs, and resources. No we don't recommend using AI-generated fluff. We believe in human creativity and documentation.",
+    "Far Farm Land is a knowledge-sharing community and learning platform to publish projects, guides, blogs, discussions, opportunities, and study together in classes and personal libraries.",
   url: SITE_URL,
-  author: "New Nucleotide",
+  author: "Protocols Farmer",
 };
 
 export const viewport: Viewport = {
@@ -59,12 +59,14 @@ export const metadata: Metadata = {
   description: siteConfig.description,
   keywords: [
     "Far Farm Land",
+    "Knowledge Sharing Community",
     "Project Journey",
-    "Developer Blog",
-    "Open Source Community",
+    "Developer Guides",
+    "Technical Blogs",
+    "Study Classes",
+    "Personal Study Library",
+    "Tech Opportunities",
     "Human-Made Content",
-    "Tech Showcases",
-    "Programming Guides",
   ],
   authors: [{ name: siteConfig.author }],
   creator: siteConfig.author,

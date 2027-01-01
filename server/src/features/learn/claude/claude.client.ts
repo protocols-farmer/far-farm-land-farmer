@@ -164,7 +164,14 @@ export const checkClaudeKey = async (
   apiKey: string,
   options?: { skipProbe?: boolean },
 ): Promise<{ ok: true; syncedModels: ClaudeSyncedModels } | { ok: false; problem: ClaudeProblem }> => {
-  const claude = new Anthropic({ apiKey: apiKey, maxRetries: 0, timeout: CLAUDE_KEY_CHECK_TIMEOUT_MS });
+  let claude: Anthropic;
+  try {
+    claude = new Anthropic({ apiKey: apiKey, maxRetries: 0, timeout: CLAUDE_KEY_CHECK_TIMEOUT_MS });
+  } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_CLAUDE] Initializing Claude client failed: ${detail}\n`);
+    return { ok: false, problem: explainClaudeError(err, CLAUDE_KEY_CHECK_TIMEOUT_MS) };
+  }
   const chatRaw: { id: string; label: string }[] = [];
   const seen = new Set<string>();
   try {
@@ -229,8 +236,6 @@ export const checkClaudeKey = async (
 };
 
 export const streamClaudeAnswer = async (input: ClaudeAnswerInput): Promise<ClaudeAnswerResult> => {
-  const claude = new Anthropic({ apiKey: input.apiKey });
-
   // Anthropic requires strictly alternating user/assistant messages starting with user.
   // Collapse consecutive same-role turns and drop any leading assistant or trailing
   // unanswered user turn (e.g. from an earlier failed/stopped response).
@@ -274,6 +279,7 @@ export const streamClaudeAnswer = async (input: ClaudeAnswerInput): Promise<Clau
 
   let finalMessage;
   try {
+    const claude = new Anthropic({ apiKey: input.apiKey });
     const request: Anthropic.Beta.MessageCreateParamsStreaming = {
       model: input.model,
       max_tokens: CLAUDE_MAX_OUTPUT_TOKENS,
@@ -289,10 +295,8 @@ export const streamClaudeAnswer = async (input: ClaudeAnswerInput): Promise<Clau
     }
     finalMessage = await stream.finalMessage();
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_CLAUDE] Asking Claude (${input.model}) failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_CLAUDE] Asking Claude (${input.model}) failed: ${detail}\n`);
     throw err;
   }
 
@@ -330,7 +334,6 @@ export type ClaudeJsonResult = {
 };
 
 export const generateClaudeJson = async (input: ClaudeJsonInput): Promise<ClaudeJsonResult> => {
-  const claude = new Anthropic({ apiKey: input.apiKey });
   const contentBlocks: Anthropic.Beta.BetaContentBlockParam[] = [];
   for (const image of input.images) {
     contentBlocks.push({
@@ -346,6 +349,7 @@ export const generateClaudeJson = async (input: ClaudeJsonInput): Promise<Claude
 
   let message;
   try {
+    const claude = new Anthropic({ apiKey: input.apiKey });
     const request: Anthropic.Beta.MessageCreateParamsNonStreaming = {
       model: input.model,
       max_tokens: CLAUDE_MAX_OUTPUT_TOKENS,
@@ -355,10 +359,8 @@ export const generateClaudeJson = async (input: ClaudeJsonInput): Promise<Claude
     };
     message = await claude.beta.messages.create(request, { signal: input.signal });
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_CLAUDE] Generating JSON with Claude (${input.model}) failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_CLAUDE] Generating JSON with Claude (${input.model}) failed: ${detail}\n`);
     throw err;
   }
 

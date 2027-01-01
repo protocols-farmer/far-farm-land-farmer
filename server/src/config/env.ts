@@ -539,6 +539,14 @@ export const GOOGLE_ENABLED =
 export const GITHUB_ENABLED =
   GITHUB_CLIENT_ID !== "" && GITHUB_CLIENT_SECRET !== "";
 
+// Cloudflare Turnstile (bot check on public auth forms: register, forgot-password).
+// Leave empty in local dev / automated tests to skip verification; set to enforce
+// server-side siteverify on every request (fails closed on missing/invalid tokens
+// or Cloudflare outage).
+export const TURNSTILE_SECRET_KEY =
+  process.env["TURNSTILE_SECRET_KEY"]?.trim() || "";
+export const TURNSTILE_ENABLED = TURNSTILE_SECRET_KEY !== "";
+
 const missingVariables: string[] = [];
 
 if (Number.isNaN(PORT) || PORT < 1 || PORT > 65535) {
@@ -1220,6 +1228,19 @@ if ((TURN_KEY_ID === "") !== (TURN_KEY_API_TOKEN === "")) {
 if (IS_PRODUCTION && !TURN_ENABLED) {
   missingVariables.push("TURN_KEY_ID and TURN_KEY_API_TOKEN (required in production: the Cloudflare TURN key)");
 }
+if (IS_PRODUCTION && !TURNSTILE_ENABLED) {
+  missingVariables.push(
+    "TURNSTILE_SECRET_KEY (required in production: the Cloudflare Turnstile secret key)",
+  );
+}
+if (
+  IS_PRODUCTION &&
+  /^[123]x0000000000000000000000000000000AA$/.test(TURNSTILE_SECRET_KEY)
+) {
+  missingVariables.push(
+    "TURNSTILE_SECRET_KEY (cannot use Cloudflare's dummy test key in production)",
+  );
+}
 if (Number.isNaN(CALL_LIMIT_PER_ACCOUNT) || CALL_LIMIT_PER_ACCOUNT < 1) {
   missingVariables.push("CALL_LIMIT_PER_ACCOUNT (whole number, 1 or more)");
 }
@@ -1256,7 +1277,12 @@ if (!/^[a-z0-9_-]+(\/[a-z0-9_-]+)*$/.test(CLOUDINARY_FOLDER)) {
 
 if ((GOOGLE_CLIENT_ID === "") !== (GOOGLE_CLIENT_SECRET === "")) {
   missingVariables.push(
-    "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (set both, or leave both empty)",
+    "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (set both, or leave both empty outside production)",
+  );
+}
+if (IS_PRODUCTION && !GOOGLE_ENABLED) {
+  missingVariables.push(
+    "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (required in production)",
   );
 }
 if (Number.isNaN(GITHUB_CARD_LIMIT_PER_IP) || GITHUB_CARD_LIMIT_PER_IP < 1) {
@@ -1272,7 +1298,17 @@ if (
 }
 if ((GITHUB_CLIENT_ID === "") !== (GITHUB_CLIENT_SECRET === "")) {
   missingVariables.push(
-    "GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET (set both, or leave both empty)",
+    "GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET (set both, or leave both empty outside production)",
+  );
+}
+if (IS_PRODUCTION && !GITHUB_ENABLED) {
+  missingVariables.push(
+    "GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET (required in production)",
+  );
+}
+if (IS_PRODUCTION && !GITHUB_CARDS_ENABLED) {
+  missingVariables.push(
+    "GITHUB_TOKEN (required in production for GitHub cards on project pages)",
   );
 }
 

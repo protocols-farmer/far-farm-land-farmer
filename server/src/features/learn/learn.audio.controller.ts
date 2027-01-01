@@ -215,7 +215,14 @@ export const learnSttController = async (req: Request, res: Response): Promise<v
     return;
   }
 
-  const originalName = Buffer.from(file.originalname, "latin1").toString("utf8");
+  let originalName = file.originalname;
+  try {
+    originalName = Buffer.from(file.originalname, "latin1").toString("utf8");
+  } catch (err) {
+    process.stderr.write(
+      `[LEARN_AUDIO_STT] Decoding uploaded audio filename failed (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+  }
 
   let result;
   try {

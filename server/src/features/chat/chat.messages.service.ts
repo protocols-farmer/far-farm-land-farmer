@@ -147,7 +147,13 @@ export const sendMessage = async (
   const canMentionEveryone = !room.is_direct_message && (room.owner_id === userId || isModerator);
   const mentionsEveryone = canMentionEveryone && everyonePattern.test(input.content);
 
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_SEND] Getting a database connection for room ${roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   let messageId: string;
   try {
     await client.query("BEGIN");
@@ -487,7 +493,12 @@ export const postSystemMessage = async (roomId: string, actorId: string, text: s
 
 /** /dice: a number from 1 to 6, decided here (never by the browser). */
 export const rollDice = (): number => {
-  return randomInt(1, 7);
+  try {
+    return randomInt(1, 7);
+  } catch (err) {
+    process.stderr.write(`[CHAT_DICE] Generating a dice roll failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
 };
 
 export type RollDiceResult =
@@ -551,7 +562,13 @@ export const rollDiceInRoom = async (
       return { outcome: "not_friends" };
     }
   }
-  const rolled = randomInt(1, 7);
+  let rolled = 1;
+  try {
+    rolled = randomInt(1, 7);
+  } catch (err) {
+    process.stderr.write(`[CHAT_DICE] Generating a dice roll in room ${roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   let client;
   try {
     client = await pool.connect();
@@ -834,7 +851,13 @@ export const moderate = async (input: {
     why = ` Reason: "${input.reason}"`;
   }
 
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_MOD] Getting a database connection for room ${input.roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   let announcementText = "";
   let mutedUntil: Date | null = null;
   try {

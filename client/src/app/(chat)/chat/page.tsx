@@ -1,6 +1,13 @@
 // src/app/(chat)/chat/page.tsx
+import type { Metadata } from "next";
 import { Suspense } from "react";
 import ChatLobby from "@/components/layouts/pages/chat/ChatLobby";
+
+export const metadata: Metadata = {
+  title: "Chat",
+  description: "Public rooms, private class chats, direct messages, and voice/video calls on Far Farm Land.",
+  robots: { index: false, follow: false },
+};
 
 export default function ChatPage() {
   return (

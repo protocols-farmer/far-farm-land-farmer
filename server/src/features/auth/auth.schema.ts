@@ -34,6 +34,13 @@ const passwordField = z
     error: "Your password can't be only spaces.",
   });
 
+const turnstileTokenField = z
+  .string()
+  .trim()
+  .min(1, { error: "Please complete the verification check." })
+  .max(2048, { error: "Verification token is invalid." })
+  .optional();
+
 export const registerSchema = z
   .strictObject({
     email: emailField,
@@ -41,6 +48,7 @@ export const registerSchema = z
     confirmPassword: z
       .string({ error: "Please repeat your password." })
       .overwrite((value) => value.normalize("NFKC")),
+    turnstileToken: turnstileTokenField,
   })
   .refine((body) => body.password === body.confirmPassword, {
     error: "The passwords don't match.",
@@ -75,6 +83,7 @@ export const verifyEmailSchema = z.strictObject({
 
 export const forgotPasswordSchema = z.strictObject({
   email: emailField,
+  turnstileToken: turnstileTokenField,
 });
 
 export const resetPasswordSchema = z

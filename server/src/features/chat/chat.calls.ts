@@ -364,7 +364,13 @@ export const handleCallInvite = async (
     return;
   }
 
-  const callId = randomUUID();
+  let callId = "";
+  try {
+    callId = randomUUID();
+  } catch (err) {
+    process.stderr.write(`[CHAT_CALL] Generating call id for user ${connection.userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   const call: CallState = {
     callId: callId,
     roomId: roomId,

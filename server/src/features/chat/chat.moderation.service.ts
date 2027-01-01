@@ -317,7 +317,13 @@ export const closeReport = async (
   if (!(await isRoomModerator(roomId, userId))) {
     return { outcome: "not_moderator" };
   }
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_REPORT] Getting a database connection for report ${reportId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   try {
     await client.query("BEGIN");
     const existing = await client.query<{ status: string; offender_id: string | null }>(

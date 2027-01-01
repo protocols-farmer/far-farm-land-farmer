@@ -1,6 +1,7 @@
 //src/components/pages/auth/SocialLogin.tsx
 "use client";
 
+import Link from "next/link";
 import { FaGithub } from "react-icons/fa";
 import { Button } from "@/components/ui/button";
 import { API_URL } from "@/lib/api/client";
@@ -17,7 +18,13 @@ const GoogleIcon = () => (
 // A full page navigation, not fetch: the API redirects to Google/GitHub, then back to
 // /auth/oauth/:provider/callback, which sets the cookies and lands on /profile (or
 // /login?oauthError=... if something went wrong).
-export default function SocialLogin({ label = "Or continue with" }: { label?: string }) {
+export default function SocialLogin({
+  label = "Or continue with",
+  showLegalNotice = false,
+}: {
+  label?: string;
+  showLegalNotice?: boolean;
+}) {
   return (
     <div className="space-y-4">
       <div className="relative">
@@ -51,6 +58,26 @@ export default function SocialLogin({ label = "Or continue with" }: { label?: st
           </a>
         </Button>
       </div>
+
+      {showLegalNotice && (
+        <p className="text-center text-xs leading-relaxed text-muted-foreground">
+          By continuing, you agree to our{" "}
+          <Link
+            href="/terms"
+            className="text-primary hover:underline underline-offset-2"
+          >
+            Terms
+          </Link>{" "}
+          and{" "}
+          <Link
+            href="/privacy"
+            className="text-primary hover:underline underline-offset-2"
+          >
+            Privacy Policy
+          </Link>
+          .
+        </p>
+      )}
     </div>
   );
 }

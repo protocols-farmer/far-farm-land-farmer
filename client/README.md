@@ -12,7 +12,7 @@ pnpm install
 pnpm dev
 ```
 
-The app runs on `http://localhost:3000`. Make sure `NEXT_PUBLIC_API_URL` in `.env.local` points to the running server (`http://localhost:5000/api/v1` by default).
+The app runs on `http://localhost:3000`. Set `NEXT_PUBLIC_API_URL` (`http://localhost:5000/api/v1` by default), `NEXT_PUBLIC_SITE_URL`, and optional `NEXT_PUBLIC_TURNSTILE_SITE_KEY` in `.env.local` (see `.env.example`).
 
 If Turbopack times out on PostCSS on an external drive, start it with webpack instead:
 
@@ -43,7 +43,7 @@ client/src/
   styles/bookshelf.css        CSS variables and textures for Learn wooden shelves and book covers
   components/
     layouts/                  header, sidebar, footer, chat, learn, providers, pages/<feature>/
-    shared/                   reusable pieces (Page, PageHeader, MaintenanceGuard, flourishes)
+    shared/                   reusable pieces (Page, PageHeader, MaintenanceGuard, TurnstileWidget, flourishes)
     ui/                       shadcn/ui primitives
   hooks/                      shared hooks (useChatWebSocket, useDebounce, etc.)
   lib/

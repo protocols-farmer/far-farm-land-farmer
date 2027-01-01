@@ -62,7 +62,13 @@ export const editRoom = async (
     return { outcome: "unchanged", room: unchanged.room };
   }
 
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_ROOM_EDIT] Getting a database connection for room ${roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   try {
     await client.query("BEGIN");
     try {
@@ -75,7 +81,11 @@ export const editRoom = async (
     } catch (err) {
       const code = (err as { code?: unknown }).code;
       if (code === "23505") {
-        await client.query("ROLLBACK");
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackErr) {
+          process.stderr.write(`[CHAT_ROOM_EDIT] Rollback failed: ${inspect(rollbackErr, { depth: null })}\n`);
+        }
         return { outcome: "name_taken" };
       }
       throw err;
@@ -135,7 +145,13 @@ export const deleteRoom = async (userId: string, roomId: string): Promise<Delete
 
   let files: { public_id: string; resource_type: "image" | "video" | "raw" }[] = [];
   let memberIds: string[] = [];
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_ROOM_DELETE] Getting a database connection for room ${roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   try {
     await client.query("BEGIN");
     // Lock the room so nobody joins or uploads while it's being deleted.
@@ -218,7 +234,13 @@ export const transferRoom = async (userId: string, roomId: string, newOwnerId: s
 
   let newOwnerUsername = "";
   let announcementId: string | null = null;
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_ROOM_TRANSFER] Getting a database connection for room ${roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   try {
     await client.query("BEGIN");
     const target = await client.query<{ username: string }>(

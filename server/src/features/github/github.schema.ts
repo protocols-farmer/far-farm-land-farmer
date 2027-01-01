@@ -1,4 +1,5 @@
 // src/features/github/github.schema.ts
+import { inspect } from "node:util";
 import { z } from "zod";
 import {
   GITHUB_LINK_MAX_LENGTH,
@@ -18,11 +19,15 @@ export const githubCardQuerySchema = z.strictObject({
     .min(1, { error: "Please give a GitHub link." })
     .max(GITHUB_LINK_MAX_LENGTH, { error: "That link is too long." })
     .transform((value, ctx): GitHubTarget => {
+      if (!URL.canParse(value)) {
+        ctx.addIssue({ code: "custom", message: "That doesn't look like a GitHub link." });
+        return z.NEVER;
+      }
       let parsed: URL;
       try {
         parsed = new URL(value);
-      } catch {
-        // Not a URL at all: the issue below is the answer, nothing to log.
+      } catch (err) {
+        process.stderr.write(`[GITHUB_SCHEMA] Parsing GitHub link failed: ${inspect(err, { depth: null })}\n`);
         ctx.addIssue({ code: "custom", message: "That doesn't look like a GitHub link." });
         return z.NEVER;
       }

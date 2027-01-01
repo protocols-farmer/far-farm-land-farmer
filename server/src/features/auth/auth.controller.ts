@@ -95,6 +95,7 @@ import {
 } from "./auth.oauth.service.ts";
 import { linkOAuthIdentity } from "./auth.account.service.ts";
 import type { OAuthIdentity } from "./auth.oauth.service.ts";
+import { verifyTurnstileToken } from "./auth.turnstile.service.ts";
 import { sendAccountDeletedEmail } from "../email/email.service.ts";
 import {
   ACCESS_TOKEN_COOKIE,
@@ -163,6 +164,63 @@ export const registerController = async (
     return;
   }
 
+  let ipLimit;
+  try {
+    ipLimit = await redis.incrementInFixedWindow(
+      `${REDIS_KEY_PREFIX}rl:register:ip:${req.rateLimitIp}`,
+      REGISTER_LIMIT_WINDOW_SECONDS,
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[AUTH_REGISTER] Registration rate limit (ip) unavailable (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    res.status(503).json({
+      error: { code: "SERVICE_UNAVAILABLE", message: "Registration is temporarily unavailable. Please try again in a minute." },
+    });
+    return;
+  }
+  if (ipLimit.count > REGISTER_LIMIT_PER_IP) {
+    res.setHeader("Retry-After", String(ipLimit.ttlSeconds));
+    res.status(429).json({
+      error: {
+        code: "RATE_LIMITED",
+        message: "Too many registrations from your network. Please try again later.",
+        retryAfterSeconds: ipLimit.ttlSeconds,
+      },
+    });
+    return;
+  }
+
+  let turnstileResult;
+  try {
+    turnstileResult = await verifyTurnstileToken(parsed.data.turnstileToken, ip, "register");
+  } catch (err) {
+    process.stderr.write(
+      `[AUTH_REGISTER] Turnstile verification unavailable (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    res.status(503).json({
+      error: {
+        code: "SERVICE_UNAVAILABLE",
+        message: "Verification is temporarily unavailable. Please try again in a minute.",
+      },
+    });
+    return;
+  }
+  if (turnstileResult.outcome === "missing_token" || turnstileResult.outcome === "failed") {
+    if (turnstileResult.outcome === "failed") {
+      process.stderr.write(
+        `[AUTH_REGISTER] Turnstile check failed (requestId=${req.requestId}, codes=${turnstileResult.errorCodes.join(",") || "none"}).\n`,
+      );
+    }
+    res.status(400).json({
+      error: {
+        code: "BOT_CHECK_FAILED",
+        message: "Please complete the verification check and try again.",
+      },
+    });
+    return;
+  }
+
   let emailHash = "";
   try {
     emailHash = createHash("sha256").update(email).digest("hex");
@@ -198,33 +256,6 @@ export const registerController = async (
         code: "RATE_LIMITED",
         message: "Too many registration attempts for this email. Please try again later.",
         retryAfterSeconds: accountLimit.ttlSeconds,
-      },
-    });
-    return;
-  }
-
-  let ipLimit;
-  try {
-    ipLimit = await redis.incrementInFixedWindow(
-      `${REDIS_KEY_PREFIX}rl:register:ip:${req.rateLimitIp}`,
-      REGISTER_LIMIT_WINDOW_SECONDS,
-    );
-  } catch (err) {
-    process.stderr.write(
-      `[AUTH_REGISTER] Registration rate limit (ip) unavailable (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
-    );
-    res.status(503).json({
-      error: { code: "SERVICE_UNAVAILABLE", message: "Registration is temporarily unavailable. Please try again in a minute." },
-    });
-    return;
-  }
-  if (ipLimit.count > REGISTER_LIMIT_PER_IP) {
-    res.setHeader("Retry-After", String(ipLimit.ttlSeconds));
-    res.status(429).json({
-      error: {
-        code: "RATE_LIMITED",
-        message: "Too many registrations from your network. Please try again later.",
-        retryAfterSeconds: ipLimit.ttlSeconds,
       },
     });
     return;
@@ -1257,6 +1288,36 @@ export const forgotPasswordController = async (
         code: "RATE_LIMITED",
         message: "Too many emails requested from your network. Please try again later.",
         retryAfterSeconds: ipLimit.ttlSeconds,
+      },
+    });
+    return;
+  }
+
+  let turnstileResult;
+  try {
+    turnstileResult = await verifyTurnstileToken(parsed.data.turnstileToken, ip, "forgot-password");
+  } catch (err) {
+    process.stderr.write(
+      `[AUTH_RESET_REQUEST] Turnstile verification unavailable (requestId=${req.requestId}): ${inspect(err, { depth: null })}\n`,
+    );
+    res.status(503).json({
+      error: {
+        code: "SERVICE_UNAVAILABLE",
+        message: "Verification is temporarily unavailable. Please try again in a minute.",
+      },
+    });
+    return;
+  }
+  if (turnstileResult.outcome === "missing_token" || turnstileResult.outcome === "failed") {
+    if (turnstileResult.outcome === "failed") {
+      process.stderr.write(
+        `[AUTH_RESET_REQUEST] Turnstile check failed (requestId=${req.requestId}, codes=${turnstileResult.errorCodes.join(",") || "none"}).\n`,
+      );
+    }
+    res.status(400).json({
+      error: {
+        code: "BOT_CHECK_FAILED",
+        message: "Please complete the verification check and try again.",
       },
     });
     return;

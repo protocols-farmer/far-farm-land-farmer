@@ -1,10 +1,10 @@
 // src/app/(main)/terms/page.tsx
-import { Metadata } from "next";
+import type { Metadata } from "next";
 import LegalPage from "@/components/shared/LegalPage";
 
 export const metadata: Metadata = {
   title: "Terms of service",
-  description: "The rules for using Far Farm Land.",
+  description: "The rules for using Far Farm Land's community, chat, calls, opportunities, and Learn spaces.",
 };
 
 export default function TermsPage() {
@@ -12,70 +12,85 @@ export default function TermsPage() {
     <LegalPage
       title="Terms of service"
       description="The agreement between you and Far Farm Land when you use the site. Please read it: by creating an account or using the site, you accept it."
-      lastUpdated="December 17, 2026"
+      lastUpdated="December 31, 2026"
       sections={[
         {
           title: "What Far Farm Land is",
-          body: "Far Farm Land is a community for people who build with technology on farms and around agriculture. Members share projects, guides, articles, discussions and resources, comment on each other's work, and post job and work opportunities.",
+          body: "Far Farm Land is a knowledge-sharing community and learning platform where people publish projects, step-by-step guides, blogs, articles, showcases, discussions, and resources, connect in real-time chat and 1-to-1 calls, share job and contract opportunities, and study together in personal libraries and classes.",
         },
         {
           title: "Your account",
           body: [
-            "You need an account to post, comment, like, save, follow or report. You can sign up with an email address and a password, or with Google or GitHub.",
-            "Some things, such as posting and commenting, need a verified email address. You are responsible for what happens on your account: keep your password to yourself, and tell us if you think someone else is using it. You can see and end your active sessions in your settings.",
+            "You need an account to post, comment, like, save, follow, chat, call, report, or use Learn. You can sign up with an email address and a password, or with Google or GitHub.",
+            "Creating content, sending messages, uploading files, and creating classes or homework require a verified email address. You are responsible for what happens on your account: keep your password to yourself, and tell us if you think someone else is using it. You can view and end your active sessions any time in Settings.",
           ],
         },
         {
           title: "Your content",
           body: [
-            "You keep the rights to what you post. By posting it, you let Far Farm Land store it, show it to visitors, and make the copies needed to run the site (for example resized pictures and backups).",
-            "Only post what you have the right to share. Don't post other people's work as your own, and give credit where it is due.",
+            "You keep the rights to what you post and upload. By publishing public content, you let Far Farm Land store it, display it to visitors, and make the technical copies needed to run the site (such as resized images, search indexes, and backups).",
+            "Only post or upload material you have the right to share, including PDFs, documents, code files, and audio clips in Learn or Chat. Don't pass off other people's work as your own, and give credit where it is due.",
           ],
         },
         {
           title: "Drafts and publishing",
-          body: "A draft is visible only to you. Publishing a post makes it public, and a published post can't be turned back into a draft (you can still edit or delete it).",
+          body: "A post draft is visible only to you. Publishing makes it public, and a published post cannot be turned back into a draft (you can still edit or delete it). Similarly, homework questions in Learn lock once published so every student sees the same assignment.",
         },
         {
-          title: "When you delete your account",
+          title: "Chat, rooms and calls",
           body: [
-            "When you delete your account, you are logged out everywhere and your profile is hidden straight away. The account itself is deleted for good 30 days later. Until then you can change your mind: log in and choose \"Keep my account\", and everything comes back as it was.",
-            "Deleting your account removes your profile, your sign-in details, your likes, saves and follows. Posts, comments and opportunities you published stay on the site so that conversations and guides other people rely on still make sense, but they are shown as written by a \"Deleted user\" (from the moment you delete your account) and are no longer linked to you once it is gone. If you want them gone too, delete them before you delete your account.",
+            "Verified members can create public chat rooms and appoint moderators to manage room rules, timeouts, kicks, bans, and message reports. Direct messages and 1-to-1 voice/video calls are available between friends, and blocking works both ways.",
+            "Private class chat rooms are tied to class membership: leaving, being removed, or being banned from a class immediately revokes access to that class's chat room.",
+          ],
+        },
+        {
+          title: "Learn, classes, homework and BYOK AI",
+          body: [
+            "Learn provides personal study libraries, read-only share links, independent study classes, and homework tools. Far Farm Land is a community learning platform, not an accredited school, and class owners are solely responsible for their class materials, assignments, grading decisions, and appeals.",
+            "All AI features in Learn (AI tutor, Whole-app mode, AI audio voices/transcription, draft question extraction, rubric suggestions, and AI draft grading) run strictly on API keys that you provide directly to Google Gemini, Anthropic Claude, or OpenAI. You are responsible for your own API provider account, billing, usage limits, and compliance with that provider's terms.",
+            "AI responses and AI-drafted homework grades can be inaccurate or incomplete. You are responsible for reviewing AI outputs before relying on them; teachers must review, save, and explicitly release grades to students.",
           ],
         },
         {
           title: "Opportunities",
           body: [
-            "Members can post jobs, internships, seasonal work, contracts and volunteer work. Opportunities from members are checked by a reviewer before they are public; content creators and admins publish directly.",
-            "When you post an opportunity you promise that it is real, that you are allowed to post it, and that the pay and details are honest. Never ask applicants to pay to apply or to get the job.",
-            "Far Farm Land does not hire anyone and is not part of any agreement between a poster and an applicant. Check an employer before sharing personal documents, and report anything that looks wrong. Several reports hide an opportunity until a reviewer looks at it.",
+            "Members can post jobs, internships, contracts, gigs, and volunteer roles. Opportunities from regular members are reviewed before becoming public; content creators and admins publish directly.",
+            "When you post an opportunity you promise that it is real, that you are allowed to post it, and that the pay and details are honest. Never ask applicants to pay to apply or get hired.",
+            "Far Farm Land does not hire anyone and is not part of any agreement between a poster and an applicant. Verify an employer before sharing personal documents, and report anything suspicious. Multiple reports hold an opportunity for review.",
+          ],
+        },
+        {
+          title: "When you delete your account",
+          body: [
+            "When you delete your account, you are logged out everywhere and your profile is hidden immediately. The account is permanently deleted 30 days later; until then, logging in lets you choose \"Keep my account\" to restore it.",
+            "Permanent deletion removes your profile, sign-in credentials, encrypted AI keys, personal Learn shelves/files/AI chats, notifications, likes, saves, and follows. Published posts, comments, opportunities, and chat messages remain as \"Deleted user\" (not linked to you) so community guides and discussions stay intact. Delete them beforehand if you want them removed too.",
           ],
         },
         {
           title: "What's not allowed",
-          body: "The acceptable use policy lists what isn't allowed. In short:",
+          body: "Our Acceptable Use Policy sets out what isn't allowed. In short:",
           points: [
-            "harassment, hate, threats or sharing someone's private information;",
-            "spam, scams, fake opportunities and misleading content;",
-            "malware, or attacking, overloading or scraping the site;",
-            "pretending to be someone else, or getting around a ban.",
+            "harassment, hate, threats, or sharing someone's private information;",
+            "spam, scams, fake opportunities, or misleading content;",
+            "malware, exploit files, automated scraping, or attacking/overloading the site;",
+            "impersonating others, abusing stolen API keys, or evading bans.",
           ],
         },
         {
-          title: "Moderation",
-          body: "We may edit, hide or remove content, and limit, suspend or ban accounts that break these terms or harm the community. When we can, we tell you why. Some limits are automatic, such as how many posts, comments or opportunities can be created in a short time.",
+          title: "Moderation and appeals",
+          body: "We may edit, hide, or remove content, and limit, suspend, or ban accounts that break these terms or harm the community. When we take action against your account or content, we explain why, and you can submit an appeal from the Appeals page. Some protections are automatic, including rate limits on logins, messages, posts, and uploads.",
         },
         {
-          title: "Links and other sites",
-          body: "Posts and opportunities can link to other websites, and project pages can show public information from GitHub. We don't control those sites and aren't responsible for them.",
+          title: "Links and third-party services",
+          body: "Posts, opportunities, and Learn materials can link to external websites, and projects can display public GitHub repository information. We don't control external sites or third-party AI providers and aren't responsible for their availability or content.",
         },
         {
           title: "No guarantees",
-          body: "Far Farm Land is offered as it is. We work to keep it running and your data safe, but we can't promise it will always be available or free of mistakes, and we aren't responsible for advice, guides or opportunities posted by members. Follow guides at your own risk, especially when they involve machinery, electricity or chemicals.",
+          body: "Far Farm Land is provided as is. We work hard to keep it reliable and secure, but we can't guarantee uninterrupted availability or error-free software, and we aren't responsible for advice, guides, code, classes, AI outputs, or opportunities posted by members. Follow community guides and run shared code at your own risk.",
         },
         {
           title: "Changes to these terms",
-          body: "We may update these terms as the site grows. When a change matters, we'll say so on the site before it applies. Using the site after that means you accept the new terms.",
+          body: "We may update these terms as Far Farm Land grows. When a change matters, we'll announce it on the site before it takes effect. Continuing to use the site after that means you accept the updated terms.",
         },
         {
           title: "Contact",

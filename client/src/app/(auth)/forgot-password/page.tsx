@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import GuestOnly from "@/components/layouts/pages/auth/GuestOnly";
+import TurnstileWidget, { isTurnstileEnabled } from "@/components/shared/TurnstileWidget";
 import { cn } from "@/lib/utils";
 
 function ForgotPasswordContent() {
@@ -38,6 +39,8 @@ function ForgotPasswordContent() {
   const [formError, setFormError] = useState<string | null>(null);
   const [resendAt, setResendAt] = useState<number | null>(null);
   const [sentTo, setSentTo] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
   const secondsLeft = useCountdown(resendAt);
 
   const {
@@ -52,12 +55,27 @@ function ForgotPasswordContent() {
 
   const send = async (email: string) => {
     setFormError(null);
+    if (isTurnstileEnabled && !turnstileToken) {
+      setFormError("Please complete the verification check before requesting a reset link.");
+      return;
+    }
     try {
-      const data = await forgotPassword.mutateAsync({ email });
+      const data = await forgotPassword.mutateAsync({
+        email,
+        ...(turnstileToken ? { turnstileToken } : {}),
+      });
       setSentMessage(data.message);
       setSentTo(email);
       setResendAt(deadlineIn(data.nextAllowedInSeconds));
+      if (isTurnstileEnabled) {
+        setTurnstileToken(null);
+        setTurnstileReset((n) => n + 1);
+      }
     } catch (error) {
+      if (isTurnstileEnabled) {
+        setTurnstileToken(null);
+        setTurnstileReset((n) => n + 1);
+      }
       if (applyApiFieldErrors(error, setError, ["email"])) return;
       setFormError(getErrorMessage(error));
     }
@@ -82,6 +100,12 @@ function ForgotPasswordContent() {
             <p className="text-xs text-muted-foreground">
               The link works once. Didn&apos;t get it? Check your spam folder.
             </p>
+            <TurnstileWidget
+              action="forgot-password"
+              resetSignal={turnstileReset}
+              onToken={setTurnstileToken}
+              className="pt-1"
+            />
           </CardContent>
           <CardFooter className="flex flex-col gap-3">
             <Button
@@ -152,6 +176,13 @@ function ForgotPasswordContent() {
                 </p>
               )}
             </div>
+
+            <TurnstileWidget
+              action="forgot-password"
+              resetSignal={turnstileReset}
+              onToken={setTurnstileToken}
+              className="pt-1"
+            />
           </CardContent>
           <CardFooter className="mt-6 flex flex-col gap-3">
             <Button

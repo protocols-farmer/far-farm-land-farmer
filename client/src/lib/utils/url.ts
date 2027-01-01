@@ -1,7 +1,14 @@
 // src/lib/utils/url.ts
 import type { PostCategory } from "@/lib/features/posts/postTypes";
 
-export const SITE_URL = "https://far-farm-land.vercel.app";
+const rawSiteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "")
+  .trim()
+  .replace(/\/+$/, "");
+
+export const SITE_URL =
+  rawSiteUrl.startsWith("http://") || rawSiteUrl.startsWith("https://")
+    ? rawSiteUrl
+    : "https://far-farm-land.vercel.app";
 
 export const getPostHref = (postId: string) => `/posts/${postId}`;
 

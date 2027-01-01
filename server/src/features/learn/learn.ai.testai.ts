@@ -9,6 +9,7 @@
 // Questions: "[slow]" answers slowly (for stopping), "[fail]" fails after the first
 // words, "[busy]" fails at once as a busy AI, "[decline]" declines.
 
+import { inspect } from "node:util";
 import type { LearnAiModelOption, LearnAiProvider, LearnAiSyncedModels } from "./learn.types.ts";
 
 // Offline test fixtures returned ONLY when checkTestKey() runs under NODE_ENV=test.
@@ -197,7 +198,12 @@ export const streamTestAnswer = async (input: {
     if (start === 0 && question.includes("[fail]")) {
       throw new Error("The test AI failed on purpose.");
     }
-    await new Promise((resolve) => setTimeout(resolve, pause));
+    try {
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    } catch (err) {
+      process.stderr.write(`[LEARN_TEST_AI] Pausing test AI stream failed: ${inspect(err, { depth: null })}\n`);
+      throw err;
+    }
   }
   return { ending: "complete", model: input.model, inputTokens: input.prompt.length, outputTokens: answer.length };
 };
@@ -312,12 +318,12 @@ export const generateTestJson = async (input: {
       const pos = match[2] ?? "1";
       const kind = match[3] ?? "short";
       const pts = match[4] ?? "1";
-      const sourceNote =
-        privDocs.length > 0
-          ? ` (using private doc: ${privDocs.join(", ")})`
-          : refDocs.length > 0
-            ? ` (using class doc: ${refDocs.join(", ")})`
-            : "";
+      let sourceNote = "";
+      if (privDocs.length > 0) {
+        sourceNote = ` (using private doc: ${privDocs.join(", ")})`;
+      } else if (refDocs.length > 0) {
+        sourceNote = ` (using class doc: ${refDocs.join(", ")})`;
+      }
       rubrics.push({
         questionId: qId,
         modelAnswer: `Suggested model answer for Q${pos} (${kind}).`,

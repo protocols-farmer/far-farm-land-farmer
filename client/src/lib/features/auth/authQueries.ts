@@ -82,7 +82,12 @@ export const useMe = () => useQuery(meQueryOptions);
 
 // ---------------------------------------------------------------- register / login
 
-export type RegisterBody = { email: string; password: string; confirmPassword: string };
+export type RegisterBody = {
+  email: string;
+  password: string;
+  confirmPassword: string;
+  turnstileToken?: string;
+};
 type RegisterResponse = { user: User | null; verificationEmailSent: boolean };
 
 export const useRegister = () => {
@@ -179,7 +184,7 @@ export const useVerifyEmail = () => {
 
 export const useForgotPassword = () =>
   useMutation({
-    mutationFn: (body: { email: string }) =>
+    mutationFn: (body: { email: string; turnstileToken?: string }) =>
       apiRequest<{ message: string; nextAllowedInSeconds: number }>("/auth/password/forgot", {
         method: "POST",
         json: body,

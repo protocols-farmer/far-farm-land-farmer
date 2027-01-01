@@ -70,8 +70,10 @@ export const explainGeminiError = (err: unknown, timeoutMs?: number): GeminiProb
         if (typeof parsed.error?.status === "string" && parsed.error.status.trim() !== "") {
           providerStatus = parsed.error.status.trim();
         }
-      } catch {
-        // Keep rawText as-is if it isn't valid JSON.
+      } catch (parseErr) {
+        process.stderr.write(
+          `[LEARN_GEMINI] Parsing Gemini error JSON failed: ${inspect(parseErr, { depth: null })}\n`,
+        );
       }
     }
     const cleanDetail = providerMessage.replace(/\s+/g, " ").slice(0, 400);
@@ -151,9 +153,9 @@ export const explainGeminiError = (err: unknown, timeoutMs?: number): GeminiProb
 export const checkGeminiKey = async (
   apiKey: string,
 ): Promise<{ ok: true; syncedModels: GeminiSyncedModels } | { ok: false; problem: GeminiProblem }> => {
-  const gemini = new GoogleGenAI({ apiKey: apiKey, apiVersion: "v1beta" });
   const rawModels: { id: string; label: string; methods: string[] }[] = [];
   try {
+    const gemini = new GoogleGenAI({ apiKey: apiKey, apiVersion: "v1beta" });
     const pager = await gemini.models.list({
       config: { pageSize: 100, abortSignal: AbortSignal.timeout(GEMINI_KEY_CHECK_TIMEOUT_MS) },
     });
@@ -255,10 +257,6 @@ export const checkGeminiKey = async (
 };
 
 export const streamGeminiAnswer = async (input: GeminiAnswerInput): Promise<GeminiAnswerResult> => {
-  // Use v1beta everywhere so every model synced from v1beta models.list (including
-  // *-latest aliases and preview models) works consistently.
-  const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
-
   // Collapse consecutive same-role turns and strip any trailing unanswered user turn.
   const sanitizedHistory: { role: "user" | "assistant"; content: string }[] = [];
   for (const message of input.history) {
@@ -295,6 +293,9 @@ export const streamGeminiAnswer = async (input: GeminiAnswerInput): Promise<Gemi
   let answeredBy = input.model;
   let promptBlocked = false;
   try {
+    // Use v1beta everywhere so every model synced from v1beta models.list (including
+    // *-latest aliases and preview models) works consistently.
+    const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
     const response = await gemini.models.generateContentStream({
       model: input.model,
       contents: contents,
@@ -329,10 +330,8 @@ export const streamGeminiAnswer = async (input: GeminiAnswerInput): Promise<Gemi
       }
     }
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_GEMINI] Asking Gemini (${input.model}) failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_GEMINI] Asking Gemini (${input.model}) failed: ${detail}\n`);
     throw err;
   }
 
@@ -364,7 +363,6 @@ export type GeminiJsonResult = {
 };
 
 export const generateGeminiJson = async (input: GeminiJsonInput): Promise<GeminiJsonResult> => {
-  const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
   const parts: Part[] = [];
   for (const image of input.images) {
     parts.push({ inlineData: { mimeType: image.mimeType, data: image.base64 } });
@@ -373,6 +371,7 @@ export const generateGeminiJson = async (input: GeminiJsonInput): Promise<Gemini
 
   let response;
   try {
+    const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
     response = await gemini.models.generateContent({
       model: input.model,
       contents: [{ role: "user", parts: parts }],
@@ -384,10 +383,8 @@ export const generateGeminiJson = async (input: GeminiJsonInput): Promise<Gemini
       },
     });
   } catch (err) {
-    if (!input.signal.aborted) {
-      const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
-      process.stderr.write(`[LEARN_GEMINI] Generating JSON with Gemini (${input.model}) failed: ${detail}\n`);
-    }
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_GEMINI] Generating JSON with Gemini (${input.model}) failed: ${detail}\n`);
     throw err;
   }
 
@@ -435,10 +432,10 @@ export type GeminiTtsResult =
   | { outcome: "empty" };
 
 export const synthesizeGeminiSpeech = async (input: GeminiTtsInput): Promise<GeminiTtsResult> => {
-  // Gemini TTS speechConfig requires the v1beta endpoint.
-  const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
   let response;
   try {
+    // Gemini TTS speechConfig requires the v1beta endpoint.
+    const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
     response = await gemini.models.generateContent({
       model: input.model,
       contents: [
@@ -481,52 +478,60 @@ export const synthesizeGeminiSpeech = async (input: GeminiTtsInput): Promise<Gem
     return { outcome: "empty" };
   }
 
-  const raw = Buffer.from(audioData, "base64");
+  let wavBuffer: Buffer;
   const answeredBy =
     typeof response.modelVersion === "string" && response.modelVersion !== "" ? response.modelVersion : input.model;
+  try {
+    const raw = Buffer.from(audioData, "base64");
 
-  // Some Gemini TTS models return ready-to-play audio/wav, while preview models return
-  // raw 16-bit PCM (audio/l16; rate=24000; channels=1). Wrap raw PCM in a 44-byte WAV header.
-  if (audioMime.includes("wav") || raw.subarray(0, 4).toString("ascii") === "RIFF") {
-    return { outcome: "audio", wavBuffer: raw, model: answeredBy };
-  }
+    // Some Gemini TTS models return ready-to-play audio/wav, while preview models return
+    // raw 16-bit PCM (audio/l16; rate=24000; channels=1). Wrap raw PCM in a 44-byte WAV header.
+    if (audioMime.includes("wav") || raw.subarray(0, 4).toString("ascii") === "RIFF") {
+      wavBuffer = raw;
+    } else {
+      let sampleRate = 24000;
+      let channels = 1;
+      const rateMatch = /rate=(\d+)/i.exec(audioMime);
+      if (rateMatch?.[1] !== undefined) {
+        const parsedRate = Number(rateMatch[1]);
+        if (Number.isFinite(parsedRate) && parsedRate >= 8000 && parsedRate <= 96000) {
+          sampleRate = parsedRate;
+        }
+      }
+      const chMatch = /channels=(\d+)/i.exec(audioMime);
+      if (chMatch?.[1] !== undefined) {
+        const parsedCh = Number(chMatch[1]);
+        if (parsedCh === 1 || parsedCh === 2) {
+          channels = parsedCh;
+        }
+      }
 
-  let sampleRate = 24000;
-  let channels = 1;
-  const rateMatch = /rate=(\d+)/i.exec(audioMime);
-  if (rateMatch?.[1] !== undefined) {
-    const parsedRate = Number(rateMatch[1]);
-    if (Number.isFinite(parsedRate) && parsedRate >= 8000 && parsedRate <= 96000) {
-      sampleRate = parsedRate;
+      const bitsPerSample = 16;
+      const byteRate = sampleRate * channels * (bitsPerSample / 8);
+      const blockAlign = channels * (bitsPerSample / 8);
+      const header = Buffer.alloc(44);
+      header.write("RIFF", 0, "ascii");
+      header.writeUInt32LE(36 + raw.length, 4);
+      header.write("WAVE", 8, "ascii");
+      header.write("fmt ", 12, "ascii");
+      header.writeUInt32LE(16, 16);
+      header.writeUInt16LE(1, 20);
+      header.writeUInt16LE(channels, 22);
+      header.writeUInt32LE(sampleRate, 24);
+      header.writeUInt32LE(byteRate, 28);
+      header.writeUInt16LE(blockAlign, 32);
+      header.writeUInt16LE(bitsPerSample, 34);
+      header.write("data", 36, "ascii");
+      header.writeUInt32LE(raw.length, 40);
+      wavBuffer = Buffer.concat([header, raw]);
     }
-  }
-  const chMatch = /channels=(\d+)/i.exec(audioMime);
-  if (chMatch?.[1] !== undefined) {
-    const parsedCh = Number(chMatch[1]);
-    if (parsedCh === 1 || parsedCh === 2) {
-      channels = parsedCh;
-    }
+  } catch (err) {
+    const detail = inspect(err, { depth: null }).replaceAll(input.apiKey, "[REDACTED]");
+    process.stderr.write(`[LEARN_GEMINI_TTS] Decoding speech audio from ${input.model} failed: ${detail}\n`);
+    throw err;
   }
 
-  const bitsPerSample = 16;
-  const byteRate = sampleRate * channels * (bitsPerSample / 8);
-  const blockAlign = channels * (bitsPerSample / 8);
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0, "ascii");
-  header.writeUInt32LE(36 + raw.length, 4);
-  header.write("WAVE", 8, "ascii");
-  header.write("fmt ", 12, "ascii");
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(channels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(blockAlign, 32);
-  header.writeUInt16LE(bitsPerSample, 34);
-  header.write("data", 36, "ascii");
-  header.writeUInt32LE(raw.length, 40);
-
-  return { outcome: "audio", wavBuffer: Buffer.concat([header, raw]), model: answeredBy };
+  return { outcome: "audio", wavBuffer: wavBuffer, model: answeredBy };
 };
 
 export type GeminiSttInput = {
@@ -544,7 +549,6 @@ export type GeminiSttResult = {
 };
 
 export const transcribeGeminiAudio = async (input: GeminiSttInput): Promise<GeminiSttResult> => {
-  const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
   let prompt = "Transcribe this audio accurately with clear punctuation and paragraph breaks where appropriate. Output only the transcript text.";
   if (input.languageHint !== undefined && input.languageHint.trim() !== "") {
     prompt = `Transcribe this audio (spoken language hint: ${input.languageHint.trim()}) accurately with clear punctuation and paragraph breaks. Output only the transcript text.`;
@@ -552,6 +556,7 @@ export const transcribeGeminiAudio = async (input: GeminiSttInput): Promise<Gemi
 
   let response;
   try {
+    const gemini = new GoogleGenAI({ apiKey: input.apiKey, apiVersion: "v1beta" });
     response = await gemini.models.generateContent({
       model: input.model,
       contents: [

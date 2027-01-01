@@ -440,7 +440,15 @@ export const createRoom = async (
   ownerId: string,
   input: { name: string; description: string | null; category: ChatRoomCategory; slowModeSeconds: number },
 ): Promise<CreateRoomResult> => {
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(
+      `[CHAT_ROOM_CREATE] Getting a database connection for user ${ownerId} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   try {
     await client.query("BEGIN");
     let roomResult;
@@ -455,7 +463,11 @@ export const createRoom = async (
     } catch (err) {
       const code = (err as { code?: unknown }).code;
       if (code === "23505") {
-        await client.query("ROLLBACK");
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackErr) {
+          process.stderr.write(`[CHAT_ROOM_CREATE] Rollback failed: ${inspect(rollbackErr, { depth: null })}\n`);
+        }
         return { outcome: "name_taken" };
       }
       throw err;
@@ -524,7 +536,13 @@ export const joinRoom = async (userId: string, roomId: string, textColor: string
     return { outcome: "banned" };
   }
 
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_JOIN] Getting a database connection for room ${roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   let joinMessageId: string | null = null;
   let isNewMember = false;
   try {
@@ -652,7 +670,13 @@ export const leaveRoom = async (userId: string, roomId: string): Promise<LeaveRo
   if (room.owner_id === userId) {
     return { outcome: "is_owner" };
   }
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_LEAVE] Getting a database connection for room ${roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   try {
     await client.query("BEGIN");
     const deleted = await client.query(`DELETE FROM chat_members WHERE room_id = $1 AND user_id = $2 RETURNING user_id`, [
@@ -710,7 +734,13 @@ export const setSlowMode = async (userId: string, roomId: string, seconds: numbe
   if (seconds === 0) {
     announcementText = "Slow mode is off.";
   }
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_SLOW_MODE] Getting a database connection for room ${roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   let announcementId: string | null = null;
   try {
     await client.query("BEGIN");
@@ -969,7 +999,13 @@ export const setMemberPermissions = async (
     }
     detail = labels.join(", ");
   }
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_PERMISSIONS] Getting a database connection for room ${roomId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   try {
     await client.query("BEGIN");
     await client.query(`UPDATE chat_members SET permissions = $3 WHERE room_id = $1 AND user_id = $2`, [

@@ -1,6 +1,6 @@
 # Far Farm Land: project summary
 
-*Written 2026-12-18, updated 2026-12-30. What has been built, how, and the rules it follows. Meant to let a new
+*Written 2026-12-18, updated 2026-12-31. What has been built, how, and the rules it follows. Meant to let a new
 person (or a new AI session) understand the project without rereading every file.*
 
 Far Farm Land is a knowledge-sharing community and learning platform ("social media for brains" — "Far Farm Land" is simply the brand name, not a farming site). People share what they build and learn (projects, guides, blogs, articles, discussions), study together in libraries and classes with a BYOK AI tutor, follow each other, chat and call, find opportunities (jobs and contracts), and read official app updates. Staff moderate it through an admin area.
@@ -131,7 +131,7 @@ far-farm-land/
       │                          about, contact, privacy, terms, aup, security
       ├─ styles/bookshelf.css    dedicated CSS variables & textures for wooden shelves and book covers
       ├─ components/layouts/pages/<feature>/   the screens
-      ├─ components/shared/      shared pieces (Page, PageHeader, EmptyState, MaintenanceGuard, banners…,
+      ├─ components/shared/      shared pieces (Page, PageHeader, EmptyState, MaintenanceGuard, TurnstileWidget, banners…,
       │                          editor/contentExtensions.ts + editor/PageMarker.ts)
       ├─ components/ui/          shadcn/ui
       └─ lib/
@@ -171,7 +171,12 @@ far-farm-land/
 - **Google and GitHub login:**
   - an OAuth state cookie protects the login flow;
   - accounts are linked by provider user id;
-  - connecting and disconnecting are allowed as long as you can't lock yourself out.
+  - connecting and disconnecting are allowed as long as you can't lock yourself out;
+  - `/login` and `/register` display a concise Terms & Privacy notice directly beneath the Google/GitHub buttons (`SocialLogin` `showLegalNotice`).
+- **Bot protection (Cloudflare Turnstile):**
+  - `auth.turnstile.service.ts` verifies single-use Turnstile tokens against Cloudflare's `siteverify` endpoint on `POST /auth/register` and `POST /auth/password/forgot` (after IP rate limits, before per-email limits/cooldowns, Argon2 hashing, or email sends).
+  - Controlled by `TURNSTILE_SECRET_KEY` (server) and `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (`TurnstileWidget.tsx`, client): optional/skippable in development (or tested with Cloudflare's official localhost dummy keys), strictly required in `NODE_ENV=production` with dummy keys refused at boot.
+  - Does not interfere with Google/GitHub OAuth or logged-in actions.
 - **Account deletion:** a grace period (`deletion_requested_at` / `delete_after`) lets you restore the account by logging in. An hourly clean-up deletes it after that.
 - **Bans and suspensions** (`user_sanctions`) take effect at once; a banned person can appeal.
 
@@ -202,6 +207,7 @@ The role lists live as constants in each feature's `*.types.ts` (`ADMIN_ROLES`, 
 ### Accounts and security
 - Sign-up, login and logout, logging out everywhere, and the list of sessions.
 - Email verification by code; forgot and reset password.
+- Cloudflare Turnstile bot verification on `/register` and `/forgot-password` (`auth.turnstile.service.ts` + `TurnstileWidget.tsx`).
 - Google and GitHub login, connect and disconnect.
 - Changing your email (with a confirmation code to the new address).
 - Account deletion with a grace period, and restoring the account.
@@ -359,10 +365,11 @@ Not for schools: anyone makes their own library and their own classes. Full scre
   - **Ask AI & Whole-App Assistant Mode:** `/learn/ai` includes the static Far Farm Land feature/route map in `LEARN_AI_SYSTEM_PROMPT` for every chat plus an opt-in **Whole-app** switch (default **OFF** for **New chat**, or started directly via **Ask about Far Farm Land**, with a sidebar `Whole-app` badge and contextual starter prompts). When enabled on a general chat (`learn_ai_chats.app_context = true`), `learn.ai.appcontext.ts` injects a strictly privacy-isolated `<app_context>` snapshot of the member's shelves, classes, homework, matching accessible document pages, and matching public non-removed/non-banned Posts, Guides, Opportunities, and App Updates with full prompt-injection tag escaping.
 - Code: `server/src/features/learn/`, `client/src/app/(learn)/`, `client/src/components/layouts/pages/learn/`, `client/src/lib/features/learn/`, `client/src/styles/bookshelf.css`.
 
-### Other pages
+### Other pages, SEO & security headers
 - Settings, Liked, Saved and My posts use real data.
-- Legal pages: privacy, terms, acceptable use, security, about, contact.
-- `robots.ts`, `sitemap.ts`, Open Graph image.
+- Legal pages updated for the full platform (Community, Chat/Calls, Opportunities, Email digests, Learn + BYOK AI, 3 strictly necessary `httpOnly` cookies with zero tracking/ad cookies, and Cloudflare Turnstile): `/privacy`, `/terms`, `/aup`, `/security`, plus `/about` and `/contact`.
+- Full App Router SEO metadata coverage across `(main)`, `(learn)`, `(chat)`, and `(auth)` (dynamic `generateMetadata` on posts, opportunities, updates, and public profiles; `robots: { index: false, follow: false }` on private/logged-in/auth/admin/shared routes), `robots.ts`, `sitemap.ts`, configurable `SITE_URL` (`NEXT_PUBLIC_SITE_URL` in `client/src/lib/utils/url.ts`), and Open Graph image.
+- Next.js security headers in `client/next.config.ts` (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy: camera=(self), microphone=(self), geolocation=()`).
 - Health endpoints `/health` and `/health/ready`.
 - **Mock clean-up finished:** the notification mock, the mock server and the legacy user bridge are gone; every screen reads the real user (`useMe`).
 
@@ -683,18 +690,25 @@ Other scripts:
 ## 12. What waits for a domain and money
 
 All the code is ready. These steps are settings only:
-1. Buy a domain and **verify it in Resend** (SPF/DKIM records, plus DMARC).
+1. Buy a domain (ideally serving the web app at `https://yourdomain.com` and the API at `https://api.yourdomain.com` so `__Host-` / `__Secure-` cookies remain same-site with `COOKIE_SAME_SITE=Lax`) and **verify it in Resend** (SPF/DKIM records, plus DMARC).
 2. On the deployed server (Render):
    - `NODE_ENV=production`, `RESEND_API_KEY` (send-only is fine), and `EMAIL_FROM=Far Farm Land <hello@yourdomain.com>`;
    - a **new** `EMAIL_UNSUBSCRIBE_SECRET`;
    - `RESEND_WEBHOOK_SECRET`;
    - `https://` values for `API_PUBLIC_URL`, `CLIENT_URL` and `ALLOWED_ORIGINS`;
    - `TRUST_PROXY_HOPS=1`;
-   - the Upstash variables, including `UPSTASH_REDIS_URL` (the `rediss://` address: chat's publish/subscribe needs a real connection, not the REST API). Host the API in the same region as Upstash (eu-central-1).
-3. Add a Resend webhook pointing to `https://<api>/api/v1/email/webhooks/resend`, for the "email bounced" and "email complained" events.
-4. Check Resend's plan limits; the free plan is small.
-5. Create a **Cloudflare TURN key** (Realtime > TURN Server) and set `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` (calls on strict networks; the server won't start in production without them).
-6. **Learn's AI keys:** members bring their own (Learn settings), so the server only needs `LEARN_AI_KEY_SECRET` (32 random bytes, base64) to encrypt them; changing it makes saved keys unreadable and members add them again. To check the real AIs by hand, put your own keys in `LEARN_LIVE_TEST_GEMINI_KEY` / `LEARN_LIVE_TEST_CLAUDE_KEY` (the server never reads these) and run `tests/e2e/learn-ai-live.ts`.
+   - the Upstash variables, including `UPSTASH_REDIS_URL` (the `rediss://` address: chat's publish/subscribe needs a real connection, not the REST API). Host the API in the same region as Upstash (eu-central-1);
+   - production OAuth & GitHub credentials (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN`) and Cloudinary credentials — all strictly required in `NODE_ENV=production`.
+3. On the deployed client (Vercel):
+   - `NEXT_PUBLIC_SITE_URL=https://yourdomain.com`, `NEXT_PUBLIC_API_URL=https://api.yourdomain.com/api/v1`, `NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME`, and `NEXT_PUBLIC_TURNSTILE_SITE_KEY`.
+   - Replace/compress `client/src/app/opengraph-image.png` (and final logo/favicon assets) under ~300 KB at 1200×630 for crisp social link previews.
+4. Add a Resend webhook pointing to `https://<api>/api/v1/email/webhooks/resend`, for the "email bounced" and "email complained" events.
+5. Check Resend's plan limits; the free plan is small.
+6. In Cloudflare Dashboard:
+   - Create a **Cloudflare TURN key** (Realtime > TURN Server) and set `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` (required in production).
+   - Create a **Cloudflare Turnstile widget** for your domain and set `TURNSTILE_SECRET_KEY` (server; required in production, dummy test keys refused at boot) and `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (client).
+   - Optionally proxy your domain through Cloudflare WAF / Bot Fight Mode for edge DDoS and scraper protection.
+7. **Learn's AI keys:** members bring their own (Learn settings), so the server only needs `LEARN_AI_KEY_SECRET` (32 random bytes, base64) to encrypt them; changing it makes saved keys unreadable and members add them again. To check the real AIs by hand, put your own keys in `LEARN_LIVE_TEST_GEMINI_KEY` / `LEARN_LIVE_TEST_CLAUDE_KEY` (the server never reads these) and run `tests/e2e/learn-ai-live.ts`.
 
 The server checks all of this at boot and lists anything missing.
 
@@ -742,6 +756,9 @@ Every decision that shapes how the app works, and the reason behind it. Where th
 
 | Decision | Why |
 |---|---|
+| **No tracking/advertising cookies → no cookie consent banner** | Only 3 strictly necessary `httpOnly` auth/security cookies (`__Host-ffl_at`, `__Secure-ffl_rt`, `__Secure-ffl_oauth`) are set, plus privacy-friendly Cloudflare Turnstile on `/register` and `/forgot-password`. Disclosed transparently in `/privacy`. |
+| **Cloudflare Turnstile on `/register` & `/forgot-password` only** | Stops distributed bot signups and reset-email flooding without adding friction to Google/GitHub OAuth (which already verifies accounts) or logged-in posting/chatting (which are protected by verified-email gates and per-account Redis rate limits). |
+| **All external integration keys optional in dev, required in production** | `CLOUDINARY_*`, `TURN_*`, `TURNSTILE_SECRET_KEY` (blocking dummy keys), `GOOGLE_CLIENT_*`, `GITHUB_CLIENT_*`, `GITHUB_TOKEN`, `RESEND_*`, and `UPSTASH_*` stay optional locally so dev/tests boot cleanly, and fail fast at startup if omitted in `NODE_ENV=production`. |
 | **Cookies named `__Host-` and `__Secure-`, httpOnly** | The browser itself refuses them without HTTPS, and page scripts can't read them (protection against XSS). The refresh cookie is sent only to `/auth`. |
 | **Refresh tokens replaced on every use; reusing an old one cancels the session** | A stolen refresh token gets noticed: the real user and the thief can't both keep using it. The short grace period exists because two browser tabs can refresh at the same moment. |
 | **Codes and reset tokens stored only as hashes** | A database leak doesn't reveal codes anyone can use. |

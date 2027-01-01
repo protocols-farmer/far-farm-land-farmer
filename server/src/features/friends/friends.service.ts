@@ -78,25 +78,32 @@ export const openDirectMessageRoom = async (client: PoolClient, userA: string, u
   if (userB < userA) {
     dmKey = `${userB}:${userA}`;
   }
-  const inserted = await client.query<{ id: string }>(
-    `INSERT INTO chat_rooms (name, is_direct_message, dm_key) VALUES ('dm', true, $1)
-     ON CONFLICT (dm_key) WHERE dm_key IS NOT NULL DO NOTHING
-     RETURNING id`,
-    [dmKey],
-  );
-  let roomId = inserted.rows[0]?.id;
-  if (roomId === undefined) {
-    const existing = await client.query<{ id: string }>(`SELECT id FROM chat_rooms WHERE dm_key = $1`, [dmKey]);
-    roomId = existing.rows[0]?.id;
+  try {
+    const inserted = await client.query<{ id: string }>(
+      `INSERT INTO chat_rooms (name, is_direct_message, dm_key) VALUES ('dm', true, $1)
+       ON CONFLICT (dm_key) WHERE dm_key IS NOT NULL DO NOTHING
+       RETURNING id`,
+      [dmKey],
+    );
+    let roomId = inserted.rows[0]?.id;
+    if (roomId === undefined) {
+      const existing = await client.query<{ id: string }>(`SELECT id FROM chat_rooms WHERE dm_key = $1`, [dmKey]);
+      roomId = existing.rows[0]?.id;
+    }
+    if (roomId === undefined) {
+      throw new Error(`direct message room ${dmKey} neither inserted nor found`);
+    }
+    await client.query(
+      `INSERT INTO chat_members (room_id, user_id) VALUES ($1, $2), ($1, $3) ON CONFLICT (room_id, user_id) DO NOTHING`,
+      [roomId, userA, userB],
+    );
+    return roomId;
+  } catch (err) {
+    process.stderr.write(
+      `[FRIENDS_DM] Opening direct message room for ${userA}/${userB} failed: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
   }
-  if (roomId === undefined) {
-    throw new Error(`direct message room ${dmKey} neither inserted nor found`);
-  }
-  await client.query(
-    `INSERT INTO chat_members (room_id, user_id) VALUES ($1, $2), ($1, $3) ON CONFLICT (room_id, user_id) DO NOTHING`,
-    [roomId, userA, userB],
-  );
-  return roomId;
 };
 
 // ===========================================================================
@@ -430,7 +437,13 @@ export type AcceptResult =
   | { outcome: "request_not_found" };
 
 export const acceptFriendRequest = async (userId: string, requestId: string): Promise<AcceptResult> => {
-  const client = await pool.connect();
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[FRIENDS_ACCEPT] Getting a database connection for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   let dmRoomId: string;
   try {
     await client.query("BEGIN");
@@ -555,7 +568,13 @@ export const blockUser = async (userId: string, targetId: string): Promise<Block
   if (userId === targetId) {
     return { outcome: "cannot_block_self" };
   }
-  const client = await pool.connect();
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[FRIENDS_BLOCK] Getting a database connection for user ${userId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   try {
     await client.query("BEGIN");
     const target = await client.query(`SELECT 1 FROM users WHERE id = $1`, [targetId]);
@@ -650,7 +669,13 @@ export const getDirectMessageRoom = async (userId: string, friendId: string): Pr
   if (friendResult.rows.length === 0) {
     return { outcome: "not_friends" };
   }
-  const client = await pool.connect();
+  let client: PoolClient;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    process.stderr.write(`[CHAT_DM] Getting a database connection for ${userId}/${friendId} failed: ${inspect(err, { depth: null })}\n`);
+    throw err;
+  }
   try {
     await client.query("BEGIN");
     const roomId = await openDirectMessageRoom(client, userId, friendId);

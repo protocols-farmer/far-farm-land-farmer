@@ -289,8 +289,14 @@ export const buildWholeAppContext = async (
     if (updatesRes.rows.length > 0) {
       const lines: string[] = ["Latest Far Farm Land App Updates:"];
       for (const u of updatesRes.rows) {
-        const ver =
-          u.version !== null ? (u.version.startsWith("v") ? ` ${u.version}` : ` v${u.version}`) : "";
+        let ver = "";
+        if (u.version !== null) {
+          if (u.version.startsWith("v")) {
+            ver = ` ${u.version}`;
+          } else {
+            ver = ` v${u.version}`;
+          }
+        }
         lines.push(`- [update:${u.id}] ${u.title}${ver} (${u.category}) -> /updates/${u.id}`);
       }
       sections.push(lines.join("\n"));

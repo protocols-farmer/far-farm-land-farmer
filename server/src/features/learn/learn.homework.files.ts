@@ -149,7 +149,10 @@ export const inspectHomeworkUpload = async (
       const decoded = new TextDecoder("utf-8", { fatal: true }).decode(buffer).trim();
       const extractedText = decoded === "" ? null : decoded.slice(0, EXTRACTED_TEXT_MAX_CHARS);
       return { outcome: "ok", mimeType, extractedText };
-    } catch {
+    } catch (err) {
+      process.stderr.write(
+        `[${options.logTag}] Decoding ${JSON.stringify(displayName)} as UTF-8 failed: ${inspect(err, { depth: null })}\n`,
+      );
       return { outcome: "unsupported_file" };
     }
   }

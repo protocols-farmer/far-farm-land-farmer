@@ -1387,6 +1387,12 @@ export const decideHomeworkAppealController = async (req: Request, res: Response
   }
 
   try {
+    let noticeBody = "Your teacher left feedback. Appeals are now closed.";
+    if (result.decision === "approved") {
+      noticeBody = "Your work was sent back for re-grading. You'll be notified when the new mark is released.";
+    } else if (result.allowReappeal) {
+      noticeBody = "Your teacher left feedback. Further appeal is open.";
+    }
     await notifyNotice({
       recipientId: result.studentId,
       type: "LEARN_HOMEWORK_APPEAL_RESOLVED",
@@ -1394,12 +1400,7 @@ export const decideHomeworkAppealController = async (req: Request, res: Response
         result.decision === "approved"
           ? `Appeal approved: ${result.homeworkTitle}`
           : `Appeal not approved: ${result.homeworkTitle}`,
-      body:
-        result.decision === "approved"
-          ? "Your work was sent back for re-grading. You'll be notified when the new mark is released."
-          : result.allowReappeal
-            ? "Your teacher left feedback. Further appeal is open."
-            : "Your teacher left feedback. Appeals are now closed.",
+      body: noticeBody,
       link: `/learn/classes/${classId.data}/homework/${homeworkId.data}`,
       postId: null,
       opportunityId: null,

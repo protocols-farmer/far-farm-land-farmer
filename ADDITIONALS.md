@@ -49,7 +49,11 @@ Allow power users bringing their own API keys to tune provider-native model beha
 
 ---
 
-## 5. GitHub cards — Optional server GitHub token
+## 5. Auth — Server-enforced explicit Terms acceptance for first-time OAuth signups
 
-- `GET /api/v1/github/card` currently uses unauthenticated GitHub API requests (60 requests/hr per IP, cached 10 minutes in Redis).
-- Future addition: optional `GITHUB_API_TOKEN` in `server/.env` to raise the limit to 5,000 requests/hr once production traffic grows.
+- Right now `/register` and `/login` show an inline sign-in-wrap legal notice under the Google/GitHub buttons (plus a client-side checkbox for email/password signup).
+- Future addition: true, server-enforced explicit acceptance (plus a `terms_accepted_at` timestamp column on `users` in Postgres) for every new account regardless of whether they started on `/register` or `/login`:
+  - **Returning OAuth users** log straight in with zero extra friction.
+  - **Brand-new OAuth users** (no existing account yet) are paused in `oauthCallbackController`: store the verified OAuth identity in Redis for ~10 minutes under a single-use token and redirect to `/complete-signup#token=...` (the same fragment-token pattern already used for `/restore-account`).
+  - On `/complete-signup`, show their provider email, require an explicit checkbox agreeing to the Terms of service, Acceptable use policy, and Privacy policy, and submit to `POST /api/v1/auth/oauth/complete-signup` to create the account, record `terms_accepted_at`, and issue session cookies.
+  - Also pass and validate `acceptTerms: true` on `POST /api/v1/auth/register` so email signups record `terms_accepted_at` consistently.
