@@ -35,10 +35,15 @@ Allow power users bringing their own API keys to tune provider-native model beha
 
 ---
 
-## 3. Chat — Group voice & video calls in rooms
+## 3. Chat — Voice & Video Lounges (right-sidebar sub-rooms inside rooms)
 
-- Direct-message voice/video calls are one-to-one over WebRTC + Cloudflare TURN (`chat.calls.ts`).
-- Future addition: multi-participant voice/video calls inside Chat rooms (and private Class chat rooms) backed by a media server (Cloudflare Realtime SFU).
+- Currently voice and video calls (`chat.calls.ts`) are **1-to-1 private direct messages between friends only** (`/chat/dm/:roomId`) over WebRTC + Cloudflare TURN — not public chat rooms or private class chat rooms.
+- Future addition: multi-participant **Voice** and **Video** lounges inside public Chat rooms and private Learn Class chat rooms, **without** turning text chat into Discord-style multi-text sub-channels:
+  - **Layout**: The center stays a single text chat; a compact **Lounges** section lives in the right sidebar alongside the room roster, showing live participants in each lounge with one-click join/leave.
+  - **Creation & types**: Room owners and moderators (or class owners) can create **Voice** or **Video (+ screen share)** lounges (e.g. *Study Lounge*, *Live Lecture*, *Office Hours*).
+  - **Access control per lounge**: `Open to room members`, `Request to join` (knock / mod approval), or `Allowlist only` (owner/mods pick who can join).
+  - **Live moderation**: Mute participant, kick from lounge, lock lounge, and end/delete lounge. Leaving, being kicked, or being banned from the parent room or Learn class immediately revokes lounge access and disconnects the participant in real time.
+  - **Media backend**: Backed by an SFU media server (**Cloudflare Realtime SFU** or **LiveKit**) with short-lived server-issued participant tokens so mute/kick/access rules are enforced server-side.
 
 ---
 

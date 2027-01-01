@@ -467,7 +467,19 @@ export const CLOUDINARY_API_KEY =
   process.env["CLOUDINARY_API_KEY"]?.trim() || "";
 export const CLOUDINARY_API_SECRET =
   process.env["CLOUDINARY_API_SECRET"]?.trim() || "";
-export const CLOUDINARY_FOLDER = process.env["CLOUDINARY_FOLDER"]?.trim() || "";
+const cloudinaryBaseFolder = process.env["CLOUDINARY_FOLDER"]?.trim() || "";
+// Single source of truth is NODE_ENV: production writes to <CLOUDINARY_FOLDER> (e.g.
+// "far-farm-land"), development writes to "<CLOUDINARY_FOLDER>-dev", and test writes
+// to "<CLOUDINARY_FOLDER>-test" so local/E2E uploads never mix with live user files.
+let resolvedCloudinaryFolder = cloudinaryBaseFolder;
+if (cloudinaryBaseFolder !== "") {
+  if (NODE_ENV === "development" && !cloudinaryBaseFolder.endsWith("-dev")) {
+    resolvedCloudinaryFolder = `${cloudinaryBaseFolder}-dev`;
+  } else if (NODE_ENV === "test" && !cloudinaryBaseFolder.endsWith("-test")) {
+    resolvedCloudinaryFolder = `${cloudinaryBaseFolder}-test`;
+  }
+}
+export const CLOUDINARY_FOLDER = resolvedCloudinaryFolder;
 export const CLOUDINARY_ENABLED =
   CLOUDINARY_CLOUD_NAME !== "" &&
   CLOUDINARY_API_KEY !== "" &&
@@ -1269,7 +1281,7 @@ if (IS_PRODUCTION && !CLOUDINARY_ENABLED) {
     "CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET (required in production)",
   );
 }
-if (!/^[a-z0-9_-]+(\/[a-z0-9_-]+)*$/.test(CLOUDINARY_FOLDER)) {
+if (!/^[a-z0-9_-]+(\/[a-z0-9_-]+)*$/.test(cloudinaryBaseFolder)) {
   missingVariables.push(
     'CLOUDINARY_FOLDER (lowercase letters, numbers, "-", "_", "/" between parts, e.g. "far-farm-land")',
   );

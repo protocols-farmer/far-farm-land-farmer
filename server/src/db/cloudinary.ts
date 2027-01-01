@@ -11,6 +11,7 @@ import {
   CLOUDINARY_API_KEY,
   CLOUDINARY_API_SECRET,
   CLOUDINARY_ENABLED,
+  CLOUDINARY_FOLDER,
 } from "../config/env.ts";
 
 if (CLOUDINARY_ENABLED) {
@@ -60,7 +61,7 @@ export const verifyCloudinary = async (): Promise<void> => {
   try {
     await cloudinary.api.ping({ agent: cloudinaryAgent });
     process.stdout.write(
-      `[BOOT] Cloudinary reachable (cloud=${CLOUDINARY_CLOUD_NAME}).\n`,
+      `[BOOT] Cloudinary reachable (cloud=${CLOUDINARY_CLOUD_NAME}, folder=${CLOUDINARY_FOLDER}).\n`,
     );
   } catch (err) {
     process.stderr.write(

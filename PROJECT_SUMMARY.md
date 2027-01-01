@@ -743,7 +743,7 @@ Every decision that shapes how the app works, and the reason behind it. Where th
 
 | Decision | Why |
 |---|---|
-| **`NODE_ENV` is the only switch** | Separate flags (an earlier `REDIS_DRIVER`) could disagree with `NODE_ENV` and cause confusion. The owner: "if we are local, everything should be local." |
+| **`NODE_ENV` is the only switch** | Separate flags (an earlier `REDIS_DRIVER`) could disagree with `NODE_ENV` and cause confusion. The owner: "if we are local, everything should be local." Even Cloudinary's root folder follows `NODE_ENV`: `production` → `far-farm-land`, `development` → `far-farm-land-dev`, `test` → `far-farm-land-test`. |
 | **Local Redis in development, Upstash in production** | Upstash is in Frankfurt. From the laptop each call took about 340 ms, and stalls over the 3-second timeout caused random 503 errors. |
 | **Host the production API in the same region as Upstash** | For the same reason: the distance to Redis is added to every request that uses a rate limit. |
 | **Mailpit in development, not the console** | There's no local Resend, and console output isn't a real email. Mailpit is a real inbox: you see emails exactly as people will, and nothing reaches real people. Also, without a domain, Resend can only deliver to the owner's address. |

@@ -4,3 +4,5 @@
 .DS_Store
 Thumbs.db
 *.log
+maggot-the-sniffer
+PRE_DEPLOY_CHECKLIST.md
